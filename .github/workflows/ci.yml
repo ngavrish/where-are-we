@@ -6031,17 +6031,30 @@ jobs:
           # The key names stay: a reader asking where a password is set still
           # gets the file and the line.
           grep -q "STRIPE_KEY" /tmp/sec/m/framework_map.json
-          grep -q "db_password" /tmp/sec/m/framework_map.json
           grep -q "STRIPE_KEY" /tmp/sec/find.txt
           grep -q "redacted" /tmp/sec/find.txt
           # The bare base64 rule used to destroy both of these. It is back,
           # gated on a `+` or an `=` in the run, and a sha and a Java package
           # path have neither.
           grep -q "a3f5c9e2b7d1084f6a2c5e8b1d4f7a0c3e6b9d2f" /tmp/sec/m/framework_map.json
-          grep -q "com/example/service/impl/CustomerServiceImpl.java" \
-            /tmp/sec/m/framework_map.json
-          grep -q "keep-this-value" /tmp/sec/m/framework_map.json
-          grep -q "export PATH=/usr/bin" /tmp/sec/m/framework_map.json
+          # Asked of the tool rather than grepped out of the map, because the
+          # map stopped carrying the text in 1.6.3. A line that is not a
+          # credential has to come back, and a key that names one has to come
+          # back with its value gone - which is the whole rule, and it is the
+          # answer it has to hold in, not the file.
+          python - <<'EOF'
+          from where_are_we._mapper.declare import find_text
+          for needle, want in (
+                  ("db_password", "db_password: [redacted]"),
+                  ("com/example/service/impl/CustomerServiceImpl.java",
+                   "CustomerServiceImpl.java"),
+                  ("keep-this-value", "harmless: keep-this-value"),
+                  ("export PATH=/usr/bin", "export PATH=/usr/bin"),
+              ):
+              answer = find_text("/tmp/sec/m", needle, limit=5)
+              assert want in answer, (needle, answer[:300])
+          print("the names survive, the values do not")
+          EOF
           # A private key is redacted as a block. Only the header used to go,
           # which left the base64 body in the map and coming back out of find.
           if grep -q "MIIEowIBAAKCAQEAvR8Nx2Lp0qKZ" /tmp/sec/m/framework_map.json; then
@@ -6098,7 +6111,10 @@ jobs:
           EOF
           # PEM state is per file: b_page's contribution to any aggregated
           # list survives a_page's header. It used to be blanked with it.
-          grep -q "distinctive-b-content" /tmp/sec/m/framework_map.json
+          python -c "
+          import sys
+          from where_are_we._mapper.declare import find_text
+          sys.exit(0 if 'distinctive-b-content' in find_text('/tmp/sec/m', 'distinctive-b-content', limit=3) else 1)"
           # "A map written to disk is redacted" used to mean the copy of the
           # code inside it was swept. The map holds no code now, so the
           # property splits in two and both halves are checked here: nothing
