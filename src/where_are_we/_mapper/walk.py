@@ -727,7 +727,7 @@ def redact(entry_value, *, contiguous: bool = False):
         collected = _SECRET_KEYED_BARE_EQ.sub(_redact_bare, collected)
         return _SECRET_KEYED_BARE_COLON.sub(_redact_bare, collected)
     if isinstance(entry_value, list):
-        return _redact_lines(entry_value) if contiguous else [redact(v) for v in entry_value]
+        return _redact_lines(entry_value) if contiguous else [redact(value_item) for value_item in entry_value]
     if isinstance(entry_value, dict):
         # The key name, at whatever depth it is found, which is the same rule
         # `contiguous` has always been chosen by. The map has one `lines` key

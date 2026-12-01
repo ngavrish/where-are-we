@@ -374,7 +374,7 @@ def _blocks_from(map_doc: dict, root: str, wanted: list, depth: int, visited: di
 
     routes = _routes_reached(map_doc, reached_files)
 
-    relative = {_rank_graph.relative(f, root) for f in reached_files}
+    relative = {_rank_graph.relative(file_path, root) for file_path in reached_files}
     pages = sorted(path_item for path_item in (map_doc.get("page_objects") or ()) if path_item in relative)
 
     cases = []
@@ -938,7 +938,7 @@ def path(map_doc: dict, first_item: str, block: str, depth: int = DEFAULT_DEPTH)
         # back from `b` also reached would be a path, so there is no such
         # node to name.
         deepest = max((hop for hop, _row, _parent in visited.values()), default=0)
-        frontier = [n for n, (hop, _r, _p) in visited.items() if hop == deepest]
+        frontier = [number for number, (hop, _r, _p) in visited.items() if hop == deepest]
         collected["nearest"] = sorted((_rank_graph.relative(file_path, root), number,
                                  visited[(file_path, number)][0]) for file_path, number in frontier)
         return collected

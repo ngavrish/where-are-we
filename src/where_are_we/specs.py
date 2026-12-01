@@ -231,10 +231,10 @@ def walk(command: str, roots: list[str], depth: int = DEFAULT_DEPTH,
         visited[lookup_key] = ticket
         if say:
             say(f"  {lookup_key} ({len(visited)} so far)")
-        matches = [k for k in links_of(ticket, key_re) if k != lookup_key]
+        matches = [entry_key for entry_key in links_of(ticket, key_re) if entry_key != lookup_key]
         edges[lookup_key] = matches
         if hop < depth:
-            frontier += [(k, hop + 1) for k in matches if k not in visited]
+            frontier += [(entry_key, hop + 1) for entry_key in matches if entry_key not in visited]
 
     return {"roots": roots, "depth": depth, "tickets": visited, "links": edges,
             "not_fetched": sorted(set(dropped)),

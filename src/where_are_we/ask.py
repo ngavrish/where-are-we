@@ -1827,7 +1827,7 @@ def more(map_path: str, handle: str, limit: int = 4000) -> str:
             scoped = f":{sfield}" if sfield else ""
             return _cut_row(
                 "## Defined here", map_rows[offset], limit,
-                lambda got: f"more:defs:{_encode(words)}:{got}{scoped}",
+                lambda received: f"more:defs:{_encode(words)}:{received}{scoped}",
                 offset, total=len(map_rows)) or block
         return block
 
@@ -2256,10 +2256,10 @@ def at(map_path: str, target: str, limit: int = AT_BUDGET,
     # is one definition and the same one every time.
     holding = sorted((section for section in here
                       if section[2] is not None and section[1] <= text_line <= section[2]),
-                     key=lambda s: (-s[1], s[2], s[4], s[0]))
+                     key=lambda string_item: (-string_item[1], string_item[2], string_item[4], string_item[0]))
     if not holding:
-        near = sorted(here, key=lambda s: (abs(s[1] - text_line), s[1] > text_line,
-                                            s[0], s[1], s[4]))[:3]
+        near = sorted(here, key=lambda string_item: (abs(string_item[1] - text_line), string_item[1] > text_line,
+                                            string_item[0], string_item[1], string_item[4]))[:3]
         answer = (f"no definition encloses {wanted}:{text_line} (nearest: "
                   + ", ".join(f"{string_item[4]} " + _site({"file": string_item[0], "start": string_item[1],
                                                   "end": string_item[2], "kind": string_item[3]})
@@ -2267,7 +2267,7 @@ def at(map_path: str, target: str, limit: int = AT_BUDGET,
         # A declaration that starts above the line and ends nobody knows where
         # may well be the one the line is in. Saying only "nothing encloses it"
         # would report a bound of this index as a fact about the code.
-        if any(s[2] is None and s[1] <= text_line for s in here):
+        if any(string_item[2] is None and string_item[1] <= text_line for string_item in here):
             answer += ("; an end of ? is a declaration this map could not "
                        "measure, so one of them may be the one you are in")
         return answer
@@ -2275,8 +2275,8 @@ def at(map_path: str, target: str, limit: int = AT_BUDGET,
     # them holds a definition here, the header names them all: an answer that
     # picked one silently would be the map choosing, which is the thing it
     # says out loud everywhere else.
-    also = sorted({s[0] for s in holding})
-    file, start, end, kind, symbol_name = next(s for s in holding if s[0] == also[0])
+    also = sorted({string_item[0] for string_item in holding})
+    file, start, end, kind, symbol_name = next(string_item for string_item in holding if string_item[0] == also[0])
     body_text = source.body(document, file)[start - 1:end]
     if not body_text:
         return (f"{file}:{start}-{end} {symbol_name} ({kind}), and there is no text "
@@ -2961,14 +2961,14 @@ def _rooms_with_left_out(room: int, blocks: tuple, lines: dict,
     """
     given = _block_rooms(room, blocks, lines, lambda byte_block: handle_for(byte_block)(0))
     for _ in range(3):
-        short = tuple(b for b, _h, _p in blocks if not given[b])
+        short = tuple(block for block, _h, _p in blocks if not given[block])
         if not short:
             break
         cost = sum(len(_left_line(block_text, lines[block_text], handle_for)) + 1
                    for block_text in short) + 1
         fresh = _block_rooms(max(room - cost, 0), blocks, lines,
-                             lambda b: handle_for(b)(0))
-        again = tuple(b for b, _h, _p in blocks if not fresh[b])
+                             lambda block: handle_for(block)(0))
+        again = tuple(block for block, _h, _p in blocks if not fresh[block])
         given = fresh
         if again == short:
             break

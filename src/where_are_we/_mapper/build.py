@@ -397,7 +397,7 @@ def build(repo: str, out_dir: str | None = None,
     # its way here. Empty on a cold build, where "everything moved" is true and
     # says nothing, so nothing is reported as moved there.
     hashes_before_map = ({} if no_cache else
-                         {k: entry_value.get("sha") for k, entry_value in state.HASHES_AT_LOAD.items()})
+                         {entry_key: entry_value.get("sha") for entry_key, entry_value in state.HASHES_AT_LOAD.items()})
 
     steps: dict[str, list[str]] = {}
     for path_item in _walk(repo, ".py"):
@@ -531,7 +531,7 @@ def build(repo: str, out_dir: str | None = None,
         return api_result["api"]
 
     api = {rel: _public_api(rel) for rel in page_objects + drivers}
-    api = {k: entry_value for k, entry_value in api.items() if entry_value}
+    api = {entry_key: entry_value for entry_key, entry_value in api.items() if entry_value}
 
     # How a scenario is launched here, from the scripts' own usage headers.
     entry_points = {}
@@ -611,8 +611,8 @@ def build(repo: str, out_dir: str | None = None,
     # 2. Test data: what the suite reads that is not code.
     data_files = [os.path.relpath(path_item, repo) for path_item in
                   _walk(repo, ".json") + _walk(repo, ".csv") + _walk(repo, ".yaml")
-                  if any(k in "/" + os.path.relpath(path_item, repo)
-                         for k in ("/data/", "/fixtures/", "/testdata/", "/snapshots/"))]
+                  if any(entry_key in "/" + os.path.relpath(path_item, repo)
+                         for entry_key in ("/data/", "/fixtures/", "/testdata/", "/snapshots/"))]
 
     # 3. The selectors the suite drives, and the ones the product exposes.
     testids: dict[str, list[str]] = {"suite": [], "product": []}
@@ -632,7 +632,7 @@ def build(repo: str, out_dir: str | None = None,
                 continue
             testids["product"] += re.findall(r"data-testid=[\"\'{]{1,2}([\w:.-]+)", source_text)
         break
-    testids = {k: sorted(set(entry_value))[:400] for k, entry_value in testids.items()}
+    testids = {entry_key: sorted(set(entry_value))[:400] for entry_key, entry_value in testids.items()}
 
     # 4. Helpers outside steps and page objects: the shared toolbox.
     helpers = {}
@@ -660,7 +660,7 @@ def build(repo: str, out_dir: str | None = None,
                 reporting.setdefault(keyword, [])
                 if rel not in reporting[keyword]:
                     reporting[keyword].append(rel)
-    reporting = {k: entry_value[:4] for k, entry_value in reporting.items()}
+    reporting = {entry_key: entry_value[:4] for entry_key, entry_value in reporting.items()}
 
     # 6. behave hooks, by what they actually do.
     hooks = {}
@@ -687,7 +687,7 @@ def build(repo: str, out_dir: str | None = None,
     quarantine = {}
     for rel, file_path in features.items():
         marked = [token_text for token_text in file_path["tags"]
-                  if any(k in token_text.lower() for k in ("skip", "wip", "flaky", "quarantine",
+                  if any(entry_key in token_text.lower() for entry_key in ("skip", "wip", "flaky", "quarantine",
                                                   "known", "broken", "disabled"))]
         if marked:
             quarantine[rel] = marked
@@ -736,7 +736,7 @@ def build(repo: str, out_dir: str | None = None,
                     # and nothing that says where the declaration stops.
                     record_span(rebuilt_map.group(1), other_path, source_line, None,
                                 _kind_of(rebuilt_map.group(0), rebuilt_map.group(1)))
-    product = {k: sorted(set(entry_value))[:120] for k, entry_value in product.items()}
+    product = {entry_key: sorted(set(entry_value))[:120] for entry_key, entry_value in product.items()}
 
     # Locators the page objects actually drive, and the timing constants that
     # decide how long anything waits. Both are grepped constantly and neither
@@ -753,11 +753,11 @@ def build(repo: str, out_dir: str | None = None,
         loc = re.findall(r"^([A-Z_0-9]*(?:XPATH|SELECTOR|LOCATOR|CSS)[A-Z_0-9]*)\s*=\s*(.+)$",
                          source_text, re.MULTILINE)
         if loc:
-            locators[rel] = [f"{k} = {entry_value.strip()[:90]}" for k, entry_value in loc[:25]]
+            locators[rel] = [f"{entry_key} = {entry_value.strip()[:90]}" for entry_key, entry_value in loc[:25]]
         tim = re.findall(r"^([A-Z_0-9]*(?:TIMEOUT|SETTLE|WAIT|RETRY|BUDGET|DEADLINE|POLL)[A-Z_0-9]*)\s*=\s*(.+)$",
                          source_text, re.MULTILINE)
         if tim:
-            timings[rel] = [f"{k} = {entry_value.strip()[:60]}" for k, entry_value in tim[:25]]
+            timings[rel] = [f"{entry_key} = {entry_value.strip()[:60]}" for entry_key, entry_value in tim[:25]]
 
     # behave's own configuration: defaults nobody states out loud.
     behave_cfg = {}
@@ -789,7 +789,7 @@ def build(repo: str, out_dir: str | None = None,
     env_setup = {}
     for rel in scripts:
         base = os.path.basename(rel)
-        if not any(k in base for k in ("preflight", "portal_rebuild", "start", "health",
+        if not any(entry_key in base for entry_key in ("preflight", "portal_rebuild", "start", "health",
                                        "reset_env", "watchdog")):
             continue
         try:
@@ -812,8 +812,8 @@ def build(repo: str, out_dir: str | None = None,
         backend["endpoints"] += re.findall(r"[\"\'`](/api/v\d[\w/{}.-]*)", source_text)
         backend["tables"] += re.findall(r"\bFROM\s+([a-z_][\w.]*)", source_text, re.IGNORECASE)
     backend["seed_scripts"] = [outcome for outcome in scripts
-                               if any(k in os.path.basename(outcome)
-                                      for k in ("seed", "fixture", "snapshot", "data"))][:12]
+                               if any(entry_key in os.path.basename(outcome)
+                                      for entry_key in ("seed", "fixture", "snapshot", "data"))][:12]
     backend = {key_item: (sorted(set(entry_value))[:40] if isinstance(entry_value, list) else entry_value)
                for key_item, entry_value in backend.items()}
 
@@ -876,7 +876,7 @@ def build(repo: str, out_dir: str | None = None,
     history = {entry_key: {"runs": entry_value["runs"], "avg_s": round(entry_value["total_s"] / max(entry_value["runs"], 1)),
                    "failed": entry_value["failed"]}
                for entry_key, entry_value in sorted(history.items(),
-                                  key=lambda kv: -kv[1]["total_s"])[:120]}
+                                  key=lambda pair: -pair[1]["total_s"])[:120]}
 
     # A README in a directory is that directory explaining itself, which beats
     # anything inferred from the files in it. Every one of them is carried.
@@ -911,8 +911,8 @@ def build(repo: str, out_dir: str | None = None,
     for rel, texts in steps.items():
         for token_text in texts:
             by_norm.setdefault(_norm(token_text), []).append((rel, token_text))
-    duplicates = {k: entry_value for k, entry_value in by_norm.items()
-                  if len({r for r, _ in entry_value}) > 1 or len(entry_value) > 1}
+    duplicates = {entry_key: entry_value for entry_key, entry_value in by_norm.items()
+                  if len({outcome for outcome, _ in entry_value}) > 1 or len(entry_value) > 1}
 
     # Exact collisions are rare — behave refuses to start on an ambiguous step,
     # so the suite cannot hold two identical phrases. The costly duplicates are
@@ -994,7 +994,7 @@ def build(repo: str, out_dir: str | None = None,
                 artefacts.setdefault(rebuilt_map, [])
                 if rel not in artefacts[rebuilt_map]:
                     artefacts[rebuilt_map].append(rel)
-    artefacts = {k: entry_value[:3] for k, entry_value in list(artefacts.items())[:40]}
+    artefacts = {entry_key: entry_value[:3] for entry_key, entry_value in list(artefacts.items())[:40]}
 
     # Unused: a phrase no feature ever says, and a public page-object method
     # nothing calls. Both are dead weight an agent reads and imitates.
@@ -1033,7 +1033,7 @@ def build(repo: str, out_dir: str | None = None,
             continue
         matches = _lines_matching(source_text, ('@skip', '@wip', 'fixme', 'hack', 'todo', 'xxx'), 6)
         if matches:
-            debts[rel] = [x.strip()[:140] for x in matches]
+            debts[rel] = [element.strip()[:140] for element in matches]
 
     # Who changed what, and which ticket brought which scenario.
     git_history, ticket_links = {}, {}
@@ -1076,14 +1076,14 @@ def build(repo: str, out_dir: str | None = None,
     # latest few; the count is a different question and the cut destroyed the
     # answer to it. `--hot` multiplies a rank score by this, and multiplying
     # by a five that means "five or more" ranked every busy file the same.
-    git_commits = {k: len(entry_value) for k, entry_value in git_history.items()}
-    git_history = {k: entry_value[:5] for k, entry_value in
-                   sorted(git_history.items(), key=lambda kv: -len(kv[1]))[:40]}
+    git_commits = {entry_key: len(entry_value) for entry_key, entry_value in git_history.items()}
+    git_history = {entry_key: entry_value[:5] for entry_key, entry_value in
+                   sorted(git_history.items(), key=lambda pair: -len(pair[1]))[:40]}
     # The same forty files the lists are cut to, so the two keys describe one
     # set and a reader never finds a count for a file the section omits.
-    git_commits = {k: git_commits[k] for k in git_history}
-    ticket_links = {k: {"subject": entry_value["subject"], "files": sorted(set(entry_value["files"]))[:8]}
-                    for k, entry_value in list(ticket_links.items())[:40]}
+    git_commits = {entry_key: git_commits[entry_key] for entry_key in git_history}
+    ticket_links = {entry_key: {"subject": entry_value["subject"], "files": sorted(set(entry_value["files"]))[:8]}
+                    for entry_key, entry_value in list(ticket_links.items())[:40]}
 
     # What the suite runs on, and how CI runs it.
     deps = {}
@@ -1100,7 +1100,7 @@ def build(repo: str, out_dir: str | None = None,
     ci_section = {}
     for base, _dirs, files in _tree(repo):
         rel = os.path.relpath(base, repo)
-        if not any(k in rel for k in (".github", ".gitlab", "ci", "pipelines")):
+        if not any(entry_key in rel for entry_key in (".github", ".gitlab", "ci", "pipelines")):
             continue
         for function_node in files:
             if not function_node.endswith((".yml", ".yaml")):
@@ -1146,9 +1146,9 @@ def build(repo: str, out_dir: str | None = None,
         for rebuilt_map in _lines_matching(source_text, ('lock', 'mutex', 'not.thread.safe', 'serial', 'shared', 'singleton'), 2):
             concurrency["notes"].append(f"{os.path.basename(rel)}: {rebuilt_map.strip()[:110]}")
     concurrency["serial_tags"] = sorted({token_text for file_path in features.values() for token_text in file_path["tags"]
-                                         if any(k in token_text.lower() for k in
+                                         if any(entry_key in token_text.lower() for entry_key in
                                                 ("serial", "isolated", "nonparallel", "single"))})
-    concurrency = {k: (entry_value[:20] if isinstance(entry_value, list) else entry_value) for k, entry_value in concurrency.items()}
+    concurrency = {entry_key: (entry_value[:20] if isinstance(entry_value, list) else entry_value) for entry_key, entry_value in concurrency.items()}
 
     # Failure signatures the suite already knows how to read.
     failure_signatures = {}
@@ -1160,8 +1160,8 @@ def build(repo: str, out_dir: str | None = None,
         for msg in re.findall(r"(?:assert[^,\n]*,\s*|raise \w+\(\s*)f?[\"\']([^\"\']{25,140})",
                               source_text)[:6]:
             failure_signatures.setdefault(msg.strip(), []).append(os.path.basename(rel))
-    failure_signatures = {k: sorted(set(entry_value))[:3]
-                          for k, entry_value in list(failure_signatures.items())[:60]}
+    failure_signatures = {entry_key: sorted(set(entry_value))[:3]
+                          for entry_key, entry_value in list(failure_signatures.items())[:60]}
 
     # The values a test may safely use, taken from the data the suite ships.
     safe_data = {}
@@ -1299,9 +1299,9 @@ def build(repo: str, out_dir: str | None = None,
         for tbl, cols in re.findall(r"SELECT\s+(.{5,300}?)\s+FROM\s+([a-z_][\w.]*)",
                                     source_text, re.IGNORECASE | re.DOTALL)[:20]:
             symbol_name = cols.strip()
-            fields = [c.strip().split()[-1] for c in tbl.split(",")][:12]
+            fields = [candidate.strip().split()[-1] for candidate in tbl.split(",")][:12]
             schemas.setdefault(symbol_name, set()).update(file_path for file_path in fields if re.match(r"^\w+$", file_path))
-    schemas = {k: sorted(entry_value)[:20] for k, entry_value in list(schemas.items())[:25]}
+    schemas = {entry_key: sorted(entry_value)[:20] for entry_key, entry_value in list(schemas.items())[:25]}
 
     # Who owns what, where the repository says so.
     owners = {}
@@ -1354,18 +1354,18 @@ def build(repo: str, out_dir: str | None = None,
             map_rows = []
         if not isinstance(map_rows, list):
             map_rows = []
-        past_bugs.extend({"run": row.get("id"), "ticket": row.get("ticket"),
-                          "verdict": row.get("verdict"),
-                          "summary": (row.get("summary") or "")[:160]}
-                         for row in map_rows
-                         if isinstance(row, dict) and row.get("verdict"))
+        past_bugs.extend({"run": map_row.get("id"), "ticket": map_row.get("ticket"),
+                          "verdict": map_row.get("verdict"),
+                          "summary": (map_row.get("summary") or "")[:160]}
+                         for map_row in map_rows
+                         if isinstance(map_row, dict) and map_row.get("verdict"))
     past_bugs = past_bugs[:20]
 
     # Visual baselines a comparison could use.
     baselines = [os.path.relpath(other_path, repo) for other_path in
                  _walk(repo, ".png") + _walk(repo, ".jpg")
-                 if any(k in "/" + os.path.relpath(other_path, repo).lower()
-                        for k in ("baseline", "expected", "golden", "snapshot"))][:40]
+                 if any(entry_key in "/" + os.path.relpath(other_path, repo).lower()
+                        for entry_key in ("baseline", "expected", "golden", "snapshot"))][:40]
 
     # How a feature file is written here, by example.
     feature_style = {}
@@ -1408,7 +1408,7 @@ def build(repo: str, out_dir: str | None = None,
                     decs.append(getattr(file_path, "attr", "") or getattr(file_path, "id", ""))
                 if ast_node.name.startswith("test"):
                     cases.append(ast_node.name + (f" [{', '.join(decs)}]" if decs else ""))
-                    marks += [x for x in decs if x not in ("parametrize", "fixture")]
+                    marks += [element for element in decs if element not in ("parametrize", "fixture")]
                 elif "fixture" in decs:
                     fixs.append(ast_node.name)
             return {"cases": cases, "fixs": fixs, "markers": marks}
@@ -1477,8 +1477,8 @@ def build(repo: str, out_dir: str | None = None,
             if "*** Test Cases ***" in body_text else []
         kws = re.findall(r"^(\S.+)$", body_text.split("*** Keywords ***")[-1], re.MULTILINE)[:20] \
             if "*** Keywords ***" in body_text else []
-        robot[rel] = {"tests": [c.strip() for c in cases][:15],
-                      "keywords": [k.strip() for k in kws][:15]}
+        robot[rel] = {"tests": [candidate.strip() for candidate in cases][:15],
+                      "keywords": [entry_key.strip() for entry_key in kws][:15]}
     if robot:
         other_suites["robot"] = dict(list(robot.items())[:20])
 
@@ -1518,7 +1518,7 @@ def build(repo: str, out_dir: str | None = None,
     for ext in (".ts", ".js", ".tsx", ".mjs"):
         for other_path in _walk(repo, ext):
             rel = os.path.relpath(other_path, repo)
-            if any(k in "/" + rel.lower() for k in ("node_modules", "/dist/", "/build/")):
+            if any(entry_key in "/" + rel.lower() for entry_key in ("node_modules", "/dist/", "/build/")):
                 continue
             try:
                 body_text = _slurp(other_path)
@@ -1634,7 +1634,7 @@ def build(repo: str, out_dir: str | None = None,
                 continue
             if kind == "gauge" and "/specs/" not in "/" + low:
                 continue
-            if kind.startswith("k6") and not any(k in low for k in ("k6", "gatling", "perf", "load")):
+            if kind.startswith("k6") and not any(entry_key in low for entry_key in ("k6", "gatling", "perf", "load")):
                 continue
             declarative.setdefault(kind, []).append(rel)
     for kind, files in declarative.items():
@@ -1649,17 +1649,17 @@ def build(repo: str, out_dir: str | None = None,
             low = rel.lower()
             full = os.path.join(base, function_node)
             if function_node.endswith((".yaml", ".yml", ".json")) and any(
-                    k in low for k in ("openapi", "swagger", "api-spec")):
+                    entry_key in low for entry_key in ("openapi", "swagger", "api-spec")):
                 contracts["openapi"].append(rel)
             elif function_node.endswith((".graphql", ".gql")):
                 contracts["graphql"].append(rel)
             elif "/migrations/" in "/" + low or re.match(r"V\d+__|^\d{3,}_", function_node):
                 contracts["migrations"].append(rel)
-            elif any(k in low for k in ("wiremock", "mockserver", "/mocks/", "msw", "handlers")):
+            elif any(entry_key in low for entry_key in ("wiremock", "mockserver", "/mocks/", "msw", "handlers")):
                 contracts["mocks"].append(rel)
-            elif any(k in low for k in ("feature-flag", "featureflag", "flags.")):
+            elif any(entry_key in low for entry_key in ("feature-flag", "featureflag", "flags.")):
                 contracts["feature_flags"].append(rel)
-            elif any(k in low for k in ("/locales/", "/i18n/", "messages_", "translation")):
+            elif any(entry_key in low for entry_key in ("/locales/", "/i18n/", "messages_", "translation")):
                 contracts["i18n"].append(rel)
             if function_node.startswith("docker-compose") or function_node == "Dockerfile":
                 try:
@@ -1674,7 +1674,7 @@ def build(repo: str, out_dir: str | None = None,
             continue
         contracts["secret_paths"] += re.findall(
             r"(?:vault|secretsmanager|ssm|aws_secret|SecretId)\W{1,4}([\w/.-]{4,60})", source_text, re.IGNORECASE)[:10]
-    contracts = {k: sorted(set(entry_value))[:30] for k, entry_value in contracts.items()}
+    contracts = {entry_key: sorted(set(entry_value))[:30] for entry_key, entry_value in contracts.items()}
 
     # Contracts are worth reading, not just listing: an agent asserting on an
     # endpoint wants the endpoint, not the name of a file that mentions one.
@@ -1732,7 +1732,7 @@ def build(repo: str, out_dir: str | None = None,
         except OSError:
             continue
         contract_details["flags"] += re.findall(r'[\"\'](\w[\w._-]{2,50})[\"\']\s*[:=]', body_text)[:40]
-    contract_details = {k: sorted(set(entry_value))[:60] for k, entry_value in contract_details.items()}
+    contract_details = {entry_key: sorted(set(entry_value))[:60] for entry_key, entry_value in contract_details.items()}
 
     # Which tags each CI job actually runs.
     ci_tags = {}
@@ -1797,7 +1797,7 @@ def build(repo: str, out_dir: str | None = None,
         rel = os.path.relpath(other_path, repo)
         if os.path.basename(other_path) == "main.go":
             map_entry.setdefault("go binaries", []).append(rel)
-    map_entry = {k: entry_value[:15] if isinstance(entry_value, list) else entry_value for k, entry_value in map_entry.items()}
+    map_entry = {entry_key: entry_value[:15] if isinstance(entry_value, list) else entry_value for entry_key, entry_value in map_entry.items()}
 
     # The public surface of the code itself: what other code may call.
     exports: dict[str, list] = {}
@@ -1820,7 +1820,7 @@ def build(repo: str, out_dir: str | None = None,
     for ext in (".ts", ".tsx", ".js"):
         for other_path in _walk(repo, ext):
             rel = os.path.relpath(other_path, repo)
-            if any(k in "/" + rel for k in ("node_modules", "/dist/", ".spec.", ".test.")):
+            if any(entry_key in "/" + rel for entry_key in ("node_modules", "/dist/", ".spec.", ".test.")):
                 continue
             try:
                 body_text = _slurp(other_path)
@@ -1847,7 +1847,7 @@ def build(repo: str, out_dir: str | None = None,
     for other_path in _walk(repo, ".py") + _walk(repo, ".ts") + _walk(repo, ".js") \
             + _walk(repo, ".go") + _walk(repo, ".java") + _walk(repo, ".rb"):
         rel = os.path.relpath(other_path, repo)
-        if any(k in "/" + rel for k in ("node_modules", "/dist/")):
+        if any(entry_key in "/" + rel for entry_key in ("node_modules", "/dist/")):
             continue
         body_text = _slurp(other_path)
         served_in = os.path.basename(rel)
@@ -1919,7 +1919,7 @@ def build(repo: str, out_dir: str | None = None,
                 site = (top, symbol_name, other_path)
                 import_sites.setdefault(
                     site, body_text.count("\n", 0, mod.start()) + 1)
-    import_graph = {k: sorted(entry_value)[:10] for k, entry_value in sorted(import_graph.items())[:25]}
+    import_graph = {entry_key: sorted(entry_value)[:10] for entry_key, entry_value in sorted(import_graph.items())[:25]}
 
     # Monorepo layout, if this is one.
     workspaces = []
@@ -2016,13 +2016,13 @@ def build(repo: str, out_dir: str | None = None,
         cmds = re.findall(r"@(?:click|app|cli)\.command\(\s*(?:[\"\']([^\"\']+)[\"\'])?", body_text)[:10]
         cmds += re.findall(r"add_parser\(\s*[\"\']([^\"\']+)", body_text)[:10]
         cmds += re.findall(r"Use:\s*[\"\']([\w -]+)", body_text)[:10]
-        cmds = [c for c in cmds if c]
+        cmds = [candidate for candidate in cmds if candidate]
         if cmds:
             cli_commands[rel] = sorted(set(cmds))[:12]
 
         if rel.endswith((".tsx", ".jsx")):
             comp = re.findall(r"(?:export\s+(?:default\s+)?(?:function|const)\s+)([A-Z]\w+)", body_text)[:10]
-            frontend["components"] += [f"{c} ({base_name})" for c in comp]
+            frontend["components"] += [f"{candidate} ({base_name})" for candidate in comp]
         if re.search(r"create(?:Store|Slice)|configureStore|zustand|useReducer", body_text):
             frontend["stores"].append(rel)
         frontend["hooks"] += re.findall(r"export\s+(?:default\s+)?(?:function|const)\s+(use[A-Z]\w+)", body_text)[:10]
@@ -2033,7 +2033,7 @@ def build(repo: str, out_dir: str | None = None,
 
         if base_name in ("coverage.xml", "lcov.info", "coverage-summary.json"):
             pct = re.findall(r'line-rate="([\d.]+)"|"pct"\s*:\s*([\d.]+)|LF:(\d+)', body_text)[:3]
-            coverage[rel] = [next(x for x in token_text if x) for token_text in pct] if pct else ["present"]
+            coverage[rel] = [next(element for element in token_text if element) for token_text in pct] if pct else ["present"]
 
         if base_name in ("package.json", "requirements.txt", "go.mod", "Cargo.toml", "pom.xml"):
             dep_licenses[rel] = re.findall(r"[\"\']?license[\"\']?\s*[:=]\s*[\"\']?([\w.\-+ ]{2,30})",
@@ -2047,12 +2047,12 @@ def build(repo: str, out_dir: str | None = None,
         if rel.endswith((".py", ".ts", ".tsx", ".js", ".go", ".java", ".rb", ".cs")):
             hotspots.append((rel, size))
     hotspots = [f"{completed} ({string_item // 1024} KB)" for completed, string_item in
-                sorted(hotspots, key=lambda kv: -kv[1])[:20]]
+                sorted(hotspots, key=lambda pair: -pair[1])[:20]]
 
-    observability = {k: sorted(set(entry_value))[:30] for k, entry_value in observability.items()}
+    observability = {entry_key: sorted(set(entry_value))[:30] for entry_key, entry_value in observability.items()}
     cache_keys = sorted(set(cache_keys))[:30]
-    frontend = {k: (sorted(set(entry_value))[:30] if isinstance(entry_value, list) else entry_value)
-                for k, entry_value in frontend.items()}
+    frontend = {entry_key: (sorted(set(entry_value))[:30] if isinstance(entry_value, list) else entry_value)
+                for entry_key, entry_value in frontend.items()}
 
     # Function-level call graph across files: who calls what, beyond imports.
     # One parse per file gathers both the names it defines and the raw call
@@ -2337,8 +2337,8 @@ def build(repo: str, out_dir: str | None = None,
                         bases.append(["a", block_text.value.id, block_text.attr])
                     else:
                         bases.append(["?"])
-                methods = sorted({k.name for k in tree_node.body if isinstance(
-                    k, (ast.FunctionDef, ast.AsyncFunctionDef))})
+                methods = sorted({entry_key.name for entry_key in tree_node.body if isinstance(
+                    entry_key, (ast.FunctionDef, ast.AsyncFunctionDef))})
                 classes[tree_node.name] = {"bases": bases, "methods": methods}
                 for method in methods:
                     owner[method] = ("?" if owner.get(method, tree_node.name)
@@ -2403,13 +2403,13 @@ def build(repo: str, out_dir: str | None = None,
                 calls[tree_node.name] = sorted(token_text for token_text in targets if token_text)
                 names[tree_node.name] = sorted(block_text for block_text in bare if block_text)
                 if reported:
-                    mods[tree_node.name] = {k: sorted(entry_value) for k, entry_value in reported.items()}
+                    mods[tree_node.name] = {entry_key: sorted(entry_value) for entry_key, entry_value in reported.items()}
                 # Unconditionally, like `calls` and `names` above: two
                 # functions of one name share a key here, and a later one
                 # must replace an earlier one's tables rather than leave them
                 # standing to be read beside its own calls.
-                recv[tree_node.name] = {k: sorted(entry_value) for k, entry_value in on_what.items()}
-                location[tree_node.name] = {k: entry_value for k, entry_value in sorted(first.items()) if k}
+                recv[tree_node.name] = {entry_key: sorted(entry_value) for entry_key, entry_value in on_what.items()}
+                location[tree_node.name] = {entry_key: entry_value for entry_key, entry_value in sorted(first.items()) if entry_key}
                 built_of[tree_node] = built
                 recv_of[tree_node] = on_what
             for tree_node, built in built_of.items():
@@ -2426,10 +2426,10 @@ def build(repo: str, out_dir: str | None = None,
                 # The rest is every local variable in the file, which this
                 # pass has no question about and the parse cache would carry
                 # around from build to build.
-                asked = {r for group in recv_of.get(tree_node, {}).values()
-                         for r in group}
-                made[tree_node.name] = {k: sorted(entry_value) for k, entry_value in whole.items()
-                                   if k in asked}
+                asked = {outcome for group in recv_of.get(tree_node, {}).values()
+                         for outcome in group}
+                made[tree_node.name] = {entry_key: sorted(entry_value) for entry_key, entry_value in whole.items()
+                                   if entry_key in asked}
             return {"defs": defs, "calls": calls, "names": names,
                     "imports": imports, "mods": mods, "refrom": refrom,
                     "aliases": aliases, "recv": recv, "made": made,
@@ -2708,7 +2708,7 @@ def build(repo: str, out_dir: str | None = None,
                         _is_builtin_here(rel, shape, aliases_here)
                         for shape in shapes)
 
-                if affected and all(_built(r) for r in affected):
+                if affected and all(_built(outcome) for outcome in affected):
                     # `out = set()` and then `out.add(key)`, `text = ""` and
                     # then `text.strip()`, `d.setdefault(k, set()).add(v)`:
                     # the function built the receiver itself, out of a
@@ -2897,7 +2897,7 @@ def build(repo: str, out_dir: str | None = None,
     # cap touches `xrefs`, for the same reason.
     func_calls = _graph_from_xrefs(xrefs)
     func_calls = dict(sorted(func_calls.items(),
-                            key=lambda kv: (-len(kv[1]), kv[0]))[:CALL_GRAPH_KEYS])
+                            key=lambda pair: (-len(pair[1]), pair[0]))[:CALL_GRAPH_KEYS])
 
     # Every extractor, in registry order, merged into one dict. There is no
     # call site per topic and no unwrap per topic: `extract.EXTRACTORS` is the
@@ -2936,11 +2936,11 @@ def build(repo: str, out_dir: str | None = None,
             counts.setdefault(source_line.strip(), {})
             counts[source_line.strip()][who] = counts[source_line.strip()].get(who, 0) + 1
     for file_path, people in list(counts.items()):
-        top = sorted(people.items(), key=lambda kv: -kv[1])[:2]
+        top = sorted(people.items(), key=lambda pair: -pair[1])[:2]
         if top:
-            blame_owners[file_path] = [f"{n} ({c})" for n, c in top]
+            blame_owners[file_path] = [f"{number} ({candidate})" for number, candidate in top]
     blame_owners = dict(sorted(blame_owners.items(),
-                               key=lambda kv: -len(kv[1]))[:40])
+                               key=lambda pair: -len(pair[1]))[:40])
 
     # Documentation that talks about things the code no longer has.
     doc_drift = []
@@ -3008,7 +3008,7 @@ def build(repo: str, out_dir: str | None = None,
             body_text = _slurp(other_path)
             comps[rel] = (re.findall(r"(?:export\s+default\s*\{|<script[^>]*>)", body_text)[:1] and \
                 [os.path.splitext(os.path.basename(rel))[0]]) or []
-        comps = {k: entry_value for k, entry_value in comps.items() if entry_value}
+        comps = {entry_key: entry_value for entry_key, entry_value in comps.items() if entry_value}
         if comps:
             frontend.setdefault("components", [])
             frontend["components"] += [f"{entry_value[0]} ({label})" for entry_value in comps.values()][:40]
@@ -3020,8 +3020,8 @@ def build(repo: str, out_dir: str | None = None,
         if decs:
             angular[rel] = sorted(set(decs))
     if angular:
-        frontend["angular"] = [f"{os.path.basename(k)}: {', '.join(entry_value)}"
-                               for k, entry_value in list(angular.items())[:20]]
+        frontend["angular"] = [f"{os.path.basename(entry_key)}: {', '.join(entry_value)}"
+                               for entry_key, entry_value in list(angular.items())[:20]]
     stories = [os.path.relpath(other_path, repo) for ext in (".stories.tsx", ".stories.ts", ".stories.js")
                for other_path in _walk(repo, ext)][:30]
     if stories:
@@ -3042,8 +3042,8 @@ def build(repo: str, out_dir: str | None = None,
         if re.search(r"SparkSession|spark\.read|pyspark", body_text):
             data_stack["spark_jobs"].append(rel)
     data_stack["notebooks"] = [os.path.relpath(other_path, repo) for other_path in _walk(repo, ".ipynb")][:25]
-    data_stack = {k: (entry_value[:25] if isinstance(entry_value, list) else dict(list(entry_value.items())[:15]))
-                  for k, entry_value in data_stack.items()}
+    data_stack = {entry_key: (entry_value[:25] if isinstance(entry_value, list) else dict(list(entry_value.items())[:15]))
+                  for entry_key, entry_value in data_stack.items()}
 
     # Contracts beyond OpenAPI.
     for rel in code_files:
@@ -3062,7 +3062,7 @@ def build(repo: str, out_dir: str | None = None,
             contracts.setdefault("json_schema", []).append(rel)
         elif "trpc" in low:
             contracts.setdefault("trpc", []).append(rel)
-    contracts = {k: sorted(set(entry_value))[:25] for k, entry_value in contracts.items()}
+    contracts = {entry_key: sorted(set(entry_value))[:25] for entry_key, entry_value in contracts.items()}
 
     # Infrastructure beyond Terraform.
     for rel in code_files:
@@ -3070,21 +3070,21 @@ def build(repo: str, out_dir: str | None = None,
         low = rel.lower()
         if low.endswith((".yaml", ".yml")) and re.search(r"AWSTemplateFormatVersion|Resources:", body_text):
             iac.setdefault(rel, []).extend(
-                [("cloudformation", x) for x in re.findall(r"^\s{2,4}(\w+):\s*$", body_text, re.MULTILINE)[:10]])
+                [("cloudformation", element) for element in re.findall(r"^\s{2,4}(\w+):\s*$", body_text, re.MULTILINE)[:10]])
         elif "pulumi" in low or re.search(r"\bpulumi\b", body_text[:2000], re.IGNORECASE):
             iac.setdefault(rel, []).append(("pulumi", os.path.basename(rel)))
         elif low.endswith(".bicep"):
             iac.setdefault(rel, []).extend(
-                [("bicep", x) for x in re.findall(r"^resource\s+(\w+)", body_text, re.MULTILINE)[:10]])
+                [("bicep", element) for element in re.findall(r"^resource\s+(\w+)", body_text, re.MULTILINE)[:10]])
         elif re.search(r"^\s*-\s*(?:hosts|name):", body_text, re.MULTILINE) and low.endswith((".yml", ".yaml")) \
                 and re.search(r"\btasks:|\bansible", body_text, re.IGNORECASE):
             iac.setdefault(rel, []).extend(
-                [("ansible", x) for x in re.findall(r"^\s*-\s*name:\s*(.+)$", body_text, re.MULTILINE)[:10]])
+                [("ansible", element) for element in re.findall(r"^\s*-\s*name:\s*(.+)$", body_text, re.MULTILINE)[:10]])
         elif low.endswith(".rb") and ("/recipes/" in "/" + low or "cookbook" in low):
             iac.setdefault(rel, []).append(("chef", os.path.basename(rel)))
         elif low.endswith(".pp"):
             iac.setdefault(rel, []).append(("puppet", os.path.basename(rel)))
-    iac = {k: entry_value[:12] for k, entry_value in list(iac.items())[:25]}
+    iac = {entry_key: entry_value[:12] for entry_key, entry_value in list(iac.items())[:25]}
 
     # CI beyond GitHub and GitLab.
     for rel in code_files:
@@ -3149,7 +3149,7 @@ def build(repo: str, out_dir: str | None = None,
         pins += re.findall(r'^\s{4}"?([\w@/.-]+)"?:\s*\n\s+version\s+"([\w.+-]+)"', body_text, re.MULTILINE)
         pins += re.findall(r'^([\w./-]+)\s+v([\w.+-]+)', body_text, re.MULTILINE)
         locked[symbol_name] = [f"{first_item}=={block_text}" for first_item, block_text in pins[:60]] or [f"{body_text.count(chr(10))} lines"]
-    locked = {k: entry_value[:40] for k, entry_value in locked.items()}
+    locked = {entry_key: entry_value[:40] for entry_key, entry_value in locked.items()}
 
     # Kubernetes beyond kinds: what keeps a pod alive and what it is allowed.
     k8s_runtime = {}
@@ -3163,7 +3163,7 @@ def build(repo: str, out_dir: str | None = None,
             "replicas": re.findall(r"replicas:\s*(\d+)", body_text)[:4],
             "images": re.findall(r"image:\s*([\w./:-]+)", body_text)[:6],
         }
-    k8s_runtime = {k: entry_value for k, entry_value in list(k8s_runtime.items())[:15] if any(entry_value.values())}
+    k8s_runtime = {entry_key: entry_value for entry_key, entry_value in list(k8s_runtime.items())[:15] if any(entry_value.values())}
 
     # Assets: what ships that is not code.
     assets: dict[str, int] = {}
@@ -3174,7 +3174,7 @@ def build(repo: str, out_dir: str | None = None,
                        ".woff", ".woff2", ".ttf", ".otf", ".mp4", ".webm", ".mp3",
                        ".pdf", ".onnx", ".pt", ".pkl", ".h5", ".parquet"):
                 assets[ext] = assets.get(ext, 0) + 1
-    assets = dict(sorted(assets.items(), key=lambda kv: -kv[1])[:15])
+    assets = dict(sorted(assets.items(), key=lambda pair: -pair[1])[:15])
 
     # Which schema belongs to which topic, where the code says both in one place.
     topic_schemas = {}
@@ -3213,7 +3213,7 @@ def build(repo: str, out_dir: str | None = None,
             loc[lang] = loc.get(lang, 0) + len(lines_)
             comments[lang] = comments.get(lang, 0) + sum(
                 1 for text_line in lines_ if text_line.strip().startswith(("#", "//", "/*", "*", "--")))
-    loc = dict(sorted(loc.items(), key=lambda kv: -kv[1])[:15])
+    loc = dict(sorted(loc.items(), key=lambda pair: -pair[1])[:15])
 
     # Files nothing imports: candidates for deletion, and a warning against
     # imitating them.
@@ -3255,7 +3255,7 @@ def build(repo: str, out_dir: str | None = None,
                            r"enable|linters)\s*[:=]\s*(.{0,120})", body_text, re.MULTILINE)[:6]
         hooks = re.findall(r"^\s*-\s*id:\s*([\w.-]+)", body_text, re.MULTILINE)[:12]
         if rules or hooks:
-            quality_tools[symbol_name] = [x.strip() for x in (rules + hooks)][:12]
+            quality_tools[symbol_name] = [element.strip() for element in (rules + hooks)][:12]
     if os.path.isdir(os.path.join(repo, ".husky")):
         quality_tools[".husky"] = sorted(os.listdir(os.path.join(repo, ".husky")))[:8]
 
@@ -3314,7 +3314,7 @@ def build(repo: str, out_dir: str | None = None,
         if os.path.basename(rel) not in ("main.go", "main.py", "app.py", "index.ts"):
             continue
         pkg_dir = os.path.dirname(rel)
-        mine = [r for r in (routes_served or []) if pkg_dir and pkg_dir.split(os.sep)[-1] in r]
+        mine = [outcome for outcome in (routes_served or []) if pkg_dir and pkg_dir.split(os.sep)[-1] in outcome]
         binaries_routes[rel] = mine[:12] or ["(routes not attributable by directory)"]
     binaries_routes = dict(list(binaries_routes.items())[:10])
 
@@ -3572,8 +3572,8 @@ def build(repo: str, out_dir: str | None = None,
         "entry_points": entry_points,
         "docs": docs,
         "module_docs": module_docs,
-        "tags": dict(sorted(tags.items(), key=lambda kv: -kv[1])[:60]),
-        "environment": {k: sorted(entry_value) for k, entry_value in sorted(env_names.items())},
+        "tags": dict(sorted(tags.items(), key=lambda pair: -pair[1])[:60]),
+        "environment": {entry_key: sorted(entry_value) for entry_key, entry_value in sorted(env_names.items())},
         # Anything the repository stated about itself replaces the guess.
         **({"layers": {
             "features": _layer_line(sorted(features), "Gherkin features"),

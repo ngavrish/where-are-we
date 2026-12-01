@@ -332,7 +332,7 @@ def propose_docs(repo: str, map_doc: dict, *, apply: bool = False) -> list:
             pieces += ["## Made of", "",
                       ", ".join(f"{key_item} ({value_item})" for key_item, value_item in list(map_doc["languages"].items())[:10]), ""]
         if map_doc.get("layers"):
-            pieces += ["## Layers", ""] + [f"- **{k}** — {v}" for k, v in map_doc["layers"].items()] + [""]
+            pieces += ["## Layers", ""] + [f"- **{entry_key}** — {entry_value}" for entry_key, entry_value in map_doc["layers"].items()] + [""]
         if map_doc.get("entry"):
             pieces += ["## Entry points", ""] + \
                 [f"- {entry_key}: {', '.join(str(element)[:60] for element in entry_value[:6])}"
@@ -341,10 +341,10 @@ def propose_docs(repo: str, map_doc: dict, *, apply: bool = False) -> list:
             pieces += ["## HTTP surface", ""] + [f"- {outcome}" for outcome in map_doc["routes_served"][:30]] + [""]
         if map_doc.get("models"):
             pieces += ["## Data model", ""] + \
-                [f"- `{k}`: {', '.join(v[:10])}" for k, v in list(map_doc["models"].items())[:15]] + [""]
+                [f"- `{entry_key}`: {', '.join(entry_value[:10])}" for entry_key, entry_value in list(map_doc["models"].items())[:15]] + [""]
         if map_doc.get("import_graph"):
             pieces += ["## How the packages depend on each other", ""] + \
-                [f"- `{k}` → {', '.join(v)}" for k, v in map_doc["import_graph"].items()] + [""]
+                [f"- `{entry_key}` → {', '.join(entry_value)}" for entry_key, entry_value in map_doc["import_graph"].items()] + [""]
         planned.append(("docs/ARCHITECTURE.md", "\n".join(pieces),
                         "one page a person can read before touching anything"))
 

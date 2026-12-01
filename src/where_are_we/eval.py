@@ -1162,8 +1162,8 @@ def _write_agent_json(json_path: str, model: str, out_dir: str, repo: str,
         summaries.append({"arm": arm, "questions": len(mine), "correct": correct,
                           "accuracy": round(correct / len(mine), 4) if mine else 0.0,
                           "tokens_in": sum(completed["tokens_in"] for completed in mine),
-                          "tokens_out": sum(r["tokens_out"] for r in mine),
-                          "tool_calls": sum(r["tool_calls"] for r in mine)})
+                          "tokens_out": sum(outcome["tokens_out"] for outcome in mine),
+                          "tool_calls": sum(outcome["tool_calls"] for outcome in mine)})
     report = {"model": model, "map": out_dir, "repo": repo, "seed": seed,
               "questions": planned, "asked": len(results) // max(1, len(arms)),
               "complete": len(results) == planned * len(arms),

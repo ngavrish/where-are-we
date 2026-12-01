@@ -211,13 +211,13 @@ def brief(map_doc: dict) -> str:
         lines += ["## Where it starts", ""]
         for entry_key, entry_value in list(entry_section.items())[:10]:
             if entry_key == "package.json scripts":
-                lines.append("- npm scripts: " + ", ".join(f"`{a}` → {b[:40]}" for a, b in entry_value[:8]))
+                lines.append("- npm scripts: " + ", ".join(f"`{first_item}` → {block[:40]}" for first_item, block in entry_value[:8]))
             elif isinstance(entry_value, list):
-                lines.append(f"- {entry_key}: " + ", ".join(str(x)[:60] for x in entry_value[:8]))
+                lines.append(f"- {entry_key}: " + ", ".join(str(element)[:60] for element in entry_value[:8]))
         lines.append("")
     workspaces = _as_list(map_doc.get("workspaces"))
     if workspaces:
-        lines += ["## Monorepo layout", "", ", ".join(f"`{x}`" for x in workspaces[:12]), ""]
+        lines += ["## Monorepo layout", "", ", ".join(f"`{element}`" for element in workspaces[:12]), ""]
     routes_served = _as_list(map_doc.get("routes_served"))
     if routes_served:
         lines += [f"## HTTP routes this codebase serves ({len(routes_served)})", ""]
@@ -262,7 +262,7 @@ def brief(map_doc: dict) -> str:
     _sect("Infrastructure as code",
           [f"- `{entry_key}`: " + ", ".join(f"{first_item}.{block}" for first_item, block in entry_value[:10]) for entry_key, entry_value in list(iac.items())[:10]])
     cache_keys = _as_list(map_doc.get("cache_keys"))
-    _sect("Cache keys", ["- " + ", ".join(f"`{x}`" for x in cache_keys[:25])] if cache_keys else [])
+    _sect("Cache keys", ["- " + ", ".join(f"`{element}`" for element in cache_keys[:25])] if cache_keys else [])
     permissions = _as_dict(map_doc.get("permissions"))
     _sect("Permissions and roles",
           [f"- `{os.path.basename(entry_key)}`: " + ", ".join(entry_value[:10]) for entry_key, entry_value in list(permissions.items())[:12]])
@@ -274,7 +274,7 @@ def brief(map_doc: dict) -> str:
     _sect("Command line",
           [f"- `{os.path.basename(entry_key)}`: " + ", ".join(entry_value[:12]) for entry_key, entry_value in list(cli_commands.items())[:10]])
     frontend = _as_dict(map_doc.get("frontend"))
-    _sect("Frontend", [f"- {entry_key}: " + ", ".join(str(x) for x in entry_value[:15]) for entry_key, entry_value in frontend.items() if entry_value])
+    _sect("Frontend", [f"- {entry_key}: " + ", ".join(str(element) for element in entry_value[:15]) for entry_key, entry_value in frontend.items() if entry_value])
     adrs = _as_list(map_doc.get("adrs"))
     _sect("Architecture decisions", [f"- {element}" for element in adrs[:15]])
     cov = _as_dict(map_doc.get("coverage_reports"))
@@ -308,7 +308,7 @@ def brief(map_doc: dict) -> str:
 
     mss = _as_dict(map_doc.get("more_suites"))
     _sect("More test suites",
-          [f"- **{entry_key}** — {len(entry_value)} files: " + ", ".join(os.path.basename(x) for x in list(entry_value)[:4])
+          [f"- **{entry_key}** — {len(entry_value)} files: " + ", ".join(os.path.basename(element) for element in list(entry_value)[:4])
            for entry_key, entry_value in mss.items()])
     data_stack = _as_dict(map_doc.get("data_stack"))
     _sect("Data engineering",
@@ -324,13 +324,13 @@ def brief(map_doc: dict) -> str:
     _sect("Datastores and brokers", [f"- {entry_key}: " + ", ".join(entry_value[:12]) for entry_key, entry_value in stated.items()])
     obs_config = _as_dict(map_doc.get("obs_config"))
     _sect("Observability and policy configuration",
-          [f"- {entry_key}: " + ", ".join(str(x)[:70] for x in entry_value[:5]) for entry_key, entry_value in obs_config.items()])
+          [f"- {entry_key}: " + ", ".join(str(element)[:70] for element in entry_value[:5]) for entry_key, entry_value in obs_config.items()])
     perf_suites = _as_dict(map_doc.get("perf_suites"))
-    _sect("Load testing", [f"- {entry_key}: " + ", ".join(os.path.basename(x) for x in entry_value[:8])
+    _sect("Load testing", [f"- {entry_key}: " + ", ".join(os.path.basename(element) for element in entry_value[:8])
                            for entry_key, entry_value in perf_suites.items()])
     fac = _as_dict(map_doc.get("factories"))
     _sect("Test data factories",
-          [f"- `{os.path.basename(entry_key)}`: " + ", ".join(x for x in entry_value[:8] if x)
+          [f"- `{os.path.basename(entry_key)}`: " + ", ".join(element for element in entry_value[:8] if element)
            for entry_key, entry_value in list(fac.items())[:10]])
 
     dbc = _as_dict(map_doc.get("db_constraints"))
@@ -372,7 +372,7 @@ def brief(map_doc: dict) -> str:
     _sect("Logging configuration", [f"- `{entry_key}`: " + ", ".join(entry_value) for entry_key, entry_value in list(logging_config.items())[:8]])
     tpl = _as_dict(map_doc.get("templates"))
     _sect("What the repository asks contributors for",
-          [f"- `{entry_key}`: " + ", ".join(str(x)[:60] for x in entry_value[:8]) for entry_key, entry_value in tpl.items() if entry_value])
+          [f"- `{entry_key}`: " + ", ".join(str(element)[:60] for element in entry_value[:8]) for entry_key, entry_value in tpl.items() if entry_value])
     license_headers = _as_dict(map_doc.get("license_headers"))
     _sect("License headers", ["- " + ", ".join(f"{entry_key} ({number})" for entry_key, number in license_headers.items())] if license_headers else [])
 
@@ -415,15 +415,15 @@ def brief(map_doc: dict) -> str:
     _sect("How much of this is tests",
           [f"- {test_ratio.get('test_files')} test files of {test_ratio.get('code_files')} ({test_ratio.get('share')})"] if test_ratio else [])
     dfl = _as_list(map_doc.get("dead_files"))
-    _sect("Files nothing imports", ["- " + ", ".join(f"`{x}`" for x in dfl[:20])] if dfl else [])
+    _sect("Files nothing imports", ["- " + ", ".join(f"`{element}`" for element in dfl[:20])] if dfl else [])
     cycles = _as_list(map_doc.get("cycles"))
-    _sect("Circular dependencies", [f"- {x}" for x in cycles[:12]])
+    _sect("Circular dependencies", [f"- {element}" for element in cycles[:12]])
     sdks = _as_dict(map_doc.get("sdks"))
     _sect("Third-party services this code talks to",
           [f"- **{entry_key}** — {', '.join(entry_value[:5])}" for entry_key, entry_value in list(sdks.items())[:15]])
     quality_tools = _as_dict(map_doc.get("quality_tools"))
     _sect("What polices this repository",
-          [f"- `{entry_key}`: " + ", ".join(str(x)[:50] for x in entry_value[:8]) for entry_key, entry_value in list(quality_tools.items())[:10]])
+          [f"- `{entry_key}`: " + ", ".join(str(element)[:50] for element in entry_value[:8]) for entry_key, entry_value in list(quality_tools.items())[:10]])
     releases = _as_list(map_doc.get("releases"))
     _sect("Releases", ["- " + ", ".join(releases[:12])] if releases else [])
     changelog_entries = _as_list(map_doc.get("changelog_entries"))
@@ -431,7 +431,7 @@ def brief(map_doc: dict) -> str:
           ["- " + ", ".join(f"{left_item}{' (' + block_text + ')' if block_text else ''}" for left_item, block_text in changelog_entries[:12])] if changelog_entries else [])
     dsi = _as_dict(map_doc.get("docs_site"))
     _sect("Documentation site",
-          [f"- `{entry_key}`: " + ", ".join(str(x)[:40] for x in entry_value[:8]) for entry_key, entry_value in dsi.items()])
+          [f"- `{entry_key}`: " + ", ".join(str(element)[:40] for element in entry_value[:8]) for entry_key, entry_value in dsi.items()])
     env_parity = _as_dict(map_doc.get("env_parity"))
     _sect("Environment parity",
           (["- set in CI only: " + ", ".join(env_parity["in_ci_only"][:15])] if env_parity.get("in_ci_only") else [])
@@ -477,8 +477,8 @@ def brief(map_doc: dict) -> str:
             if not link["step_modules"]:
                 continue
             lines.append(f"- `{os.path.basename(path)}` → steps: "
-                         + ", ".join(os.path.basename(x) for x in link["step_modules"][:6])
-                         + (" · pages: " + ", ".join(os.path.basename(x) for x in link["page_objects"][:4])
+                         + ", ".join(os.path.basename(element) for element in link["step_modules"][:6])
+                         + (" · pages: " + ", ".join(os.path.basename(element) for element in link["page_objects"][:4])
                             if link["page_objects"] else ""))
     helpers = _as_dict(map_doc.get("helpers"))
     if helpers:
@@ -511,7 +511,7 @@ def brief(map_doc: dict) -> str:
     data_flow = _as_list(map_doc.get("data_files"))
     if data_flow:
         lines += ["", "## Test data and fixtures", "",
-                  ", ".join(f"`{x}`" for x in data_flow[:20])
+                  ", ".join(f"`{element}`" for element in data_flow[:20])
                   + (f" … +{len(data_flow)-20}" if len(data_flow) > FILES_SHOWN else "")]
     reporting = _as_dict(map_doc.get("reporting"))
     if reporting:
@@ -522,7 +522,7 @@ def brief(map_doc: dict) -> str:
     if quarantine:
         lines += ["", "## Quarantined / known-unstable", ""]
         for path, marks in list(quarantine.items())[:15]:
-            lines.append(f"- `{os.path.basename(path)}` — " + ", ".join("@"+x for x in marks[:6]))
+            lines.append(f"- `{os.path.basename(path)}` — " + ", ".join("@"+element for element in marks[:6]))
     logging_config = _as_dict(map_doc.get("locators"))
     if logging_config:
         lines += ["", "## Locator constants", ""]
@@ -560,11 +560,11 @@ def brief(map_doc: dict) -> str:
         if backend.get("tables"):
             lines.append("- tables queried: " + ", ".join(backend["tables"][:20]))
         if backend.get("seed_scripts"):
-            lines.append("- seeding: " + ", ".join(f"`{os.path.basename(x)}`" for x in backend["seed_scripts"][:8]))
+            lines.append("- seeding: " + ", ".join(f"`{os.path.basename(element)}`" for element in backend["seed_scripts"][:8]))
     api_tests = _as_list(map_doc.get("api_tests"))
     if api_tests:
         lines += ["", "## API-level features (not UI)", "",
-                  ", ".join(f"`{os.path.basename(x)}`" for x in api_tests[:20])]
+                  ", ".join(f"`{os.path.basename(element)}`" for element in api_tests[:20])]
     conventions = _as_dict(map_doc.get("conventions"))
     if conventions:
         lines += ["", "## Repository conventions", ""]
@@ -609,7 +609,7 @@ def brief(map_doc: dict) -> str:
         total = sum(len(entry_value) for entry_value in unused_steps.values())
         lines += ["", f"## Step phrases no feature uses ({total}) — dead weight, do not imitate", ""]
         for rel, dead in list(unused_steps.items())[:10]:
-            lines.append(f"- `{os.path.basename(rel)}`: " + "; ".join(x[:60] for x in dead[:4]))
+            lines.append(f"- `{os.path.basename(rel)}`: " + "; ".join(element[:60] for element in dead[:4]))
     unused_api = _as_dict(map_doc.get("unused_api"))
     if unused_api:
         lines += ["", "## Page-object methods nothing calls", ""]
@@ -651,7 +651,7 @@ def brief(map_doc: dict) -> str:
     re_env = _as_list(map_doc.get("required_env"))
     if re_env:
         lines += ["", "## Environment that must be set (from .envrc)", "",
-                  ", ".join(f"`{x}`" for x in re_env[:40])]
+                  ", ".join(f"`{element}`" for element in re_env[:40])]
     auth = _as_dict(map_doc.get("auth"))
     if auth:
         lines += ["", "## How a test authenticates", ""]
@@ -690,7 +690,7 @@ def brief(map_doc: dict) -> str:
     if fragile_locators:
         lines += ["", "## Locators marked fragile, legacy or fallback", ""]
         for rel, item_list in list(fragile_locators.items())[:8]:
-            lines.append(f"- `{os.path.basename(rel)}`: " + "; ".join(x[:80] for x in item_list[:4]))
+            lines.append(f"- `{os.path.basename(rel)}`: " + "; ".join(element[:80] for element in item_list[:4]))
     testid_owners = _as_dict(map_doc.get("testid_owners"))
     if testid_owners:
         lines += ["", f"## Which component owns which test id ({len(testid_owners)})", ""]
@@ -703,7 +703,7 @@ def brief(map_doc: dict) -> str:
     us2 = _as_list(map_doc.get("ui_strings"))
     if us2:
         lines += ["", "## Interface strings assertions can match", "",
-                  ", ".join(f"\"{x}\"" for x in us2[:40])]
+                  ", ".join(f"\"{element}\"" for element in us2[:40])]
     inf = _as_dict(map_doc.get("infrastructure"))
     if inf:
         lines += ["", "## Infrastructure the suite talks to", ""]
@@ -739,7 +739,7 @@ def brief(map_doc: dict) -> str:
             lines.append(f"- run {outcome['run']} {outcome['ticket']}: {outcome['verdict']} — {outcome['summary'][:100]}")
     visual_baselines = _as_list(map_doc.get("visual_baselines"))
     if visual_baselines:
-        lines += ["", "## Visual baselines", "", ", ".join(f"`{x}`" for x in visual_baselines[:15])]
+        lines += ["", "## Visual baselines", "", ", ".join(f"`{element}`" for element in visual_baselines[:15])]
     fst = _as_dict(map_doc.get("feature_style"))
     if fst.get("sample"):
         lines += ["", "## How a feature file is written here", "",
@@ -768,7 +768,7 @@ def brief(map_doc: dict) -> str:
     if test_config:
         lines += ["", "## Test configuration", ""]
         for symbol_name, hits in test_config.items():
-            lines.append(f"- `{symbol_name}`: " + " · ".join(h[:80] for h in hits[:4]))
+            lines.append(f"- `{symbol_name}`: " + " · ".join(heading[:80] for heading in hits[:4]))
     os2 = _as_dict(map_doc.get("other_suites"))
     if os2:
         lines += ["", "## Other test suites in this repository", ""]
@@ -786,7 +786,7 @@ def brief(map_doc: dict) -> str:
         lines += ["", "## Contracts, schemas and mocks", ""]
         for entry_key, entry_value in contracts.items():
             if entry_value:
-                lines.append(f"- **{entry_key}**: " + ", ".join(f"`{x}`" for x in entry_value[:10])
+                lines.append(f"- **{entry_key}**: " + ", ".join(f"`{element}`" for element in entry_value[:10])
                              + (f" … +{len(entry_value)-10}" if len(entry_value) > VALUES_SHOWN else ""))
     cdet = _as_dict(map_doc.get("contract_details"))
     if any(cdet.values()):
@@ -841,7 +841,7 @@ def brief(map_doc: dict) -> str:
     fixtures = sorted({file_path for failure_signatures in (map_doc.get("fixtures") or {}).values() for file_path in failure_signatures})
     if fixtures:
         vocab["pytest fixtures"] = fixtures
-    api_methods = sorted({x for entry_value in (map_doc.get("public_api") or {}).values() for x in entry_value})
+    api_methods = sorted({element for entry_value in (map_doc.get("public_api") or {}).values() for element in entry_value})
     if api_methods:
         vocab["page object methods"] = api_methods
 
@@ -860,7 +860,7 @@ def brief(map_doc: dict) -> str:
         share = max(1, cap // max(len(vocab), 1))
         for symbol_name, item_list in vocab.items():
             lines.append(f"**{symbol_name}** ({len(item_list)})")
-            lines += [f"- {x}" for x in item_list[:share]]
+            lines += [f"- {element}" for element in item_list[:share]]
             if len(item_list) > share:
                 lines.append(f"- … {len(item_list) - share} more in framework_map.md")
 
@@ -1293,15 +1293,15 @@ def cost(map_path: str, threshold: int = 0, *, as_json: bool = False) -> str:
         for map_row in map_entry["sections"]:
             map_row["tokens"] = (map_row["bytes"] // BYTES_PER_TOKEN if counter is None
                              else counter[1](map_row["text"]))
-    total_bytes = sum(r["bytes"] for r in sections)
-    total_tokens = sum(r["tokens"] for r in sections)
+    total_bytes = sum(outcome["bytes"] for outcome in sections)
+    total_tokens = sum(outcome["tokens"] for outcome in sections)
 
     # Heaviest first, ties by heading, so the same map always prints the same
     # table.
-    shown = sorted((r for r in sections if r["bytes"] >= threshold),
-                   key=lambda r: (-r["bytes"], r["section"]))
+    shown = sorted((outcome for outcome in sections if outcome["bytes"] >= threshold),
+                   key=lambda outcome: (-outcome["bytes"], outcome["section"]))
     hidden = len(sections) - len(shown)
-    total = {"sections": len(sections), "rows": sum(r["rows"] for r in sections),
+    total = {"sections": len(sections), "rows": sum(outcome["rows"] for outcome in sections),
              "bytes": total_bytes, "tokens": total_tokens}
     # By identity, not by value: `sections` holds the very dicts `files`
     # holds, and two sections of one map can carry the same heading, rows and
@@ -1309,9 +1309,9 @@ def cost(map_path: str, threshold: int = 0, *, as_json: bool = False) -> str:
     kept = {id(completed) for completed in sections}
     measured = [{"file": error["file"], "bytes": error["bytes"],
                  "header_bytes": error["header_bytes"],
-                 "section_bytes": sum(r["bytes"] for r in error["sections"]),
+                 "section_bytes": sum(outcome["bytes"] for outcome in error["sections"]),
                  "sections": len(error["sections"]),
-                 "counted": sum(1 for r in error["sections"] if id(r) in kept)}
+                 "counted": sum(1 for outcome in error["sections"] if id(outcome) in kept)}
                 for error in files]
     if as_json:
         return json.dumps({
@@ -1332,7 +1332,7 @@ def cost(map_path: str, threshold: int = 0, *, as_json: bool = False) -> str:
            "installed extra carries a tokenizer."
            if counter is None else f"tokens are exact, counted by {label}.")
     heads = ("bytes", "tokens", "rows")
-    widths = [max([len(heading)] + [len(str(r[heading])) for r in shown]) for heading in heads]
+    widths = [max([len(heading)] + [len(str(outcome[heading])) for outcome in shown]) for heading in heads]
     where = map_path + (" and the brief beside it" if len(files) > 1 else "")
     lines = [
         f"{len(sections)} sections in {where}, heaviest first.",
