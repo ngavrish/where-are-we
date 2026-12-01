@@ -36,38 +36,16 @@ import sys
 # happens under --agent, but where the value comes from is one named place.
 ANTHROPIC_API_KEY = os.environ.get("ANTHROPIC_API_KEY", "")
 
-try:
-    from . import ask as _ask
-except ImportError:  # run as a plain file, with no package around it
-    import ask as _ask  # type: ignore[no-redef]
-
-try:
-    from . import mapper as _mapper
-except ImportError:  # run as a plain file, with no package around it
-    import mapper as _mapper  # type: ignore[no-redef]
+from where_are_we import ask as _ask
+from where_are_we import mapper as _mapper
 
 # Three names the facade holds but does not publish, taken from the modules
 # that define them: the optional tree-sitter parser factory, and the bounded
 # reader every other pass over a tree reads through, with its cap.
-try:
-    from ._mapper.declare import _tree_sitter
-    from ._mapper.walk import AST_LIMIT, _slurp
-except ImportError:  # run as a plain file, with no package around it
-    from _mapper.declare import _tree_sitter  # type: ignore[no-redef]
-    from _mapper.walk import AST_LIMIT, _slurp  # type: ignore[no-redef]
+from where_are_we._mapper.declare import _tree_sitter
+from where_are_we._mapper.walk import AST_LIMIT, _slurp
 
-# The MCP server is the shape an agent actually asks in, so `--agent` splits
-# its budget with the server's own helpers rather than a second copy of the
-# arithmetic. Optional because eval.py has to import on a tree where mcp.py
-# is not reachable (run as a plain file); the constants below are then the
-# fallback, and they are the same numbers.
-try:
-    from . import mcp as _mcp
-except ImportError:  # run as a plain file, with no package around it
-    try:
-        import mcp as _mcp  # type: ignore[no-redef]
-    except ImportError:
-        _mcp = None  # type: ignore[assignment]
+from where_are_we import mcp as _mcp
 
 _ANSWER_BUDGET = 12000
 _HIT_BUDGET = 40
@@ -897,37 +875,23 @@ def agent_questions(out_dir: str, repo: str, n: int, seed: int) -> list:
 
 def _each(value) -> list:
     """`mcp._each`: one argument or several."""
-    if _mcp is not None:
-        return _mcp._each(value)
-    if isinstance(value, (list, tuple)):
-        return [str(x) for x in value if str(x).strip()]
-    text = str(value or "").strip()
-    return [text] if text else []
+    return _mcp._each(value)
 
 
 def _share(budget: int, n: int, floor: int) -> int:
     """`mcp._share`: a batch splits the budget one question would have had."""
-    if _mcp is not None:
-        return _mcp._share(budget, n, floor)
-    return max(floor, budget // max(1, n))
+    return _mcp._share(budget, n, floor)
 
 
 def _joined(pairs) -> str:
     """`mcp._joined`: answers labelled by their question, one left bare."""
-    if _mcp is not None:
-        return _mcp._joined(pairs)
-    pairs = list(pairs)
-    if len(pairs) == 1:
-        return pairs[0][1]
-    return "\n\n".join(f"### {q}\n{a}" for q, a in pairs)
+    return _mcp._joined(pairs)
 
 
 def _map_tools() -> list:
     """The map tools exactly as the MCP server declares them, renamed to the
     Messages API's `input_schema`. Read from `mcp.TOOLS` rather than copied,
     so a tool added there is evaluated here without an edit."""
-    if _mcp is None:
-        return []
     out = []
     for tool in _mcp.TOOLS:
         out.append({"name": tool["name"],

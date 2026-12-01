@@ -25,10 +25,7 @@ from __future__ import annotations
 
 import os
 
-try:
-    from ._mapper import walk as _walk
-except ImportError:  # run as a plain file, with no package around it
-    from _mapper import walk as _walk  # type: ignore[no-redef]
+from where_are_we._mapper import walk as _walk
 
 _cache: dict = {}
 

@@ -27,10 +27,7 @@ from urllib.parse import unquote, urlparse
 # not import back. This used to be an import inside `serve()`, because the
 # facade re-exported the command line and the command line imported this
 # module.
-try:
-    from . import mapper
-except ImportError:  # run as a plain file, with no package around it
-    import mapper  # type: ignore[no-redef]
+from where_are_we import mapper
 
 _IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # definitions_for renders each hit as "- `name` <em dash> path:line"; the

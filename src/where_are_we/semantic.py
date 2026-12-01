@@ -24,10 +24,7 @@ import os
 import sqlite3
 import sys
 
-try:
-    from ._mapper.walk import _write_atomic
-except ImportError:  # run as a plain file, with no package around it
-    from _mapper.walk import _write_atomic  # type: ignore[no-redef]
+from where_are_we._mapper.walk import _write_atomic
 
 INDEX_MATRIX = "semantic_index.npy"
 INDEX_CHUNKS = "semantic_index.json"

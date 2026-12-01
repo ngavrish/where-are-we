@@ -19,17 +19,7 @@ from .walk import _write_atomic
 # default: see where it is used for why the arithmetic is not close.
 VOCAB_CAP = int(os.getenv("WAWE_VOCAB", "0")) or 10 ** 9
 
-try:
-    from ..ask import BRIEF_NAME, _blocks, fit_lines, is_row, map_heads, map_text
-except ImportError:  # run as a plain file, with no package around it
-    from ask import (  # type: ignore[no-redef]
-        BRIEF_NAME,
-        _blocks,
-        fit_lines,
-        is_row,
-        map_heads,
-        map_text,
-    )
+from where_are_we.ask import BRIEF_NAME, _blocks, fit_lines, is_row, map_heads, map_text
 
 
 def digest(m: dict) -> str:
@@ -1066,10 +1056,7 @@ def meaning_tail(out_dir: str, words: str, already: str, k: int = 4,
     """The 'Related by meaning' section, deduplicated against an answer
     already built by keywords. Empty string when there is no index, no
     library, or nothing new to add - the keyword answer stands alone."""
-    try:
-        from .. import semantic as _sem
-    except ImportError:  # run as a plain file, with no package around it
-        import semantic as _sem  # type: ignore[no-redef]
+    from where_are_we import semantic as _sem
     hits = _sem.search(out_dir, words, k=k + 2)
     kept = [h for h in hits if h["title"] not in already][:k]
     if not kept:
@@ -1271,10 +1258,7 @@ def _token_counter():
     later; see `semantic.token_counter` for why none of the extras carries
     one that can be reached without paying for a model download.
     """
-    try:
-        from .. import semantic as _sem
-    except ImportError:  # run as a plain file, with no package around it
-        import semantic as _sem  # type: ignore[no-redef]
+    from where_are_we import semantic as _sem
     try:
         return _sem.token_counter()
     except Exception:  # noqa: BLE001 - an optional extra is never fatal here

@@ -21,10 +21,7 @@ import re
 # not import back. This used to be four function-local imports, one per
 # writer, because the facade re-exported the command line and the command
 # line imported this module.
-try:
-    from . import mapper
-except ImportError:  # run as a plain file, with no package around it
-    import mapper  # type: ignore[no-redef]
+from where_are_we import mapper
 
 _BLOCK_START = "<!-- where-are-we:start -->"
 _BLOCK_END = "<!-- where-are-we:end -->"

@@ -26,130 +26,64 @@ import sys
 # Two-way imports, as everywhere else in this package: relative when there is a
 # package around this file, plain when `mapper.py` is being run by path and
 # `src/where_are_we` is itself the import root.
-try:
-    from . import ask as _ask
-    from . import effects, graph, hooks, lsp, mcp, specs
-    from ._mapper import state
-    from ._mapper.build import build, declares_rows, sort_xrefs
-    from ._mapper.declare import spans_index
-    from ._mapper.render import (
-        CTAGS_NAME,
-        _as_dict,
-        _cap_sections,
-        brief,
-        changed_since,
-        cost,
-        ctags,
-        digest,
-        export,
-        for_audience,
-        meaning_tail,
-        pointer,
-    )
-    from ._mapper.state import DEFINITIONS, INDEXED
-    from ._mapper.walk import (
-        _PARSE_CACHE_FILE,
-        SKIP_DIRS,
-        _config,
-        _load_parse_cache,
-        _product_roots,
-        _write_atomic,
-        _write_atomic_group,
-        content_root,
-        fingerprint,
-        redact,
-        skipped,
-    )
-    from .ask import (
-        AFFECTED_BUDGET,
-        GRAPH_BUDGET,
-        IMPACT_MAX_DEPTH,
-        RANK_LIMIT,
-        UNREACHED_LIMIT,
-        affected_answer,
-        ask,
-        at,
-        callees_line,
-        callers,
-        context,
-        dead_answer,
-        file_list,
-        hot_answer,
-        impact,
-        log_answer,
-        map_heads,
-        path_answer,
-        range_answer,
-        rank_lines,
-        reaches_answer,
-        selection_lines,
-        spans_for,
-        unreached_answer,
-    )
-except ImportError:  # run as a plain file, with no package around it
-    import ask as _ask  # type: ignore[no-redef]
-    import effects  # type: ignore[no-redef]
-    import graph  # type: ignore[no-redef]
-    import hooks  # type: ignore[no-redef]
-    import lsp  # type: ignore[no-redef]
-    import mcp  # type: ignore[no-redef]
-    import specs  # type: ignore[no-redef]
-    from _mapper import state  # type: ignore[no-redef]
-    from _mapper.build import build, declares_rows, sort_xrefs  # type: ignore[no-redef]
-    from _mapper.declare import spans_index  # type: ignore[no-redef]
-    from _mapper.render import (  # type: ignore[no-redef]
-        CTAGS_NAME,
-        _as_dict,
-        _cap_sections,
-        brief,
-        changed_since,
-        cost,
-        ctags,
-        digest,
-        export,
-        for_audience,
-        meaning_tail,
-        pointer,
-    )
-    from _mapper.state import DEFINITIONS, INDEXED  # type: ignore[no-redef]
-    from _mapper.walk import (  # type: ignore[no-redef]
-        _PARSE_CACHE_FILE,
-        _config,
-        _load_parse_cache,
-        _product_roots,
-        _write_atomic,
-        _write_atomic_group,
-        content_root,
-        fingerprint,
-        redact,
-        skipped,
-    )
-    from ask import (
-        AFFECTED_BUDGET,
-        GRAPH_BUDGET,
-        IMPACT_MAX_DEPTH,
-        RANK_LIMIT,
-        UNREACHED_LIMIT,
-        affected_answer,
-        ask,
-        at,
-        callees_line,
-        callers,
-        context,
-        dead_answer,
-        file_list,
-        hot_answer,
-        impact,
-        log_answer,
-        map_heads,
-        path_answer,
-        range_answer,
-        rank_lines,
-        reaches_answer,
-        selection_lines,
-        spans_for,
-        unreached_answer,
-    )
+from where_are_we import ask as _ask
+from where_are_we import effects, graph, hooks, lsp, mcp, specs
+from where_are_we._mapper import state
+from where_are_we._mapper.build import build, declares_rows, sort_xrefs
+from where_are_we._mapper.declare import spans_index
+from where_are_we._mapper.render import (
+    CTAGS_NAME,
+    _as_dict,
+    _cap_sections,
+    brief,
+    changed_since,
+    cost,
+    ctags,
+    digest,
+    export,
+    for_audience,
+    meaning_tail,
+    pointer,
+)
+from where_are_we._mapper.state import DEFINITIONS, INDEXED
+from where_are_we._mapper.walk import (
+    _PARSE_CACHE_FILE,
+    _config,
+    _load_parse_cache,
+    _product_roots,
+    _write_atomic,
+    _write_atomic_group,
+    content_root,
+    fingerprint,
+    redact,
+    skipped,
+)
+from where_are_we.ask import (
+    AFFECTED_BUDGET,
+    GRAPH_BUDGET,
+    IMPACT_MAX_DEPTH,
+    RANK_LIMIT,
+    UNREACHED_LIMIT,
+    affected_answer,
+    ask,
+    at,
+    callees_line,
+    callers,
+    context,
+    dead_answer,
+    file_list,
+    hot_answer,
+    impact,
+    log_answer,
+    map_heads,
+    path_answer,
+    range_answer,
+    rank_lines,
+    reaches_answer,
+    selection_lines,
+    spans_for,
+    unreached_answer,
+)
 
 
 def _write_error(exc: OSError, fallback: str = "") -> int:
@@ -345,10 +279,7 @@ def propose_docs(repo: str, m: dict, apply: bool = False) -> list:
     tool that edits a repository it was asked to read is a tool nobody runs
     twice.
     """
-    try:
-        from . import readmes as _readmes
-    except ImportError:  # run as a plain file, with no package around it
-        import readmes as _readmes  # type: ignore[no-redef]
+    from where_are_we import readmes as _readmes
 
     planned = []
 
@@ -1765,10 +1696,7 @@ def main() -> int:
     # the keyword ask stands alone then, exactly as it always did.
     sem_line = ""
     if not args.no_semantic:
-        try:
-            from . import semantic as _sem
-        except ImportError:  # run as a plain file, with no package around it
-            import semantic as _sem  # type: ignore[no-redef]
+        from where_are_we import semantic as _sem
         corpora = [("map", os.path.join(out_dir, "framework_map.md"))]
         spec_md = os.path.join(out_dir, "spec_map.md")
         if os.path.exists(spec_md):

@@ -55,131 +55,56 @@ one.
 
 import sys
 import types
+from pathlib import Path
 
-try:
-    from ._mapper import state
-    from ._mapper.build import _layer_line, build
-    from ._mapper.declare import (
-        _DECLARES,
-        _PER_FILE_CAP,
-        _TS_PARSERS,
-        DECLARATIONS,
-        STEP_DECORATORS,
-        TS_END_BY_EXT,
-        TS_LANG_BY_EXT,
-        _declared_names,
-        _line_for_name,
-        _read_for_declarations,
-        _regex_declared_names,
-        _step_texts,
-        _tree_sitter,
-        _ts_symbols,
-        declarations_in,
-        find_text,
-        index_declarations,
-        index_lines,
-        record_span,
-        spans_index,
-    )
-    from ._mapper.render import (
-        _PRODUCT_SIDE,
-        _TEST_SIDE,
-        _as_dict,
-        _as_list,
-        _cap_sections,
-        brief,
-        changed_since,
-        cost,
-        ctags,
-        digest,
-        export,
-        for_audience,
-        map_costs,
-        meaning_tail,
-        pointer,
-        section_costs,
-    )
-    from ._mapper.walk import (
-        _PARSE_CACHE_FILE,
-        _SECRET_SHAPES,
-        MAX_FILES,
-        SKIP_DIRS,
-        _cached,
-        _config,
-        _fingerprint,
-        _ignored,
-        _ignores,
-        _lines_matching,
-        _load_parse_cache,
-        _looks_like_suite,
-        _manifest,
-        _product_roots,
-        _save_parse_cache,
-        _slurp,
-        _walk,
-        content_hash,
-        content_pairs,
-        content_root,
-        fingerprint,
-        redact,
-    )
-    from .ask import (
-        _definitions_for,
-        ask,
-        at,
-        context,
-        definitions_for,
-        file_list,
-        more,
-        rank_lines,
-        spans_for,
-    )
-except ImportError:  # run as a plain file, with no package around it
-    from _mapper import state
-    from _mapper.build import build
-    from _mapper.declare import (
-        DECLARATIONS,
-        STEP_DECORATORS,
-        TS_LANG_BY_EXT,
-        declarations_in,
-        find_text,
-        index_declarations,
-        index_lines,
-        record_span,
-        spans_index,
-    )
-    from _mapper.render import (
-        brief,
-        changed_since,
-        cost,
-        ctags,
-        digest,
-        export,
-        for_audience,
-        map_costs,
-        meaning_tail,
-        pointer,
-        section_costs,
-    )
-    from _mapper.walk import (
-        MAX_FILES,
-        SKIP_DIRS,
-        content_hash,
-        content_pairs,
-        content_root,
-        fingerprint,
-        redact,
-    )
-    from ask import (  # type: ignore[no-redef]
-        ask,
-        at,
-        context,
-        definitions_for,
-        file_list,
-        more,
-        rank_lines,
-        spans_for,
-    )
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from where_are_we._mapper import state
+from where_are_we._mapper.build import build
+from where_are_we._mapper.declare import (
+    DECLARATIONS,
+    STEP_DECORATORS,
+    TS_LANG_BY_EXT,
+    declarations_in,
+    find_text,
+    index_declarations,
+    index_lines,
+    record_span,
+    spans_index,
+)
+from where_are_we._mapper.render import (
+    brief,
+    changed_since,
+    cost,
+    ctags,
+    digest,
+    export,
+    for_audience,
+    map_costs,
+    meaning_tail,
+    pointer,
+    section_costs,
+)
+from where_are_we._mapper.walk import (
+    MAX_FILES,
+    SKIP_DIRS,
+    content_hash,
+    content_pairs,
+    content_root,
+    fingerprint,
+    redact,
+)
+from where_are_we.ask import (
+    ask,
+    at,
+    context,
+    definitions_for,
+    file_list,
+    more,
+    rank_lines,
+    spans_for,
+)
 
 __version__ = state.__version__
 
@@ -220,10 +145,7 @@ _CLI_NAMES = frozenset(("init_manifest", "install_hook", "main", "propose_docs")
 
 def _cli():
     """`where_are_we.cli`, imported on first use."""
-    try:
-        from . import cli
-    except ImportError:  # run as a plain file, with no package around it
-        import cli  # type: ignore[no-redef]
+    from where_are_we import cli
     return cli
 
 

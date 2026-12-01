@@ -22,80 +22,39 @@ import json
 import os
 import sys
 
-try:
-    from . import __version__
-except ImportError:  # run as a plain file, with no package around it
-    from __init__ import __version__  # type: ignore[no-redef]
-
-try:
-    from . import graph
-    from .ask import (
-        AFFECTED_BUDGET,
-        AT_BUDGET,
-        CONTEXT_BUDGET,
-        GRAPH_BUDGET,
-        IMPACT_MAX_DEPTH,
-        MCP_SELECTORS,
-        RANK_LIMIT,
-        REACHES_BUDGET,
-        UNREACHED_BUDGET,
-        UNREACHED_LIMIT,
-        affected_tool_answer,
-        at,
-        callees_line,
-        callers,
-        context,
-        dead_answer,
-        file_list,
-        hot_answer,
-        impact,
-        log_answer,
-        map_heads,
-        path_answer,
-        range_answer,
-        rank_lines,
-        reaches_answer,
-        unreached_answer,
-    )
-except ImportError:  # run as a plain file, with no package around it
-    import graph  # type: ignore[no-redef]
-    from ask import (
-        AFFECTED_BUDGET,
-        AT_BUDGET,
-        CONTEXT_BUDGET,
-        GRAPH_BUDGET,
-        IMPACT_MAX_DEPTH,
-        MCP_SELECTORS,
-        RANK_LIMIT,
-        REACHES_BUDGET,
-        UNREACHED_BUDGET,
-        UNREACHED_LIMIT,
-        affected_tool_answer,
-        at,
-        callees_line,
-        callers,
-        context,
-        dead_answer,
-        file_list,
-        hot_answer,
-        impact,
-        log_answer,
-        map_heads,
-        path_answer,
-        range_answer,
-        rank_lines,
-        reaches_answer,
-        unreached_answer,
-    )
-
 # Top level, both ways round: `mapper` is the layer below this one and does
 # not import back. This and the `map_heads` above used to be imports inside
 # functions, because the facade re-exported the command line and the command
 # line imported this module.
-try:
-    from . import mapper
-except ImportError:  # run as a plain file, with no package around it
-    import mapper  # type: ignore[no-redef]
+from where_are_we import __version__, graph, mapper
+from where_are_we.ask import (
+    AFFECTED_BUDGET,
+    AT_BUDGET,
+    CONTEXT_BUDGET,
+    GRAPH_BUDGET,
+    IMPACT_MAX_DEPTH,
+    MCP_SELECTORS,
+    RANK_LIMIT,
+    REACHES_BUDGET,
+    UNREACHED_BUDGET,
+    UNREACHED_LIMIT,
+    affected_tool_answer,
+    at,
+    callees_line,
+    callers,
+    context,
+    dead_answer,
+    file_list,
+    hot_answer,
+    impact,
+    log_answer,
+    map_heads,
+    path_answer,
+    range_answer,
+    rank_lines,
+    reaches_answer,
+    unreached_answer,
+)
 
 PROTOCOL = "2024-11-05"
 

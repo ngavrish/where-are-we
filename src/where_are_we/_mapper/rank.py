@@ -40,10 +40,7 @@ import math
 import os
 import re
 
-try:
-    from .. import source
-except ImportError:  # run as a plain file, with no package around it
-    import source  # type: ignore[no-redef]
+from where_are_we import source
 
 # What counts as an identifier, on both sides of the graph: the name a
 # language declares, and the token a file mentions. A step phrase or a

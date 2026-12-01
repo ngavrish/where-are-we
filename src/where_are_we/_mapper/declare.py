@@ -11,20 +11,12 @@ import json
 import os
 import re
 
-from . import state
+from where_are_we import source
+from where_are_we.ask import _cut_row, _encode
 
-try:
-    from .. import source
-except ImportError:  # run as a plain file, with no package around it
-    import source  # type: ignore[no-redef]
+from . import state
 from .state import DEFINITIONS, INDEXED, LINES, SPANS, TRUNCATED
 from .walk import SLURP_LIMIT, _cached, _redact_lines, _slurp
-
-try:
-    from ..ask import _cut_row, _encode
-except ImportError:  # run as a plain file, with no package around it
-    from ask import _cut_row, _encode  # type: ignore[no-redef]
-
 
 STEP_DECORATORS = {"step", "given", "when", "then"}
 
@@ -467,12 +459,8 @@ def _py_spans(path: str) -> dict:
     def _compute():
         # Imported here rather than at the top of the file: `build` imports
         # this module, so a module-level import back would be circular.
-        try:
-            from .build import _parse_source
-            from .walk import _slurp_source
-        except ImportError:  # run as a plain file, with no package around it
-            from build import _parse_source  # type: ignore[no-redef]
-            from walk import _slurp_source  # type: ignore[no-redef]
+        from where_are_we._mapper.build import _parse_source
+        from where_are_we._mapper.walk import _slurp_source
         out: dict = {}
         quoted: list = []
         tree = _parse_source(path)
@@ -883,10 +871,7 @@ def _step_texts(path: str) -> list[str]:
         # Imported here rather than at the top of the file: `build` imports
         # this module, so a module-level import back would be circular. By
         # the time this runs, `build` is loaded.
-        try:
-            from .build import _parse_source
-        except ImportError:  # run as a plain file, with no package around it
-            from build import _parse_source  # type: ignore[no-redef]
+        from where_are_we._mapper.build import _parse_source
         tree = _parse_source(path)
         if tree is None:
             return {"texts": out, "defs": defs, "spans": spans}

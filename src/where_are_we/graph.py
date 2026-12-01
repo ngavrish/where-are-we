@@ -26,12 +26,8 @@ import re
 import shlex
 import subprocess
 
-try:
-    from . import source
-    from ._mapper import rank as _rank_graph
-except ImportError:  # run as a plain file, with no package around it
-    import source  # type: ignore[no-redef]
-    from _mapper import rank as _rank_graph  # type: ignore[no-redef]
+from where_are_we import source
+from where_are_we._mapper import rank as _rank_graph
 
 MAP_NAME = "framework_map.json"
 

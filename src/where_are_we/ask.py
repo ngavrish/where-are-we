@@ -11,126 +11,68 @@ import hashlib
 import json
 import os
 import re
+from datetime import UTC, datetime
 from itertools import accumulate
 
-try:
-    from . import source
-except ImportError:  # run as a plain file, with no package around it
-    import source  # type: ignore[no-redef]
-from datetime import UTC, datetime
+from where_are_we import source
 
 # Named imports rather than `from . import graph`: that spelling names the
 # package as well as the module, and this module is one the package's own
 # `__init__` can reach, so it would put `ask` on a cycle with the facade.
 # `tests/golden/import_graph.py` is what says so.
-try:
-    from ._mapper import rank as _rank_graph
-    from .graph import BLOCKS as AFFECTED_BLOCKS
-    from .graph import (
-        DEAD_BLOCKS,
-        DEAD_LIMIT,
-        DEAD_NAMES,
-        DEFAULT_DEPTH,
-        HOT_BLOCKS,
-        HOT_LIMIT,
-        HOT_NAMES,
-        PATH_BLOCKS,
-        PATH_NAMES,
-        RANGE_BLOCKS,
-        RANGE_NAMES,
-        REACHES_BLOCKS,
-        REACHES_HEADS,
-        REACHES_NAMES,
-        UNREACHED_BLOCKS,
-        UNREACHED_HEADS,
-        UNREACHED_LIMIT,
-        UNREACHED_NAMES,
-        affected,
-        block_lines,
-        dead,
-        dead_head,
-        dead_lines,
-        dead_summary,
-        format_head,
-        hot,
-        hot_head,
-        hot_lines,
-        hot_summary,
-        path,
-        path_head,
-        path_lines,
-        path_summary,
-        range_head,
-        range_lines,
-        range_summary,
-        reaches,
-        reaches_lines,
-        reaches_summary,
-        selectors,
-        summary,
-        symbol_range,
-        unreached,
-        unreached_lines,
-        unreached_summary,
-    )
-    from .graph import FORMATS as AFFECTED_FORMATS
-    from .graph import HEADS as AFFECTED_HEADS
-    from .graph import NAMES as AFFECTED_NAMES
-    from .graph import load as load_map
-except ImportError:  # run as a plain file, with no package around it
-    from _mapper import rank as _rank_graph  # type: ignore[no-redef]
-    from graph import BLOCKS as AFFECTED_BLOCKS
-    from graph import (
-        DEAD_BLOCKS,
-        DEAD_LIMIT,
-        DEAD_NAMES,
-        DEFAULT_DEPTH,
-        HOT_BLOCKS,
-        HOT_LIMIT,
-        HOT_NAMES,
-        PATH_BLOCKS,
-        PATH_NAMES,
-        RANGE_BLOCKS,
-        RANGE_NAMES,
-        REACHES_BLOCKS,
-        REACHES_HEADS,
-        REACHES_NAMES,
-        UNREACHED_BLOCKS,
-        UNREACHED_HEADS,
-        UNREACHED_LIMIT,
-        UNREACHED_NAMES,
-        affected,
-        block_lines,
-        dead,
-        dead_head,
-        dead_lines,
-        dead_summary,
-        format_head,
-        hot,
-        hot_head,
-        hot_lines,
-        hot_summary,
-        path,
-        path_head,
-        path_lines,
-        path_summary,
-        range_head,
-        range_lines,
-        range_summary,
-        reaches,
-        reaches_lines,
-        reaches_summary,
-        selectors,
-        summary,
-        symbol_range,
-        unreached,
-        unreached_lines,
-        unreached_summary,
-    )
-    from graph import FORMATS as AFFECTED_FORMATS
-    from graph import HEADS as AFFECTED_HEADS
-    from graph import NAMES as AFFECTED_NAMES
-    from graph import load as load_map
+from where_are_we._mapper import rank as _rank_graph
+from where_are_we.graph import BLOCKS as AFFECTED_BLOCKS
+from where_are_we.graph import (
+    DEAD_BLOCKS,
+    DEAD_LIMIT,
+    DEAD_NAMES,
+    DEFAULT_DEPTH,
+    HOT_BLOCKS,
+    HOT_LIMIT,
+    HOT_NAMES,
+    PATH_BLOCKS,
+    PATH_NAMES,
+    RANGE_BLOCKS,
+    RANGE_NAMES,
+    REACHES_BLOCKS,
+    REACHES_HEADS,
+    REACHES_NAMES,
+    UNREACHED_BLOCKS,
+    UNREACHED_HEADS,
+    UNREACHED_LIMIT,
+    UNREACHED_NAMES,
+    affected,
+    block_lines,
+    dead,
+    dead_head,
+    dead_lines,
+    dead_summary,
+    format_head,
+    hot,
+    hot_head,
+    hot_lines,
+    hot_summary,
+    path,
+    path_head,
+    path_lines,
+    path_summary,
+    range_head,
+    range_lines,
+    range_summary,
+    reaches,
+    reaches_lines,
+    reaches_summary,
+    selectors,
+    summary,
+    symbol_range,
+    unreached,
+    unreached_lines,
+    unreached_summary,
+)
+from where_are_we.graph import FORMATS as AFFECTED_FORMATS
+from where_are_we.graph import HEADS as AFFECTED_HEADS
+from where_are_we.graph import NAMES as AFFECTED_NAMES
+from where_are_we.graph import load as load_map
 
 # The default `--rank` and the MCP `rank` tool print, and the length of the
 # map's own `rank` key. The same number in both, so `--rank` with no files is
@@ -1849,10 +1791,7 @@ def more(map_path: str, handle: str, limit: int = 4000) -> str:
         return _graph_more(map_path, kind, fields, offset, limit)
 
     if kind == "find":
-        try:
-            from ._mapper.declare import find_text
-        except ImportError:  # run as a plain file, with no package around it
-            from _mapper.declare import find_text  # type: ignore[no-redef]
+        from where_are_we._mapper.declare import find_text
         try:
             phrase = _decode(fields[0])
         except ValueError as exc:
