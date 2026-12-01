@@ -1574,7 +1574,7 @@ def ask(map_path: str, words: str, limit: int = 12000, files=()) -> str:
         # searched and what was found; the conclusion is the reader's.
         return f"no match for {words!r}.{looked}"
 
-    scored.sort(key=lambda element: -round(element[0], 2))  # same rounding as _rank's own sort, so this no-op re-sort cannot undo it
+    scored.sort(key=lambda element: -round(element[0], 2))
     room = limit - note_room
     arguments = (map_path, terms, expanded, candidates, words)
     built = _assemble(*arguments, scored=scored, room=room, hold=0, scope=scope)

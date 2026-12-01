@@ -1416,7 +1416,7 @@ def main() -> int:
             pieces.append(ask(spec_path, arguments.ask, files=scope))
         answer = "\n\n".join(pieces)
         answer += meaning_tail(out_dir, arguments.ask, answer)
-        log_answer(out_dir, "ask", arguments.ask, answer, 12000)  # ask()'s own default limit
+        log_answer(out_dir, "ask", arguments.ask, answer, 12000)
         print(answer)
         return 0
 

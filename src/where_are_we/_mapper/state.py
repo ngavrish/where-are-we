@@ -259,28 +259,23 @@ TRUNCATED: list[str] = []
 
 
 def parse_cache() -> dict[str, dict[str, object]]:
-    """The parse cache: `kind, path` keys to `{"sha", "value"}` entries."""
     return _PARSE_CACHE
 
 
 def hash_cache() -> dict[str, dict[str, object]]:
-    """The content-hash cache: path to its stat block and sha256."""
     return _HASH_CACHE
 
 
 def hashed_this_build() -> set[str]:
-    """The paths this process has hashed since the last reset."""
     return _HASHED_THIS_BUILD
 
 
 def replace_parse_cache(entry_list: dict[str, dict[str, object]]) -> None:
-    """Make the parse cache hold exactly `entries`."""
     _PARSE_CACHE.clear()
     _PARSE_CACHE.update(entry_list)
 
 
 def keep_hashes_over(loaded: dict[str, dict[str, object]]) -> None:
-    """Add hashes read off disk beneath the ones this process already took."""
     merged = {**loaded, **_HASH_CACHE}
     _HASH_CACHE.clear()
     _HASH_CACHE.update(merged)

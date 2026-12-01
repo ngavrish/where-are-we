@@ -891,11 +891,6 @@ def _run_map_tool(symbol_name: str, arguments: dict, out_dir: str) -> str:
     map_path = os.path.join(out_dir, "framework_map.md")
     json_path = os.path.join(out_dir, "framework_map.json")
     if symbol_name == "ask":
-        # The server answers a list of words as several questions sharing one
-        # budget, and labels them. Same split here, through the server's own
-        # `each_of`, `batch_share` and `batch_joined`, so the arm is measured on the
-        # answers a real session gets rather than on a second arrangement of
-        # the same map.
         asked = _mcp.each_of(arguments.get("words")) or [""]
         room = _mcp.batch_share(_ANSWER_BUDGET, len(asked), 1500)
         spec = os.path.join(out_dir, "spec_map.md")

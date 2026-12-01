@@ -337,10 +337,6 @@ def content_hash(path: str) -> str | None:
     one `stat` per file and no reads at all, which is the whole reason this is
     affordable enough to key the parse cache on.
 
-    Read `state.hash_cache` for why the ctime is in the pre-filter: without
-    it, the one case content addressing exists to catch (a same-size rewrite
-    with the timestamp put back) is the one case the pre-filter would skip.
-
     `--force` distrusts this cache the way it distrusts the parse cache, so
     that one command exists that recomputes a content root from the bytes
     rather than from a stat block. It costs one read per file and not two:

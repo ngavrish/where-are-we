@@ -330,11 +330,6 @@ SELECTOR_SHAPE = re.compile(
 
 
 def _http_opener() -> urllib.request.OpenerDirector:
-    """An opener that speaks http and https and nothing else.
-
-    `urlopen` also opens `file:` and `ftp:` URLs, and the base URL here comes
-    from the environment.
-    """
     opener = urllib.request.OpenerDirector()
     for handler in (urllib.request.ProxyHandler(), urllib.request.HTTPHandler(),
                     urllib.request.HTTPSHandler(),
@@ -938,7 +933,7 @@ def build(repo: str, out_dir: str | None = None,
     item_list = [member for member in item_list if len(member[2]) >= MIN_GROUP_ITEM_LENGTH]
     buckets: dict[str, list] = {}
     for rel, token_text, toks in item_list:
-        for word in sorted(toks)[:3]:          # index by rarest-ish words, bounded work
+        for word in sorted(toks)[:3]:
             buckets.setdefault(word, []).append((rel, token_text, toks))
     near: list[dict] = []
     seen_pairs = set()
@@ -1944,8 +1939,6 @@ def build(repo: str, out_dir: str | None = None,
     def _read(rel: str, limit: int = 200000) -> str:
         return _slurp(os.path.join(repo, rel), limit)
 
-    # Extensionless names count: a Jenkinsfile is the CI, a Rakefile is the
-    # build, and neither ends in anything.
     code_files = [
         os.path.relpath(os.path.join(base, function_node), repo)
         for base, _dirs, files in _tree(repo)
