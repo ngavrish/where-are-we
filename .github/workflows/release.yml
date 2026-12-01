@@ -21,9 +21,6 @@ jobs:
         with:
           password: ${{ secrets.PYPI_API_TOKEN }}
 
-      # What was published, and proof it was this workflow that published it.
-      # Keyless: the signature is bound to this repository and this tag through
-      # the OIDC identity, so there is no key to lose.
       - uses: sigstore/cosign-installer@v3
       - name: sign the artefacts
         run: |
@@ -43,9 +40,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          # A pushed tag is not a release, and nothing else creates one. This
-          # job and the deb and rpm jobs all arrive here at the same time, so
-          # whichever gets here first makes it and the rest find it made.
           gh release view "$TAG" >/dev/null 2>&1 \
             || gh release create "$TAG" --generate-notes --verify-tag \
             || gh release view "$TAG" >/dev/null

@@ -1,18 +1,3 @@
-"""The command line: `where-are-we`, and the two things it can write into a
-repository (a starter manifest, and the READMEs it is missing).
-
-`main()` is the only place that reads argv, prints to stdout, or decides what
-goes where; every other module in the package is a library it calls.
-
-It lives here, beside the public modules, and not in `_mapper/`, because it is
-the outermost layer: it depends on `build`, `render`, `ask`, `mcp`, `lsp`,
-`hooks`, `readmes`, `semantic` and `specs`, and nothing depends on it except
-the console script. While it sat inside the private package, the facade had to
-re-export `main` from it, which made `mapper` depend on the layer above it and
-put every module in the package on a cycle: eleven imports were written inside
-functions for no reason other than to dodge one. They are ordinary top-level
-imports now.
-"""
 
 import argparse
 import contextlib
@@ -26,9 +11,6 @@ import time
 from collections.abc import Callable
 from typing import NamedTuple, NoReturn
 
-# Two-way imports, as everywhere else in this package: relative when there is a
-# package around this file, plain when `mapper.py` is being run by path and
-# `src/where_are_we` is itself the import root.
 from where_are_we import ask as _ask
 from where_are_we import effects, graph, hooks, lsp, mcp, specs
 from where_are_we import readmes as _readmes
@@ -94,18 +76,6 @@ EDGE_ENDS = 2
 
 
 def _write_error(exc: OSError, fallback: str = "") -> int:
-    """One line naming the file that could not be written, and exit 1.
-
-    Every write path here used to let a PermissionError out of main(): an
-    unwritable --out, an --agent-file in a read-only directory, --init on a
-    repository checked out read-only. This tool runs from a SessionStart hook,
-    where a traceback is thirty lines of noise in a session transcript instead
-    of the one line that says which path to fix.
-
-    The atomic writer stages into `<path>.<pid>.tmp`, so the suffix is trimmed
-    off before the name is printed: the caller cares about the file it asked
-    for, not the temporary beside it.
-    """
     path = getattr(exc, "filename", None) or fallback
     path = re.sub(r"\.\d+\.tmp$", "", str(path))
     print(f"framework_map: cannot write {path}: {exc.strerror or exc}",
@@ -113,38 +83,12 @@ def _write_error(exc: OSError, fallback: str = "") -> int:
     return 1
 
 
-# The three map files, in the order they are renamed into place once all three
-# have been written to their temporaries.
-#
-# `framework_map.md` is renamed last on purpose. It is the file every read path
-# opens first: `--ask`, `--sections`, `--pointer`, the MCP server, the language
-# server, and `hooks._ensure_map`, which treats its presence as "this directory
-# has a map". Renaming it last means a reader that has the new Markdown always
-# has the new JSON behind it, so a name `ask` has just shown can always be
-# located by `defines`. The other order gives the opposite, and worse, window:
-# `ask` naming something that `defines` then says is not in the map.
-# The sections a harness reads to route work, without the stores it does not.
-# `lines`, `xrefs`, `spans` and a nested `also` are the map's own database -
-# what makes a phrase search a lookup - and they are most of its bytes: on one
-# checkout indexed beside its product repo, framework_map.json came to 87 MB,
-# of which `also` was 35, `lines` 20 and `xrefs` 10.
-#
-# A reader that wants to know which feature files mention a word wants none of
-# that. The agentic-v-model runner wanted `features` and `steps` - 0.36 MB of
-# the 87 - and paid for the whole file twice per fan-out branch, fifty-two
-# json.load calls over 87 MB in one run to read four tenths of a percent.
-#
-# So the same build leaves a small door beside the big one. The map is
-# unchanged: splitting `lines` out of it would change what every `--ask`,
-# the MCP server and the language server open first, and the stores are there
-# on purpose.
 INDEX_SECTIONS = ("schema", "repo", "content_root", "fingerprint",
                   "features", "steps", "feature_links", "testids", "helpers")
 INDEX_NAME = "framework_map_index.json"
 
 
 def map_index(map_doc: dict) -> dict:
-    """The small sections of a map, for a reader that wants no store."""
     return {entry_key: map_doc[entry_key] for entry_key in INDEX_SECTIONS if entry_key in map_doc}
 
 
@@ -158,17 +102,6 @@ def _write_map_files(out_dir: str, json_text: str, md_text: str,
 
 
 def _write_artifacts(out_dir: str, map_doc: dict, arguments) -> None:
-    """Everything a build leaves behind, from one map dict and the flags.
-
-    A helper rather than a block inside `main()` because `--watch` has to
-    write exactly the same set. It used to write `framework_map.json` and
-    `framework_map_brief.md` and nothing else, so a watched repository never
-    got `framework_map.md` at all - the file `--ask`, `--sections`,
-    `--pointer`, the MCP server and the language server all open first - and
-    a session pointed at a watcher's output directory was told there was no
-    map. Its brief also skipped `--for`, `--only`, `--skip` and `--max-lines`,
-    and it redacted the JSON but not the Markdown.
-    """
     os.makedirs(out_dir, exist_ok=True)
     map_json = json.dumps(map_doc, indent=2)
     map_md = digest(map_doc)
@@ -190,20 +123,9 @@ def _write_artifacts(out_dir: str, map_doc: dict, arguments) -> None:
         content = "\n".join(out_lines) + "\n"
     if arguments.max_lines and content.count("\n") > arguments.max_lines:
         content = _cap_sections(content, arguments.max_lines)
-    # All three at once, and only now: the brief is trimmed by --only/--skip
-    # and --max-lines above, so the set is not complete until here.
     _write_map_files(out_dir, map_json, map_md, content,
                      json.dumps(map_index(map_doc), indent=2))
     if arguments.html:
-        # Deliberately one file with no assets: it gets opened from a terminal,
-        # not served.
-        #
-        # Every interpolated line is repository content: a manifest's purpose,
-        # a docstring, a README fence, a file name. It used to go into the
-        # element verbatim, so a cloned repository could put <script> in the
-        # page, and the page is opened as file://, where script in it can read
-        # other local files. html.escape() on each line is the whole defence;
-        # the brief is plain text, so nothing here wanted markup anyway.
         body_html = []
         for text_line in content.splitlines():
             if text_line.startswith("## "):
@@ -225,13 +147,8 @@ def _write_artifacts(out_dir: str, map_doc: dict, arguments) -> None:
                 + "\n".join(body_html))
         _write_atomic(os.path.join(out_dir, "framework_map.html"), html)
     if arguments.ctags:
-        # Atomically like every other artefact: an editor reads `tags` while
-        # a build is running exactly as often as the MCP server reads the
-        # JSON, and a half-written tags file is a binary search over garbage.
         _write_atomic(os.path.join(out_dir, CTAGS_NAME), ctags(map_doc, out_dir))
     if arguments.agent_file:
-        # Between markers, because these files are shared: whatever a human or
-        # another tool put there is not this tool's to delete.
         start, end = "<!-- where-are-we:start -->", "<!-- where-are-we:end -->"
         block = f"{start}\n{content}{end}\n"
         try:
@@ -249,13 +166,6 @@ def _write_artifacts(out_dir: str, map_doc: dict, arguments) -> None:
 
 
 def init_manifest(repo: str, map_doc: dict) -> str:
-    """Write a starter `.framework-map.json` from what was detected.
-
-    The manifest is where a repository states what autodetection cannot know —
-    its own vocabulary and its own rules — so it has to exist before anyone can
-    fill it in. This writes the skeleton with the detected layers already in
-    place and the sentences left for a human; it never overwrites one that is
-    already there."""
     path = os.path.join(repo, ".framework-map.json")
     if os.path.exists(path):
         return f"{path} exists, left alone"
@@ -273,19 +183,6 @@ def init_manifest(repo: str, map_doc: dict) -> str:
 
 
 def propose_docs(repo: str, map_doc: dict, *, apply: bool = False) -> list:
-    """Offer the repository the documentation it is missing.
-
-    A map handed to an agent is a good turn; a repository that explains itself
-    is a better one, because the explanation survives the run and a person can
-    correct it. So: a README in every content directory that has none, a
-    manifest stating the vocabulary autodetection had to guess, an agent file
-    carrying the brief, and an architecture page assembled from what was found.
-
-    Nothing is invented — every line comes from the tree — and nothing is
-    overwritten. Without `apply` this only says what it would write, because a
-    tool that edits a repository it was asked to read is a tool nobody runs
-    twice.
-    """
 
     planned = []
 
@@ -315,8 +212,6 @@ def propose_docs(repo: str, map_doc: dict, *, apply: bool = False) -> list:
 
     agent_file = os.path.join(repo, "AGENTS.md")
     if not os.path.exists(agent_file):
-        # A pointer, not the brief. Whatever goes in this file goes in the
-        # prompt of every session in this repository, on every turn of it.
         planned.append(("AGENTS.md",
                         "<!-- where-are-we:start -->\n"
                         + pointer(os.path.join(os.getenv("RUN_DIR", "."),
@@ -360,25 +255,10 @@ def propose_docs(repo: str, map_doc: dict, *, apply: bool = False) -> list:
 
 
 def install_hook(repo: str, kind: str, product: str, collected: str, agent_file: str) -> str:
-    """Wire the map into something that already runs, so nobody has to remember it.
-
-    The implementation lives in hooks.py, where cursor, codex and gemini were
-    added alongside the original git and Claude Code kinds; this name stays
-    because scripts and the CLI already call it.
-    """
     return hooks.install(repo, kind, product, collected, agent_file)
 
 
-
 def _impact_depth(content: str) -> int:
-    """`--impact-depth`, refused at the parser rather than answered.
-
-    A depth of 0, 7 or -1 used to reach `impact()`, which printed its
-    complaint on stdout and exited 0, with the complaint logged as though it
-    were an answer. A caller checking $? believed it, the same way `--callers`
-    on a directory with no map used to report an empty result for a search
-    that never happened. argparse's own failure is exit 2 and stderr.
-    """
     try:
         entry_value = int(content)
     except ValueError:
@@ -391,12 +271,6 @@ def _impact_depth(content: str) -> int:
 
 
 def _affected_depth(content: str) -> int:
-    """`--affected-depth`, refused at the parser the way `--impact-depth` is.
-
-    The MCP tool refuses a depth outside its range with -32602, so the flag
-    refuses it with exit 2 rather than clamping it quietly: two spellings of
-    one tool have to mean the same thing by the same number.
-    """
     try:
         entry_value = int(content)
     except ValueError:
@@ -409,15 +283,6 @@ def _affected_depth(content: str) -> int:
 
 
 def _row_limit(content: str) -> int:
-    """`--limit`, refused at the parser the way `--impact-depth` is.
-
-    A limit is a ceiling, and a ceiling below one is not a smaller answer.
-    `--limit -3` used to reach a list slice, so it printed every definition in
-    the map but the last three, and `--limit 0` printed the default two
-    hundred; the MCP `rank` tool refused both with -32602. Two spellings of
-    one tool disagreeing about what the input means is worse than either
-    answer.
-    """
     try:
         entry_value = int(content)
     except ValueError:
@@ -430,12 +295,6 @@ def _row_limit(content: str) -> int:
 
 
 def _say_unknown(map_path: str, files) -> None:
-    """One line on stderr for a named path nothing in the map matches.
-
-    stdout is untouched, so `--rank` and the MCP `rank` tool still print the
-    same bytes; what changes is that a typo is visible instead of answering
-    the question the reader did not ask.
-    """
     missing = _ask.unknown_files(map_path, files)
     if missing:
         print("nothing indexed under " + ", ".join(repr(map_doc) for map_doc in missing),
@@ -443,16 +302,6 @@ def _say_unknown(map_path: str, files) -> None:
 
 
 def _resolve_repo(given, collected):
-    """The repository a run is about, when --repo was not spelled out.
-
-    The read paths (--mcp, --ask, --pointer, --callers) used to fall back to
-    $AGENT_REPO or /work like the build path does, so a server started by a
-    hook as `where-are-we --out .wawe --mcp` read another tree's .wawe.toml,
-    or none, and a project's own [synonyms] never reached its answers. A
-    .wawe directory sits inside the repository it maps, so its parent is the
-    repository; /work stays as the container default; the current directory
-    is the last resort.
-    """
     if given:
         return given
     env = os.getenv("AGENT_REPO")
@@ -467,32 +316,12 @@ def _resolve_repo(given, collected):
 
 
 def _reconfigure_streams() -> None:
-    """Never let the terminal's encoding turn an answer into a traceback.
-
-    A harness that exports PYTHONIOENCODING=ascii, or an interpreter whose
-    stdout landed on a codec narrower than the map's text, used to make
-    `--pointer` fail on every repository (pointer() writes an em dash
-    unconditionally) and `--ask` fail on any repository with an accent in a
-    name. Both are hook-facing commands, so the failure arrived as thirty
-    lines of traceback in a session transcript. Replacing the characters the
-    codec cannot carry loses a glyph and keeps the answer, which is the right
-    trade for a stream nobody chose.
-    """
     for stream in (sys.stdout, sys.stderr):
-        # Not a TextIOWrapper (a test capturing into StringIO, a closed
-        # stream): nothing to reconfigure and nothing to report.
         with contextlib.suppress(AttributeError, ValueError, OSError):
             stream.reconfigure(errors="replace")
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """The whole command line, in one place.
-
-    `main()` parses argv with it and `--effects` classifies a command line
-    with it, so what a guard is told about this tool is what this tool
-    accepts; a CI step compares the flags this parser knows against the
-    effects table and fails on either half of the difference.
-    """
     arg_parser = argparse.ArgumentParser(
         prog="framework_map",
         description="Index a test framework into a map an agent can read: layers, "
@@ -515,11 +344,6 @@ def build_parser() -> argparse.ArgumentParser:
                          "without it, a test suite tries its sibling directories; a plain code repository does not; 'none' switches the guess off")
     arg_parser.add_argument("--rules", default=os.getenv("RULES_REPO", ""),
                     help="a corpus of rules to list by name")
-    # The two flags that leave the machine take their value from the
-    # environment only when they are on the line. A variable alone used to
-    # start the fetch, so `where-are-we --repo .` could reach a tracker with
-    # nothing in the command line to say so - and a command line is all a
-    # reviewer such as HOL Guard has to go on.
     arg_parser.add_argument("--runs-api", nargs="?", const=os.getenv("RUNS_API_READ", ""),
                     default=None,
                     help="read endpoint of a runs database, to carry what earlier runs "
@@ -821,18 +645,6 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _effects_command(arg_parser: argparse.ArgumentParser, argv: list) -> int:
-    """`--effects`: what this tool does to the disk, before it does it.
-
-    Without arguments it prints the table `effects.py` holds; with `--json`
-    the manifest that also ships as `effects.json`; with `-- <argv...>` the
-    class of that command line and the flag that gave it each class.
-
-    A command line is classified by the parser above, in the one mode that
-    runs nothing: `parse_known_args` fills a namespace and stops, so no
-    repository is walked and no file is opened. argparse's own complaint
-    about a line it cannot parse is caught rather than printed, because a
-    command line a guard asks about is one it has not run.
-    """
     cut = argv.index("--") if "--" in argv else len(argv)
     heading, remainder = argv[:cut], argv[cut + 1:]
     if not remainder:
@@ -840,9 +652,6 @@ def _effects_command(arg_parser: argparse.ArgumentParser, argv: list) -> int:
         return 0
     cls, reasons = effects.classify(remainder, effects.option_strings(arg_parser))
     refused = False
-    # Both streams, not just stderr: `--help` is an argparse action that
-    # prints the whole help to stdout and then raises SystemExit, and the
-    # first line of this command's output is the class.
     with contextlib.redirect_stdout(io.StringIO()), \
             contextlib.redirect_stderr(io.StringIO()):
         try:
@@ -850,40 +659,24 @@ def _effects_command(arg_parser: argparse.ArgumentParser, argv: list) -> int:
         except SystemExit:
             refused = True
     if any(flag in ("-h", "--help") for flag, _why in reasons):
-        # A line asking for help parses; argparse simply answers it and
-        # leaves by the same door a bad line does.
         refused = False
     print(cls)
     for symbol_name, why in reasons:
         print(f"{symbol_name} {why}")
     if refused:
-        # Said last, so the first line is still the class: this command line
-        # would not run as written, and its class is what its flags carry.
         print("this command line does not parse")
     return 0
 
 
 def _would(path: str) -> str:
-    """One preview line for one path: `would write` when nothing is there,
-    `would replace` when a file is."""
     return f"would {'replace' if os.path.exists(path) else 'write'} {path}"
 
 
-# What `--export` says when it is given a path that is not one. An empty
-# string used to be indistinguishable from the flag not being there at all,
-# so `--export ""` fell through every read branch and built the map, which is
-# the opposite of what the line asked for.
 EXPORT_EMPTY = ("--export needs a path, or `-` for stdout; "
                 "an empty one names no file")
 
 
 def _missing_parents(path: str) -> list:
-    """The directories a write to `path` would have to create, outermost
-    first, and nothing when every one of them is already there.
-
-    A preview that names the file and not the two directories under it is
-    describing half of what the run does.
-    """
     missing, base = [], os.path.dirname(os.path.abspath(path))
     while base and not os.path.exists(base):
         missing.append(base)
@@ -895,35 +688,18 @@ def _missing_parents(path: str) -> list:
 
 
 def _dry_run_answer(arguments) -> int:
-    """`--dry-run` on the command lines that answer instead of building.
-
-    Reached before the branches that serve, fetch and answer, so none of them
-    runs: a preview of `--specs` that fetched the tickets first would be the
-    write it was asked to describe, and `--spec-cmd` is a command of the
-    caller's that this tool is not going to run to find out what it writes.
-    A line that only reads has no paths to name, so it says so and prints no
-    answer: an answer is not a preview.
-    """
     out_dir = os.path.abspath(arguments.out)
     if arguments.specs:
         for symbol_name in ("spec_map.json", "spec_map.md"):
             print(_would(os.path.join(out_dir, symbol_name)))
         return 0
     if arguments.affected_out:
-        # The other read that writes, and the same rule as `--export`: the
-        # path is the caller's, so it is named rather than described, and so
-        # are the directories that would have to exist first.
         target = os.path.abspath(arguments.affected_out)
         for missing in _missing_parents(target):
             print(f"would create {missing}")
         print(_would(target))
         return 0
     if arguments.export is not None:
-        # The one read that writes. The path is the caller's, so it is named
-        # rather than described, and so are the directories that would have
-        # to exist first: `--export docs/pack/map.md` creates them, and a
-        # preview that named only the file would be describing half the
-        # write. `-` creates nothing and writes nothing: it is stdout.
         if arguments.export == "-":
             print("nothing to write: --export - writes to stdout")
             return 0
@@ -955,37 +731,18 @@ def _dry_run_answer(arguments) -> int:
 
 
 def _dry_run(arguments, repo: str) -> int:
-    """`--dry-run`: every path this command line can write, and none of them
-    written.
-
-    One line per path. The paths come from the same expressions the writers
-    use -- `hooks.paths` for the hook kinds, `propose_docs` for `--docs
-    write` -- so a preview names what the real run names. Whether a listed
-    file is then written depends on what is already in it: a target that
-    already says what this tool would say is left as it is.
-
-    The branches are in the order `main()` takes them, so a command line
-    naming two of them is previewed as the one that would run.
-    """
     out_dir = os.path.abspath(arguments.out)
     if arguments.docs:
         if arguments.docs != "write":
             print("nothing to write: --docs without `write` already only says "
                   "what it would write")
             return 0
-        # The plan comes from a map built for this preview alone:
-        # `out_dir=None` is build()'s "no cache", so previewing `--docs
-        # write` leaves nothing behind either. `propose_docs` without
-        # `apply` writes nothing and never plans a file that exists.
         planned = propose_docs(repo, build(repo, out_dir=None), apply=False)
         if not planned:
             print("nothing to write: every directory already explains itself")
             return 0
         targets = [os.path.join(repo, rel) for rel, _text, _why in planned]
     elif arguments.install_hook:
-        # The kinds that write under ~ refuse a home they only found in the
-        # passwd entry, and so does their preview: no path is better than an
-        # invented one.
         refusal = hooks.home_refusal(arguments.install_hook)
         if refusal:
             print(refusal)
@@ -994,10 +751,6 @@ def _dry_run(arguments, repo: str) -> int:
     elif arguments.init:
         targets = [os.path.join(repo, ".framework-map.json")]
     else:
-        # A build, whether it was asked for by itself, by --agent-file or by
-        # --watch: the parse cache, the three map files, and the two optional
-        # ones. The semantic index adds semantic_index.json and .npy to the
-        # same directory when the optional extra is installed.
         targets = [os.path.join(out_dir, _PARSE_CACHE_FILE),
                    os.path.join(out_dir, "framework_map.json"),
                    os.path.join(out_dir, "framework_map_brief.md"),
@@ -1044,9 +797,6 @@ def _sections_command(question: _Question) -> int:
 
 
 def _cost_command(question: _Question) -> int:
-    # `--cost` with no number is `--cost 0`: every section, nothing
-    # hidden. A threshold of 0 is a real answer, so the flag is read
-    # as "was it given at all" rather than as a truth value.
     answer = cost(question.map_path, question.arguments.cost, as_json=question.arguments.json)
     log_answer(question.out_dir, "cost", str(question.arguments.cost), answer, len(answer))
     print(answer, end="")
@@ -1056,10 +806,6 @@ def _cost_command(question: _Question) -> int:
 def _export_command(question: _Question) -> int:
     content = export(question.map_path)
     if question.arguments.export == "-":
-        # `-` is stdout, the way every tool that writes a file spells
-        # it. The destination for this flag is a PR comment or a
-        # paste, so the pipe is the common case and a file literally
-        # named `-` in the current directory is never what was meant.
         print(content, end="")
         return 0
     if not question.arguments.export.strip():
@@ -1076,17 +822,11 @@ def _export_command(question: _Question) -> int:
 
 
 def _more_command(question: _Question) -> int:
-    # `--more` is the same call the MCP `more` tool makes, at the same budget
-    # `--ask` prints at, so a handle read off a CLI answer and a handle read
-    # off a tool result resolve to the same text.
     answer = _ask.more(question.map_path, question.arguments.more_handle, 12000)
     return _answer_printed(question.out_dir, "more", question.arguments.more_handle, answer, 12000)
 
 
 def _defines_command(question: _Question) -> int:
-    # The same call the MCP `defines` tool makes, through the same
-    # function, so a name asked here and asked there comes back byte
-    # for byte the same.
     hits = spans_for(question.map_path, [question.arguments.defines.lower()])
     answer = ("\n".join(hits) if hits
               else f"no declaration of {question.arguments.defines!r} in the map")
@@ -1099,21 +839,12 @@ def _at_command(question: _Question) -> int:
 
 
 def _context_command(question: _Question) -> int:
-    # The same call the MCP `context` tool makes, at the same budget,
-    # so a name asked here and asked there comes back byte for byte
-    # the same.
     answer = context(question.map_path, question.arguments.context_name)
     return _answer_printed(question.out_dir, "context", question.arguments.context_name, answer,
                            _ask.CONTEXT_BUDGET)
 
 
 def _nothing_changed_command(arguments: argparse.Namespace) -> int:
-    # Not an error: a pipeline asking what to re-run after a
-    # commit that changed nothing has its answer, and exit 0
-    # is what says so. The file says it too, by being empty:
-    # left as it was, it would hold the previous run's
-    # selection and the next `xargs behave` would run the
-    # last commit's scenarios and report them as this one's.
     if arguments.affected_out:
         target = os.path.abspath(arguments.affected_out)
         try:
@@ -1129,11 +860,6 @@ def _nothing_changed_command(arguments: argparse.Namespace) -> int:
 
 
 def _affected_command(question: _Question) -> int:
-    # The same call the MCP `affected` tool makes, at the same
-    # budget, so a change asked here and asked there comes back byte
-    # for byte the same. `--changed` adds what git says moved to
-    # whatever `--affected` already named, in that order and without
-    # repeating a file both of them name.
     chosen = file_list(question.arguments.affected, sys.stdin.read)
     if question.arguments.changed is not None:
         repo = graph.load(question.out_dir).get("repo") or ""
@@ -1145,10 +871,6 @@ def _affected_command(question: _Question) -> int:
         if not chosen:
             return _nothing_changed_command(question.arguments)
     if question.arguments.affected_out:
-        # The selection to the file, the answer a person reads to
-        # stdout. A pipeline then parses a file it asked for rather
-        # than an answer it has to cut a head off, and the two cannot
-        # disagree: both come from one walk of the same map.
         target = os.path.abspath(question.arguments.affected_out)
         try:
             os.makedirs(os.path.dirname(target) or ".", exist_ok=True)
@@ -1165,18 +887,12 @@ def _affected_command(question: _Question) -> int:
 
 
 def _reaches_command(question: _Question) -> int:
-    # The same call the MCP `reaches` tool makes, at the same budget,
-    # so a name asked here and asked there comes back byte for byte
-    # the same.
     answer = reaches_answer(question.map_path, question.arguments.reaches)
     return _answer_printed(question.out_dir, "reaches", question.arguments.reaches, answer,
                            _ask.REACHES_BUDGET)
 
 
 def _unreached_command(question: _Question) -> int:
-    # `--limit` is how many definitions are ranked, not a character
-    # budget: the two ceilings answer different questions, and the
-    # MCP tool takes the same one under the same name.
     answer = unreached_answer(question.map_path, question.arguments.limit or UNREACHED_LIMIT)
     return _answer_printed(question.out_dir, "unreached",
                            str(question.arguments.limit or UNREACHED_LIMIT), answer,
@@ -1184,11 +900,6 @@ def _unreached_command(question: _Question) -> int:
 
 
 def _path_command(question: _Question) -> int:
-    # The same call the MCP `path` tool makes, at the same budget, so
-    # a chain asked here and asked there comes back byte for byte the
-    # same. Two names, comma separated, because a path has two ends
-    # and a flag that took one of them would need a second flag to
-    # say where to.
     ends = [error.strip() for error in question.arguments.call_path.split(",") if error.strip()]
     if len(ends) != EDGE_ENDS:
         print("--path takes two names, A,B: the chain runs from the "
@@ -1216,13 +927,6 @@ def _hot_command(question: _Question) -> int:
 
 
 def _rank_command(question: _Question) -> int:
-    # The same call the MCP `rank` tool makes, through the same
-    # function. `--ask` alongside it is the tool's `words`: the names
-    # in the question count ten times, which is aider's first
-    # multiplier and the only one a question can move.
-    # `--files` reads as "the files I am working in", which is what
-    # `--rank`'s own argument is, so the two are one list rather than
-    # one flag quietly answering the other's question.
     chosen = file_list(question.arguments.rank_files) + file_list(question.arguments.files,
                                                          sys.stdin.read)
     chosen = list(dict.fromkeys(chosen))
@@ -1241,9 +945,6 @@ def _callers_command(question: _Question) -> int:
 
 
 def _callees_command(question: _Question) -> int:
-    # The same call the MCP `callees` tool makes, formatted by the
-    # same function, so a name asked here and asked there comes back
-    # byte for byte the same.
     json_path = os.path.join(question.out_dir, "framework_map.json")
     answer = callees_line(json_path, question.arguments.callees)
     return _answer_printed(question.out_dir, "callees", question.arguments.callees, answer, len(answer))
@@ -1256,9 +957,6 @@ def _impact_command(question: _Question) -> int:
 
 
 def _ask_command(question: _Question) -> int:
-    # `--ask` answers from a map already on disk and never builds one, so
-    # this is the one path that skips `conf = _config(repo)` below; a
-    # project's `[synonyms]` still has to reach `ask()` from here.
     syn = _config(os.path.abspath(question.arguments.repo)).get("synonyms")
     _ask.set_synonyms(syn if isinstance(syn, dict) else {})
     spec_path = os.path.join(question.out_dir, "spec_map.md")
@@ -1274,8 +972,6 @@ def _ask_command(question: _Question) -> int:
     return _answer_printed(question.out_dir, "ask", question.arguments.ask, answer, 12000)
 
 
-# In the order the first one given wins. Each flag names the code map and
-# only the code map, except `--ask`, which is the fallback after them all.
 _QUESTION_HANDLERS: tuple[tuple[Callable[[argparse.Namespace], bool], _QuestionHandler], ...] = (
     (lambda arguments: bool(arguments.pointer), _pointer_command),
     (lambda arguments: bool(arguments.sections), _sections_command),
@@ -1311,34 +1007,13 @@ def _asks_a_question(arguments: argparse.Namespace) -> bool:
 def _answer_question(arguments: argparse.Namespace) -> int:
     out_dir = os.path.abspath(arguments.out)
     map_path = os.path.join(out_dir, "framework_map.md")
-    # Both maps answer, because a question about this work is as likely to be
-    # about what was asked for as about where the code is.
     spec_path = os.path.join(out_dir, "spec_map.md")
-    # No map is not an answer. --sections said so and returned 1; --ask
-    # printed the same complaint and returned 0; --callers said "nothing
-    # in the map calls X" and returned 0, which is worse than a bad exit
-    # code because it reports an empty result for a search that never
-    # happened. A CI step or a hook that checks $? believed all three.
-    #
-    # "No map" means neither map. A `--specs` run writes spec_map.md
-    # without a framework_map.md beside it, and `--ask` has always read
-    # both, so a question about a ticket in a directory that holds only
-    # the specification map is still a question this can answer.
     have_map = os.path.exists(map_path)
     if not have_map and not os.path.exists(spec_path):
         print(f"no map at {map_path}: build one with "
               f"`where-are-we --repo . --out {arguments.out}`", file=sys.stderr)
         return 1
-    # Per flag, not per invocation. These are separate branches and
-    # the first one given wins, so the question is what the branch that
-    # will actually run needs, not what the command line also mentions.
-    # `--ask x --callers foo` runs --callers, and gating on "did anyone
-    # say --ask" let it answer "nothing in the map calls foo" from a
-    # directory with no code map in it at all.
     if not have_map and _reads_code_map_only(arguments):
-        # These read the code map and only the code map, so for
-        # them the spec map beside it is not an answer. Say which file is
-        # missing and which one is there.
         print(f"no map at {map_path}: {spec_path} is there, and only "
               f"--ask reads it", file=sys.stderr)
         return 1
@@ -1375,8 +1050,6 @@ def _fetch_specs(arguments: argparse.Namespace) -> int:
                       depth=arguments.spec_depth or specs.DEFAULT_DEPTH,
                       limit=arguments.spec_limit or specs.DEFAULT_LIMIT, say=say,
                       key_re=key_re, stdin=spec_stdin)
-    # Both replaced only once both are written, so nothing reads a new
-    # spec_map.json beside the previous spec_map.md.
     try:
         _write_atomic_group([
             (os.path.join(out_dir, "spec_map.json"),
@@ -1404,8 +1077,6 @@ def _serve_or_fetch(arguments: argparse.Namespace) -> int | None:
 
 
 def _checked_arguments(arguments: argparse.Namespace) -> int | None:
-    # A bare flag with its variable unset names nothing to fetch, and saying
-    # so beats a build that quietly skipped what was asked for.
     if arguments.specs == "":
         print("--specs needs ticket keys: name them, or set SPEC_ROOTS",
               file=sys.stderr)
@@ -1414,18 +1085,11 @@ def _checked_arguments(arguments: argparse.Namespace) -> int | None:
         print("--runs-api needs an endpoint: name it, or set RUNS_API_READ",
               file=sys.stderr)
         return 2
-    # build() reads the endpoint from the environment, so a variable the
-    # caller exported would fetch without the flag. This process's copy is
-    # what the flag says and nothing else.
     if arguments.runs_api:
         os.environ["RUNS_API_READ"] = arguments.runs_api
     else:
         os.environ.pop("RUNS_API_READ", None)
 
-    # Said before anything is previewed or answered, because both branches
-    # would otherwise take a line that cannot mean what it says: a file to
-    # write a selection into, and no selection asked for and no format to
-    # write it in.
     if arguments.affected_out and not (arguments.affected or arguments.changed is not None):
         print("--affected-out needs --affected or --changed: it writes the "
               "selection they produce", file=sys.stderr)
@@ -1442,7 +1106,6 @@ def _list_config_values(entry_value: str | list[str]) -> str:
 
 
 def _apply_config(arguments: argparse.Namespace, repo: str) -> None:
-    # A project states its own invocation once, in .wawe.toml; the flags win.
     conf = _config(repo)
     if not arguments.product and conf.get("product"):
         arguments.product = _list_config_values(conf["product"])
@@ -1467,8 +1130,6 @@ def _docs_command(repo: str, out_dir: str, mode: str) -> int:
     try:
         planned = propose_docs(repo, rebuilt_map, apply=(mode == "write"))
     except OSError as exc:
-        # --docs write into a read-only checkout: name the file, do not
-        # unwind through main() with a traceback.
         return _write_error(exc, repo)
     if not planned:
         print("nothing to add: every directory already explains itself")
@@ -1488,14 +1149,6 @@ def _watch_command(arguments: argparse.Namespace, repo: str, out_dir: str) -> No
     while True:
         try:
             now_fp = fingerprint(repo)
-            # The same two questions the one-shot path asks, in the same
-            # order and for the same reason. The fingerprint is the cheap
-            # one; when it says nothing has moved, the content root is
-            # what catches a rewrite that put its timestamp back. A
-            # watcher that asked only the first went on serving the old
-            # parse for as long as it ran, which is worse than the
-            # one-shot case it was fixed for: nothing else was ever going
-            # to look.
             now_root = last_root
             if now_fp == last:
                 if os.path.isdir(out_dir):
@@ -1504,14 +1157,7 @@ def _watch_command(arguments: argparse.Namespace, repo: str, out_dir: str) -> No
                 now_root = content_root(repo)
             if now_fp != last or now_root != last_root:
                 last = now_fp
-                # Before the build, same reasoning as the primary path:
-                # build() only saves the parse cache into a directory that
-                # already exists.
                 os.makedirs(out_dir, exist_ok=True)
-                # A whole rebuild, and the whole set of files, exactly as
-                # the primary path writes them. build() clears the walk
-                # and file caches itself, so an iteration sees files added
-                # since the last one and forgets names deleted since.
                 rebuilt_map = redact(build(repo, out_dir=out_dir, force=arguments.force))
                 rebuilt_map["fingerprint"] = now_fp
                 last_root = rebuilt_map.get("content_root")
@@ -1519,13 +1165,6 @@ def _watch_command(arguments: argparse.Namespace, repo: str, out_dir: str) -> No
                 new_counts = rebuilt_map["counts"]
                 print(f"rebuilt: {new_counts['steps']} steps, {new_counts['scenarios']} scenarios")
         except Exception as exc:  # noqa: BLE001 - a watcher outlives the tree
-            # A watcher is meant to outlive whatever the tree does to it.
-            # One raised iteration used to end the loop for good, and the
-            # map then quietly stopped following the repository: a file
-            # deleted mid-walk, a full disk, an output directory replaced
-            # underneath it. Say what happened, forget the fingerprint so
-            # the next tick tries again even if nothing has moved since,
-            # and keep watching. Ctrl-C is a BaseException and still stops.
             print(f"rebuild failed, still watching: {type(exc).__name__}: {exc}",
                   file=sys.stderr, flush=True)
             last, last_root = "", None
@@ -1536,9 +1175,6 @@ def _install_hook_command(arguments: argparse.Namespace, repo: str) -> int:
     msg = install_hook(repo, arguments.install_hook, arguments.product, arguments.out,
                        arguments.agent_file)
     print(msg)
-    # Both messages say a write was refused rather than attempted: no
-    # git hooks directory, or an existing file this tool will not guess
-    # the shape of and overwrite.
     if "does not exist" in msg or "nothing was written" in msg:
         return 2
     return 0
@@ -1564,20 +1200,9 @@ def _unchanged_exit(arguments: argparse.Namespace, repo: str, out_dir: str,
             previous = json.load(handle)
     except (OSError, ValueError):
         previous = {}
-    # Both, in that order. The fingerprint is the cheap question -- has
-    # anything been written here since -- and it answers no for the one
-    # case that matters: a rewrite of the same byte count with the
-    # timestamp put back. So when it says nothing moved, the content root
-    # is asked, and it reads the stored hashes first and hashes only the
-    # files whose stat block moved, which on a tree nobody touched is no
-    # files at all. A map written before this key existed has no root to
-    # compare against and is trusted on the fingerprint alone.
     if previous.get("fingerprint") != stamp_now:
         return None
     _load_parse_cache(out_dir)
-    # What is hashed answering this question belongs to the build it
-    # decides on, so `hashed N files` covers the whole invocation and
-    # not only the half of it that happened after this line.
     state.HASH_MARK = state.HASH_COUNT
     prev_root = previous.get("content_root")
     if prev_root is not None and prev_root != content_root(repo):
@@ -1592,9 +1217,6 @@ def _unchanged_exit(arguments: argparse.Namespace, repo: str, out_dir: str,
 
 def _changed_lines(previous: dict[str, object], now: dict[str, object]) -> list[str]:
     changed = []
-    # Which files moved, before which keys did. The map's `content_root`
-    # says the tree is not the tree it was; these are the files that made
-    # that true, and they are what a reader actually wants named.
     for label, names in (("files whose content moved", state.HASHES_MOVED),
                          ("files added", state.HASHES_ADDED),
                          ("files gone", state.HASHES_GONE)):
@@ -1632,14 +1254,6 @@ def _diff_command(repo: str, out_dir: str) -> int:
     except (OSError, ValueError):
         print("no previous map in " + out_dir)
         return 1
-    # Every line this prints is measured against the map already in
-    # --out, and the hashes beside that map in the parse cache are the
-    # record of what it was built from. So this build reads that record
-    # and does not write over it: a --diff that rewrote the cache moved
-    # its own baseline, and the same command over the same tree named the
-    # files that moved the first time and nothing the second, while the
-    # `content_root:` row went on saying the root had moved. The build
-    # after this one writes the cache as usual.
     state.PARSE_CACHE_WRITES = False
     now = build(repo, out_dir=out_dir)
     print("\n".join(_changed_lines(previous, now)[:60]) or "nothing changed")
@@ -1647,8 +1261,6 @@ def _diff_command(repo: str, out_dir: str) -> int:
 
 
 def _map_with_also(arguments: argparse.Namespace, repo: str, out_dir: str) -> dict:
-    # More than one repository, one map: a service and its client, or a monorepo
-    # split across checkouts, are one system to whoever has to work on them.
     repos = [repo] + [os.path.abspath(element) for element in
                       (arguments.also.split(",") if arguments.also else []) if element]
     map_doc = build(repo, out_dir=None if arguments.init else out_dir, force=arguments.force)
@@ -1658,32 +1270,11 @@ def _map_with_also(arguments: argparse.Namespace, repo: str, out_dir: str) -> di
             if not os.path.isdir(extra):
                 continue
             os.environ["AGENT_REPO"] = extra
-            # keep_indexes: --also is the one place where a second root's
-            # names belong in the first root's map. The walk and file caches
-            # are cleared by the reset either way, which is what the two
-            # .clear() calls that used to be here did by hand.
             map_doc["also"][os.path.basename(extra)] = build(
                 extra, out_dir=out_dir, keep_indexes=True, force=arguments.force)
         os.environ["AGENT_REPO"] = repo
-        # The name index is a copy taken when the first root finished; the line
-        # index is the live dict. So a second root's lines were searchable and
-        # its names were not, and a question about a name defined in it came
-        # back "nothing in the map defines this" — the one answer that sends a
-        # reader off to grep with confidence.
         map_doc["definitions"] = dict(sorted(DEFINITIONS.items()))
-        # And every home of every one of them, for the same reason: the spans
-        # index is a copy taken when the first root finished.
         map_doc["spans"] = spans_index()
-        # `xrefs` holds one row per span, so those rows are a copy of a copy:
-        # rebuilt here from the merged index, or a merged map would carry a
-        # table that names fewer files than the `spans` key beside it. The
-        # `calls` and `imports` rows are the first root's, as
-        # `call_graph_files` and `import_graph` are: a second root's call
-        # graph is under `also`, and SCHEMA.md says so.
-        # No root is passed: every site in the merged index carries the
-        # absolute path of the root it was walked under, so a page object of
-        # the second root names that root's file without anything here having
-        # to work out which root it came from.
         map_doc["xrefs"] = sort_xrefs(
             [outcome for outcome in (map_doc.get("xrefs") or []) if outcome["edge"] != "declares"]
             + declares_rows(map_doc["spans"]))
@@ -1692,10 +1283,6 @@ def _map_with_also(arguments: argparse.Namespace, repo: str, out_dir: str) -> di
 
 
 def _semantic_line(arguments: argparse.Namespace, out_dir: str) -> str:
-    # The semantic index, built from the map just written plus whatever
-    # corpora the caller named. Free when nothing changed (content hash),
-    # absent without complaint when the [semantic] extra is not installed -
-    # the keyword ask stands alone then, exactly as it always did.
     if arguments.no_semantic:
         return ""
     corpora = [("map", os.path.join(out_dir, "framework_map.md"))]
@@ -1712,13 +1299,6 @@ def _semantic_line(arguments: argparse.Namespace, out_dir: str) -> str:
 
 def _build_command(arguments: argparse.Namespace, repo: str, out_dir: str,
                    stamp_now: str) -> int:
-    # Created before the build, not after: build() saves the parse cache into
-    # out_dir itself, and only when out_dir already exists (a --docs preview,
-    # a few lines up, never creates it and so never gets a cache file either).
-    # --init writes into the repository, not out_dir, so it is excluded here
-    # the same way. build() itself takes out_dir=None as "no cache", which
-    # --init also needs: --out defaults to ".", so without this it would
-    # write .wawe-cache.json into whatever directory --init ran from.
     if not arguments.init:
         try:
             os.makedirs(out_dir, exist_ok=True)
@@ -1733,10 +1313,6 @@ def _build_command(arguments: argparse.Namespace, repo: str, out_dir: str,
             return _write_error(exc, os.path.join(repo, ".framework-map.json"))
         return 0
     try:
-        # The map files, the optional --html page and the --agent-file block
-        # are one write step: an unwritable --out and an unwritable
-        # --agent-file are the same complaint with a different path in it,
-        # and the OSError carries which.
         _write_artifacts(out_dir, map_doc, arguments)
     except OSError as exc:
         return _write_error(exc, out_dir)
@@ -1753,9 +1329,6 @@ def _build_command(arguments: argparse.Namespace, repo: str, out_dir: str,
 
 
 def _run_build(arguments: argparse.Namespace) -> int:
-    # The rest of the module reads these through the environment, which is also
-    # how the pipeline passes them; the flags simply set them first, so the
-    # script is usable by hand on any repository without knowing that.
     os.environ["AGENT_REPO"] = repo = os.path.abspath(arguments.repo)
     _apply_config(arguments, repo)
     out_dir = arguments.out
@@ -1764,9 +1337,6 @@ def _run_build(arguments: argparse.Namespace) -> int:
         print(f"framework_map: {repo} is not a directory", file=sys.stderr)
         return 2
 
-    # Before the first write of any path below, and after the manifest has
-    # had its say about --out and --agent-file, so the preview names the
-    # paths this same command line would write.
     if arguments.dry_run:
         return _dry_run(arguments, repo)
 
@@ -1787,14 +1357,9 @@ def _dispatch(arguments: argparse.Namespace) -> int:
     problem = _checked_arguments(arguments)
     if problem is not None:
         return problem
-    # The preview comes before the branches that serve, fetch or answer, so
-    # asking what a command line writes never runs it. What each of them
-    # would write is `_dry_run_answer`'s to say.
     if arguments.dry_run and (arguments.mcp or arguments.lsp or arguments.specs
                               or _asks_a_question(arguments)):
         return _dry_run_answer(arguments)
-    # Answering from a map that already exists needs none of what follows: no
-    # repository walk, no product roots, no config. It is a read.
     served = _serve_or_fetch(arguments)
     if served is not None:
         return served
@@ -1807,15 +1372,6 @@ def main() -> int:
     _reconfigure_streams()
     arg_parser = build_parser()
     argv = sys.argv[1:]
-    # Read off argv rather than parsed: `--effects -- <command line>` carries
-    # a command line of its own, which is not this parser's to consume, and
-    # the answer is about the tool rather than about any repository.
-    #
-    # Resolved through `flags_in`, not matched as a literal. argparse accepts
-    # any unambiguous prefix, so `--effect` and `--eff` are `--effects`, and
-    # the classifier resolves them the same way: matching the string alone
-    # let `--effect` fall through to a build while `--effects -- ... --effect`
-    # called that same line a read.
     if "--effects" in effects.flags_in(argv, effects.option_strings(arg_parser)):
         return _effects_command(arg_parser, argv)
     arguments = arg_parser.parse_args()

@@ -1,24 +1,3 @@
-"""Turns and searches per session, counted from Claude Code agent transcripts.
-
-A session under `~/.claude/projects/<project>/<session>.jsonl` is one JSON
-object per line: "assistant", "user" and other event types ("summary",
-"system", "queue-operation", "attachment", ...) share the file, and only
-"assistant" lines carry the tool calls an agent made. This module counts, per
-session, how many turns (assistant messages) it took, how many of those
-turns were spent looking around (`Grep`/`Glob`, a `Bash` search command, or
-this project's own map tools) versus doing something else (an edit, a write,
-a test run), and how many turns went by before the first non-looking-around
-action - the numbers behind "orientation replaced by one --ask" in the
-README.
-
-Nothing here reads a whole transcript into memory at once beyond one file's
-lines; a session can run to tens of thousands of lines.
-
-`ask_log_summary()` is a second, unrelated report over a different file:
-`ask.log_answer` writes one line per map answer to `.wawe-ask.log`, and this
-reduces that log to the numbers a README row can quote instead of promising -
-median, worst case, and which tool asked for it. `--ask-log DIR` prints it.
-"""
 
 from __future__ import annotations
 
@@ -33,15 +12,12 @@ import statistics
 import sys
 from datetime import datetime
 
-# A Bash command counts as a search when it starts with one of these words,
-# optionally after "cd <dir> &&" (an agent moving into a directory first).
 _SEARCH_COMMAND = re.compile(
     r"^(?:cd\s+\S+\s*&&\s*)?(grep|rg|find|ls|ag|ack|fd|tree)\b"
 )
 
 
 def _classify(symbol_name: str, tool_input: dict) -> str:
-    """Classify one tool_use block as "map", "search", "read" or "other"."""
     command = tool_input.get("command", "") if isinstance(tool_input, dict) else ""
     if not isinstance(command, str):
         command = ""
@@ -59,11 +35,6 @@ def _classify(symbol_name: str, tool_input: dict) -> str:
 
 
 def _tool_uses(message: dict) -> tuple[list[tuple[str, dict]], int]:
-    """The (name, input) pairs of every tool_use block in one message, and
-    the count of blocks skipped for carrying no usable name - a transcript
-    is a third-party file across many versions, and one odd block should
-    not cost the whole session's classification. A missing `input` is not
-    one of those: it defaults to {}, same as it always has."""
     content = message.get("content")
     if not isinstance(content, list):
         return [], 0
@@ -81,7 +52,6 @@ def _tool_uses(message: dict) -> tuple[list[tuple[str, dict]], int]:
 
 
 def _parse_session(path: str) -> tuple[dict, int]:
-    """One session's summary dict, and the count of lines that did not parse."""
     turns = 0
     searches = 0
     map_calls = 0
@@ -140,7 +110,6 @@ def _summarise_with_skips(paths: list[str]) -> tuple[list[dict], int]:
 
 
 def summarise(paths: list[str]) -> list[dict]:
-    """One summary dict per session file in `paths`, in the order given."""
     map_rows, _ = _summarise_with_skips(paths)
     return map_rows
 
@@ -192,8 +161,6 @@ def _print_table(map_rows: list[dict]) -> None:
 
 
 def _percentile(sorted_vals: list, pct: float) -> float:
-    """Linear-interpolation percentile, the way most stats libraries define
-    it, without pulling one in for four lines of arithmetic."""
     if not sorted_vals:
         return 0.0
     entry_key = (len(sorted_vals) - 1) * pct
@@ -204,9 +171,6 @@ def _percentile(sorted_vals: list, pct: float) -> float:
 
 
 def ask_log_summary(path: str) -> dict:
-    """Median, p95 and max token size of every logged answer, plus how many
-    came from each tool. A missing or empty log summarises to all zeros -
-    there is nothing wrong with a run that never asked."""
     tokens, by_tool = [], collections.Counter()
     try:
         with open(path, encoding="utf-8") as handle:

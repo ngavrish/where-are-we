@@ -1,7 +1,3 @@
-"""The shape of the code itself: how big its functions are, what it repeats,
-what it generates, what it declares as a type, and what it says is on its way
-out.
-"""
 
 import ast
 import os
@@ -15,7 +11,6 @@ MIN_BLOCK_LENGTH = 120
 
 
 def data_flow(ctx) -> dict:
-    """Which handler touches which table, by co-occurrence in a file."""
     _read = ctx.read
     code_files = ctx.code_files
     data_flow = {}
@@ -32,7 +27,6 @@ def data_flow(ctx) -> dict:
 
 
 def deprecations(ctx) -> dict:
-    """Deprecations and API versions the code announces."""
     _read = ctx.read
     code_files = ctx.code_files
     deprecations = {}
@@ -50,8 +44,6 @@ def deprecations(ctx) -> dict:
 
 
 def generated(ctx) -> dict:
-    """Generated code, and what it was generated from: editing the artefact is
-    a mistake the map can prevent."""
     code_files = ctx.code_files
     repo = ctx.repo
     generated = {}
@@ -66,7 +58,6 @@ def generated(ctx) -> dict:
 
 
 def types_declared(ctx) -> dict:
-    """The type surface: interfaces, protocols, enums and dataclasses."""
     code_files = ctx.code_files
     repo = ctx.repo
     types_declared: dict[str, list] = {}
@@ -85,7 +76,6 @@ def types_declared(ctx) -> dict:
 
 
 def license_headers(ctx) -> dict:
-    """License headers, where files carry them."""
     code_files = ctx.code_files
     repo = ctx.repo
     license_headers: dict[str, int] = {}
@@ -102,7 +92,6 @@ def license_headers(ctx) -> dict:
 
 
 def complexity(ctx) -> dict:
-    """Size and shape of functions: where the complexity actually sits."""
     code_files = ctx.code_files
     repo = ctx.repo
     complexity = []
@@ -135,7 +124,6 @@ def complexity(ctx) -> dict:
 
 
 def clones(ctx) -> dict:
-    """Blocks of code that appear more than once, by their shape."""
     code_files = ctx.code_files
     repo = ctx.repo
     clones: dict[str, list] = {}

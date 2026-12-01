@@ -25,11 +25,6 @@ jobs:
           V=${{ steps.v.outputs.version }}
           ROOT=$(mktemp -d)
           mkdir -p $ROOT/usr/lib/where-are-we/where_are_we
-          # Every module: __init__ imports mapper, and mapper imports specs,
-          # semantic and mcp. Shipping only three of them is the circular-import
-          # crash the deb smoke test hit on every release. `_mapper/` and its
-          # `extract/` are where mapper.py's own implementation lives, so the
-          # copy is recursive: a flat glob ships a facade with nothing behind it.
           cp -R src/where_are_we/. $ROOT/usr/lib/where-are-we/where_are_we/
           find $ROOT/usr/lib/where-are-we -name __pycache__ -type d -exec rm -rf {} +
           find $ROOT/usr/lib/where-are-we -type f -exec chmod 644 {} +
@@ -101,8 +96,6 @@ jobs:
           dnf install -y -q rpm-build python3 >/dev/null
           V=$(python3 -c "import re;print(re.search(r'version = \"([^\"]+)\"', open('pyproject.toml').read()).group(1))")
           mkdir -p ~/rpmbuild/{BUILD,RPMS,SOURCES,SPECS,SRPMS} pkg/usr/lib/where-are-we/where_are_we pkg/usr/bin
-          # Recursive: mapper.py is a facade over `_mapper/`, and a flat glob
-          # would ship it with nothing behind it.
           cp -R src/where_are_we/. pkg/usr/lib/where-are-we/where_are_we/
           find pkg/usr/lib/where-are-we -name __pycache__ -type d -exec rm -rf {} +
           for cmd in where-are-we:mapper wawe-readmes:readmes wawe-measure:measure; do
@@ -153,9 +146,6 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         run: |
           dnf install -y -q gh
-          # -R names the repo so gh needs no local git: the fedora container's
-          # checkout is not a discoverable git dir, which is what 'not a git
-          # repository' was.
           gh release view "$TAG" -R "$REPO" >/dev/null 2>&1 \
             || gh release create "$TAG" -R "$REPO" --generate-notes --verify-tag \
             || gh release view "$TAG" -R "$REPO" >/dev/null
@@ -208,8 +198,6 @@ jobs:
           cp ../packaging/apt-key.asc .
           cp ../packaging/index.html . 2>/dev/null || true
           cp ../packaging/install.sh . && chmod +x install.sh
-          # The same Pages host carries a yum repository: one origin, both
-          # package managers, one key.
           sudo apt-get install -y -qq createrepo-c
           mkdir -p rpm
           cp ../incoming-rpm/*.rpm rpm/
@@ -230,11 +218,6 @@ jobs:
         run: |
           git config user.name "where-are-we release"
           git config user.email apt@where-are-we.dev
-          # docs/demo lives on main; the orphan checkout below wipes the
-          # working tree, so it is copied out first and put back under
-          # demo/ once the apt/rpm repository is in place. Guarded both
-          # ways: a ref tagged before docs/demo existed must still publish
-          # the apt/rpm repository, not abort here.
           [ -d docs/demo ] && cp -a docs/demo /tmp/demo || true
           git checkout --orphan gh-pages
           git rm -rq --cached . || true

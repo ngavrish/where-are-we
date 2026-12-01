@@ -1,16 +1,3 @@
-"""Three small, fully deterministic repositories, mapped the same way
-`mapper.main()` maps a real checkout: `build()` then `digest()` and `brief()`
-written to `framework_map.json/.md/_brief.md` under an `--out` directory.
-
-No dates, no random data, no absolute path baked into any file's content: two
-calls with two different roots produce byte-identical maps once the root
-itself is stripped out, which is what `test_map_is_deterministic` checks.
-
-Three fixtures:
-- `suite`: a behave suite (features, steps, a page object).
-- `code`: a plain repository with no test framework at all.
-- `poly`: two languages and a migration, to exercise more than Python.
-"""
 
 import json
 import os
@@ -20,21 +7,10 @@ from where_are_we import mapper
 
 FIXTURES = ("suite", "code", "poly")
 
-# The three files `build_all()` writes per fixture, and the only three
-# `check.py` pins byte for byte against `tests/golden/maps/`.
 MAP_FILES = ("framework_map.md", "framework_map_brief.md", "framework_map.json")
 
 
 def normalised_map(out_dir: str, filename: str, root: str) -> str:
-    """One map file's text with everything run-specific taken out of it.
-
-    Two things move between runs and mean nothing: the temporary root the
-    fixture was built under (it lands inside absolute paths, the same way
-    `check.py` strips it out of an `ask()` answer), and the JSON's own
-    `fingerprint` and `repo`, which record which checkout was mapped and
-    when. Both are replaced by fixed markers so a map built here and a map
-    built by `regen.py` a month ago compare byte for byte.
-    """
     content = open(os.path.join(out_dir, filename), encoding="utf-8").read()
     content = content.replace(root, "<root>")
     if filename.endswith(".json"):
@@ -45,18 +21,11 @@ def normalised_map(out_dir: str, filename: str, root: str) -> str:
         content = json.dumps(map_doc, indent=2)
     return content
 
-_STEP_COUNT = 40  # steps/pay_steps.py: step_pay_1..40, each calling page.click_N()
-_CLICK_COUNT = 40  # pages/checkout.py: CheckoutPage.click_1..40
+_STEP_COUNT = 40
+_CLICK_COUNT = 40
 
 
 def _write(path: str, content: str) -> None:
-    # Skips the write, and so the mtime bump, when the content already
-    # matches: `build_all()` regenerates a fixture's repo on every call, and
-    # a real, unchanged tree does not get every file rewritten between two
-    # builds of it either. Without this, calling `build_all()` twice on the
-    # same root looks cold to the parse cache both times - every file's
-    # mtime moved even though nothing in it did - and a "warm rebuild"
-    # check built on top of that would never actually be warm.
     os.makedirs(os.path.dirname(path), exist_ok=True)
     try:
         with open(path, encoding="utf-8") as handle:
@@ -311,41 +280,6 @@ _BUILDERS = {"suite": _build_suite, "code": _build_code, "poly": _build_poly}
 
 
 def build_all(root: str) -> dict:
-    """Build the three fixtures under `root`, map each the way `main()` maps a
-    repository, and return `{fixture: out_dir}`.
-
-    Mirrors `main()`'s three writes (read there: `build()`, then `digest()`
-    and `brief()` written to `framework_map.json`, `.md` and `_brief.md`)
-    without the parts `main()` adds around them that do not affect those
-    three files: the CLI's `--only`/`--skip`/`--max-lines` trimming (all off
-    by default) and the git/mtime fingerprint (recorded in the JSON for cache
-    invalidation, never read back out of it here).
-
-    Nothing here resets the mapper's module-level indexes between fixtures.
-    It used to, through a private `_reset_state()` that reached into
-    `mapper.DEFINITIONS` and six siblings by hand, because three unrelated
-    fixtures in one process would otherwise each carry the previous one's
-    names, counts and truncation notes. `build()` now clears them itself, so
-    every in-process caller gets what a fresh process would, not only this
-    one.
-
-    `redact(m)`, which `main()` also calls, is deliberately skipped: it
-    replaces anything shaped like a credential with `[redacted]`, and its
-    generic base64-like pattern occasionally matches a long, separator-free
-    stretch of a real temporary directory name, redacting part of a path
-    unpredictably depending on what that run's OS-assigned temp name happens
-    to be. A fixture never carries a real secret, so there is nothing here
-    for `redact()` to protect, and skipping it keeps the absolute paths that
-    land in `## Defined here` intact and equally easy to normalise away in
-    `check.py`/`regen.py`.
-
-    `redact_lines=False` says the same thing one layer in. `build()` now
-    redacts each file's lines as it records them, so that what it returns is
-    what the published map holds and anything computed over `lines` inside
-    the build is computed over that same text. A fixture wants the raw lines
-    for the reason above, and says so here rather than being an exception the
-    default quietly makes for it.
-    """
     saved_env = {entry_key: os.environ.get(entry_key)
                  for entry_key in ("AGENT_REPO", "PRODUCT_SRC", "WAWE_JUNIT_DIRS")}
     outs = {}
@@ -357,23 +291,9 @@ def build_all(root: str) -> dict:
             _BUILDERS[symbol_name](repo)
 
             os.environ["AGENT_REPO"] = repo
-            # A fixture has no product checked out beside it; without this,
-            # `_product_roots()` would look for an `src` sibling of `repo` and,
-            # given three fixtures living under one `root`, could see another
-            # fixture's directory and index it as "the product".
             os.environ["PRODUCT_SRC"] = "none"
-            # `build()`'s default junit roots include `/runs` when it exists,
-            # which a machine set up for real scoped runs (this project's own)
-            # may well have. A fixture has no scenario history of its own, so
-            # it points at a directory that never exists rather than at
-            # nothing: an empty `WAWE_JUNIT_DIRS` is treated as unset, and
-            # falls back to that same default.
             os.environ["WAWE_JUNIT_DIRS"] = os.path.join(repo, ".no-junit-dirs")
 
-            # Before the build, not after: build() saves its parse cache into
-            # out_dir itself, and only into a directory that already exists
-            # (main() creates out_dir the same way, before its own build()
-            # call, for the same reason).
             os.makedirs(out_dir, exist_ok=True)
             map_doc = mapper.build(repo, out_dir=out_dir, redact_lines=False)
             with open(os.path.join(out_dir, "framework_map.json"), "w",

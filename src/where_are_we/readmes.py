@@ -1,17 +1,3 @@
-"""Give every directory a README, written from what is actually in it.
-
-The framework map reads a directory's README as that directory explaining
-itself, which beats anything inferred — but only where a README exists, and in
-this suite twenty content directories had none. Rather than let an agent guess
-what `Base/Misc` or `steps/data_steps` is for, each directory gets a stub built
-from its own contents: how many step phrases it declares and a sample, which
-classes it defines, what its scripts say their usage is, the first line of each
-module docstring.
-
-Nothing here is invented: every line is derived from the files in the directory.
-A human can then correct the one sentence at the top, which is the sentence
-worth a human's time.
-"""
 
 from __future__ import annotations
 
@@ -122,12 +108,6 @@ def describe(dir_name: str) -> str | None:
 
 
 def main(argv: list | None = None) -> int:
-    """Offer a repository the READMEs it is missing.
-
-    Nothing is written unless asked: the default lists what would be written.
-    Until 0.12.3 this entry point parsed no arguments at all - `--help` ran it,
-    and with AGENT_REPO set it wrote files into that tree without a word.
-    """
     arg_parser = argparse.ArgumentParser(
         prog="wawe-readmes",
         description="Draft a README.md for every directory that lacks one, from what "

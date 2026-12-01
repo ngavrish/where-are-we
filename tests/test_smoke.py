@@ -1,8 +1,3 @@
-"""What the tool must not get wrong, on repositories built for the purpose.
-
-Not a unit suite: the thing being tested is whether a real directory produces a
-map that names what is in it, which is exactly what breaks when a regex drifts.
-"""
 
 import json
 import os
@@ -113,9 +108,6 @@ def test_cli_skips_an_unchanged_map(tmp_path):
 
 
 def test_brief_survives_a_section_of_the_wrong_shape():
-    """A section is data, not a promise. An older map or a future shape must
-    degrade to "not shown" rather than take the whole brief down — which is
-    exactly what a name collision between two sections did."""
     map_doc = mapper.build(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     map_doc["schemas"] = ["not", "a", "dict"]
     map_doc["languages"] = None

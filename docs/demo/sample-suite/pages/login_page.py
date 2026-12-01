@@ -6,5 +6,4 @@ class LoginPage:
         self.context.user = email
 
     def reset_password(self, email):
-        # dead: no step calls this. where-are-we flags unused page-object methods.
         self.context.reset_for = email

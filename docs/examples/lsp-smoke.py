@@ -1,21 +1,4 @@
 #!/usr/bin/env python3
-"""Live smoke check for `where-are-we --lsp`, run against a map already
-built with `--force` (this script does not build one). Talks the actual
-Content-Length wire protocol to the actual `where-are-we` executable,
-prints every reply, and exits non-zero if any of the three checks the map
-promises for `--lsp` fail: initialize's capabilities, a go-to-definition
-hit, and a workspace symbol hit.
-
-Usage:
-
-    where-are-we --repo REPO --out OUT --force
-    python docs/examples/lsp-smoke.py REPO OUT
-
-REPO must hold `billing.py` (`def charge(x): return x`) and `api.py`
-(`from billing import charge`, then `def pay(): return charge(1)`), the
-same fixture the brief for this feature specifies, so the position and
-query below land on the same identifier every time.
-"""
 
 from __future__ import annotations
 

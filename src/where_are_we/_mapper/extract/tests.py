@@ -1,6 +1,3 @@
-"""What the tests themselves say: where coverage survives, which suites measure
-load or contracts, and the factories that make their data.
-"""
 
 import os
 import re
@@ -9,7 +6,6 @@ from where_are_we._mapper.walk import _slurp
 
 
 def coverage_by_file(ctx) -> dict:
-    """Coverage per file, where a report survives."""
     _read = ctx.read
     code_files = ctx.code_files
     coverage_by_file = {}
@@ -28,7 +24,6 @@ def coverage_by_file(ctx) -> dict:
 
 
 def performance_and_factories(ctx) -> dict:
-    """Load and contract testing, and the factories that make test data."""
     code_files = ctx.code_files
     repo = ctx.repo
     perf_suites, factories = {}, {}

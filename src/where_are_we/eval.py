@@ -1,26 +1,3 @@
-"""Does the budget lose answers? Measured, not asserted.
-
-`ask()` cuts every answer to a byte budget, and a cut is a claim: that what
-was dropped was worth less than what was kept. This module tests the weaker
-and more important half of that claim, which is that nothing is lost for
-good. It generates questions from the map itself, takes `ask(words, 10**9)`
-as the reference (every row the map holds for those words), then for each
-budget compares two numbers: how many of those rows the first answer holds
-on its own, and how many the first answer plus its `more` handles holds
-between them. The second number should be 1.0 at every budget; anything less
-is a defect in `more`, and the exit code says so.
-
-There is no model in the deterministic half. It reads the same map files the
-tools read and calls the same functions, so it runs in CI in a second and
-its numbers can go into the README without a caveat about sampling.
-
-`--agent` is the other half, and it does call a model: the same questions
-asked two ways, once with the map tools and once with grep and read over the
-repository, scored against answers taken out of `framework_map.json`. That
-one needs `ANTHROPIC_API_KEY` and the optional `eval-agent` extra, is not run
-in CI, and costs real money, so it refuses rather than guesses when either
-is missing.
-"""
 
 from __future__ import annotations
 
@@ -47,45 +24,19 @@ except ImportError:
 else:
     ANTHROPIC_AVAILABLE = True
 
-# Three names the facade holds but does not publish, taken from the modules
-# that define them: the optional tree-sitter parser factory, and the bounded
-# reader every other pass over a tree reads through, with its cap.
 from where_are_we._mapper.declare import _tree_sitter
 from where_are_we._mapper.walk import AST_LIMIT, _slurp
 
-# Read once, at import, like every other knob this project reads: the check
-# happens under --agent, but where the value comes from is one named place.
 ANTHROPIC_API_KEY = os.environ.get("ANTHROPIC_API_KEY", "")
 
 _ANSWER_BUDGET = 12000
 _HIT_BUDGET = 40
 
 
-# A handle as it appears in a tail line: `… 37 more matching rows
-# (more:rows:steps-that-overlap:invoice:12)`. The brackets are optional
-# because the "more sections match" note ends in a bare handle, and the
-# payload stops at the first bracket or space so a tail that carries two
-# notes on one line yields two handles rather than one long one.
 _HANDLE = re.compile(r"\(?(more:[a-z]+:[^)\s]+)\)?")
 
-# `unmatched` handles are the rows of a section that do *not* mention the
-# words. The reference answer never holds those rows, so following them
-# could only add rows outside the set being measured, at the cost of a
-# `more` call per section. Every other kind is chased.
-#
-# A tail that reports both counts ("… 37 more matching rows; 210 rows in
-# this section do not mention these words (more:rows:...)") carries the
-# `rows` handle only: the `unmatched` one is the same payload with the kind
-# swapped, so it is derived rather than printed, and there is nothing extra
-# for the parser to find. An `unmatched` handle appears on its own only when
-# a section has no unshown matching rows left to offer, and that one is
-# skipped here.
 _SKIP_KINDS = ("unmatched",)
 
-# A directory head written by `_group_dirs` (`- ``app/```) and the rows
-# printed under it. Rendering only: the row set is compared with full paths
-# put back, or the same row would look different at two budgets purely
-# because a neighbour did or did not fit beside it.
 _DIR_HEAD = re.compile(r"^- `([^`]*/)`$")
 
 _STOPWORDS = frozenset((
@@ -100,29 +51,10 @@ HITS_LIMIT = 80
 
 
 def handles_available() -> bool:
-    """Whether this build has the `more` tool.
-
-    `eval.py` was written beside `more` and merged after it, so it has to
-    work on a tree that does not have it yet: without `more` there is no
-    recall-with-handles to report, and the run says so rather than printing
-    a column of zeros that reads like a failure.
-    """
     return hasattr(_ask, "more")
 
 
 def ordered_rows(answer: str) -> list:
-    """Every map row in an answer, in the order the answer printed them,
-    with the directory grouping undone and repeats dropped.
-
-    A row is a `- ` line. Heads (`## ...`), tails (`… ...`), bold subheads
-    and the "(also matched: ...)" note are not rows and are dropped: they
-    are the answer talking about itself, not content the map holds.
-
-    The order matters for one column: `ask` ranks what it shows, so the
-    first rows of the unbudgeted answer are the ones a reader was most
-    likely after, and `top5_recall` asks whether those in particular
-    survived the cut.
-    """
     collected, visited, directory = [], set(), None
 
     def add(map_row):
@@ -147,12 +79,10 @@ def ordered_rows(answer: str) -> list:
 
 
 def row_set(answer: str) -> set:
-    """`ordered_rows` as a set, for the callers that only ask what is in it."""
     return set(ordered_rows(answer))
 
 
 def handles(answer: str) -> list:
-    """Every `more:` handle in an answer, in order, deduplicated."""
     return list(dict.fromkeys(_HANDLE.findall(answer)))
 
 
@@ -161,19 +91,7 @@ def _chaseable(handle: str) -> bool:
     return kind not in _SKIP_KINDS
 
 
-# ---------------------------------------------------------------- questions
-
-
 def _distinctive(phrase: str, frequency: collections.Counter) -> str:
-    """The word of a step phrase that separates it from the others.
-
-    Rarest across every phrase in the map wins, then longest, then
-    alphabetical, so the answer is the same on every run. "pay step 17"
-    gives "17" (one phrase has it) rather than "pay" (forty do), and a
-    phrase whose every word is common falls back to its longest word.
-    Words shorter than two characters are skipped because `ask()` drops
-    them from a question anyway.
-    """
     words = [word for word in re.split(r"[^A-Za-z0-9_]+", phrase.lower())
              if len(word) > 1 and word not in _STOPWORDS]
     if not words:
@@ -182,15 +100,6 @@ def _distinctive(phrase: str, frequency: collections.Counter) -> str:
 
 
 def _longest_word(heading: str) -> str:
-    """The longest word of a section heading, skipping the small words that
-    carry no subject.
-
-    "## Step definitions" gives "definitions", "## Routes served" gives
-    "served". Later words win ties, because an English heading puts the
-    thing it is about last. It is the longest word and nothing cleverer:
-    no part of speech is known here, so calling it the heading's noun would
-    claim more than the code does.
-    """
     words = [word for word in re.split(r"[^A-Za-z0-9_]+", heading[2:].lower())
              if len(word) > 1 and word not in _STOPWORDS]
     if not words:
@@ -206,17 +115,6 @@ KINDS = ("name", "step", "heading")
 
 
 def question_pool(out_dir: str) -> dict:
-    """Every question the map can ask itself, sorted, by where it came from.
-
-    Three sources, as the brief names them: every declared name, every step
-    phrase's distinctive word, and the longest word of every section
-    heading. Sorted rather than left in map order so a seed picks the same
-    sample whatever order the map happened to write its indexes in.
-
-    A word that two sources produce is kept once, under the first source in
-    `KINDS` that produced it, so the per-kind counts add up to the pool and
-    the same question is never asked twice under two names.
-    """
     map_path = os.path.join(out_dir, "framework_map.md")
     try:
         with open(os.path.join(out_dir, "framework_map.json"), encoding="utf-8") as handle:
@@ -263,18 +161,10 @@ def question_pool(out_dir: str) -> dict:
 
 
 def _shuffled(item_list: list, seed: int) -> list:
-    """`items` in one seed's order. Callers walk this until they have as
-    many usable questions as they wanted, so the order is the sample: a
-    question dropped for matching nothing does not shift the rest."""
     return sorted(item_list, key=lambda shuffled_item: hashlib.sha256(f"{seed}:{shuffled_item!r}".encode()).digest())
 
 
-# ------------------------------------------------------------ deterministic
-
-
 def _chase(map_path: str, answer: str, budget: int, max_calls: int) -> tuple:
-    """Every row reachable from an answer's handles, and how many calls it
-    took. Follows handles the replies carry too, until none is left."""
     pending = [heading for heading in handles(answer) if _chaseable(heading)]
     visited = set(pending)
     matches, calls = set(), 0
@@ -290,22 +180,11 @@ def _chase(map_path: str, answer: str, budget: int, max_calls: int) -> tuple:
     return matches, calls, bool(pending)
 
 
-# One question is asked at the reference limit and once per budget, and a
-# run that repeats a budget, or asks at a budget the reference limit already
-# covered, would otherwise read and rank the whole map again for an answer it
-# already has. Keyed on what the answer depends on and nothing else.
 _ANSWERS: dict = {}
 
 
 def answer_for(map_path: str, words: str, budget: int,
                tool: str = "ask") -> str:
-    """The tool under test, through a memo keyed on (map, words, budget, tool).
-
-    `ask` and `context` are budgeted the same way and cut by the same rules,
-    so the same recall measurement answers for both: the reference is the
-    tool's own answer at a budget nothing could exceed, and the arms are the
-    tool at each budget plus everything its handles return.
-    """
     lookup_key = (map_path, words, budget, tool)
     if lookup_key not in _ANSWERS:
         _ANSWERS[lookup_key] = (_ask.context(map_path, words, budget)
@@ -316,15 +195,6 @@ def answer_for(map_path: str, words: str, budget: int,
 
 def _pick(map_path: str, pools: dict, number: int, seed: int,
           tool: str = "ask") -> tuple:
-    """`n` questions that actually match something, balanced across the
-    sources that have anything.
-
-    Up to a third of the run from each kind first, then the rest filled from
-    whatever is left over, so a map with two thousand declared names and
-    thirty headings does not answer for the headings with two questions. A
-    question the map cannot answer at any budget measures nothing about the
-    budget: it is counted, not scored, and the walk carries on.
-    """
     quota = max(1, -(-number // 3))
     asked, references, per_kind, leftovers, skipped = [], {}, collections.Counter(), [], 0
 
@@ -357,17 +227,6 @@ def _pick(map_path: str, pools: dict, number: int, seed: int,
 
 def evaluate(out_dir: str, number: int, budgets: list, seed: int,
              max_calls: int = 400, *, tool: str = "ask") -> dict:
-    """The deterministic report: per budget, what the first answer holds and
-    what the first answer plus its handles holds, against the whole answer.
-
-    `tool` is which budgeted answer is measured: `ask`, or `context`, which
-    composes five of them and cuts each block by the same rules. The
-    questions differ with it. `ask` takes words and is asked the map's own
-    three sources; `context` takes a name, so it is asked the declared names
-    and nothing else - a section heading's longest word is not a name, and
-    measuring `context` on one would measure the four empty blocks it would
-    have.
-    """
     map_path = os.path.join(out_dir, "framework_map.md")
     have = handles_available()
     pools = question_pool(out_dir)
@@ -402,25 +261,11 @@ def evaluate(out_dir: str, number: int, budgets: list, seed: int,
             sizes.append(len(answer))
             shown = row_set(answer)
             first = shown & wanted
-            # Over-budget rows count here. A row longer than the whole
-            # budget is a real thing the reader asked for and did not get,
-            # and hiding it would flatter the budget.
             first_recalls.append(len(first) / len(wanted))
-            # Macro above, micro here: the mean of per question recalls
-            # weights a question with two rows the same as one with three
-            # hundred, and the ratio of all rows shown to all rows there is
-            # weights by size. They answer different questions and both are
-            # reported rather than one being called the recall.
             pooled_hit += len(first)
             pooled_total += len(wanted)
             heading = reference[:5]
             top5.append(sum(1 for row_cells in heading if row_cells in shown) / len(heading))
-            # A row longer than the budget cannot be printed at that budget
-            # by anything: not the first answer, and not `more`, which
-            # reports it rather than skipping it. Measured on the suite
-            # fixture, one 446 character row does this at budget 350. It is
-            # counted and named here, and left out of the recall the exit
-            # code asserts, which is about rows a handle could have returned.
             oversize = {map_row for map_row in wanted if len(map_row) > budget}
             if oversize:
                 oversize_total += len(oversize)
@@ -433,7 +278,7 @@ def evaluate(out_dir: str, number: int, budgets: list, seed: int,
             full = first | (matches & wanted)
             fits = wanted - oversize
             if not fits:
-                continue  # nothing at this budget could have come back
+                continue
             recall = len(full & fits) / len(fits)
             full_recalls.append(recall)
             if recall < 1.0:
@@ -489,21 +334,11 @@ def print_table(report: dict) -> None:
         print("handles: not available in this build")
 
 
-# -------------------------------------------------------------- call graphs
-
-
-# The three language groups `build()` counts call sites for, in the order a
-# reader wants to read them, and the grammar `--graph` parses each extension
-# with when tree-sitter is installed. `python` has no second opinion here: the
-# map already resolves Python by AST, so a parse would be the same parse.
 GRAPH_LANGS = ("python", "ts_js", "go")
 _GRAMMAR_BY_EXT = {".ts": "typescript", ".tsx": "tsx", ".js": "javascript",
                    ".jsx": "javascript", ".go": "go"}
 _GROUP_BY_EXT = {".ts": "ts_js", ".tsx": "ts_js", ".js": "ts_js",
                  ".jsx": "ts_js", ".go": "go"}
-# A function, as each grammar spells one. `variable_declarator` is handled
-# separately: `const pay = () => {}` declares the name on the declarator and
-# the body on its value.
 _FUNC_NODES = {"function_declaration", "method_definition", "method_declaration",
                "function_definition"}
 _LAMBDA_NODES = {"arrow_function", "function", "function_expression",
@@ -511,18 +346,10 @@ _LAMBDA_NODES = {"arrow_function", "function", "function_expression",
 
 
 def _rate(piece: int, whole: int) -> float:
-    """A share of `whole`, and 0.0 when there is no whole to take it of."""
     return round(piece / whole, 4) if whole else 0.0
 
 
 def _graph_row(lang: str, counts: dict) -> dict:
-    """One language's line: what the walk looked at, and what it wrote.
-
-    `sites`, `resolved` and `ambiguous` describe the tree that was read;
-    `edges` and `marked` describe the graph that came out of it, and are 0 in
-    a row computed from a parse rather than read out of a map, because a
-    second opinion on the counts writes no edges.
-    """
     sites = int(counts.get("sites") or 0)
     resolved = int(counts.get("resolved") or 0)
     ambiguous = int(counts.get("ambiguous") or 0)
@@ -535,19 +362,6 @@ def _graph_row(lang: str, counts: dict) -> dict:
 
 
 def _walk_source(repo: str) -> list:
-    """Every TypeScript, JavaScript and Go file under `repo`, sorted.
-
-    The map's own walk, minus the manifest: it is a second opinion on the same
-    tree, so it reads the tree. It keeps the map's two bounds, `MAX_FILES`
-    entries and a bounded read per file, because a pass over a tree that
-    stops for nothing is a pass that never ends on a large one, and this pass
-    runs from a command line the same person runs the build from.
-
-    Entries are counted, not matches: a tree of a million files with three
-    `.ts` in it is the case the cap is for. Directories and names are sorted
-    before the cap applies, so which files a capped walk keeps is the same on
-    every filesystem.
-    """
     collected, visited = [], 0
     for root, dirs, files in os.walk(repo):
         dirs[:] = sorted(dir_name for dir_name in dirs if dir_name not in _mapper.SKIP_DIRS
@@ -562,7 +376,6 @@ def _walk_source(repo: str) -> list:
 
 
 def _ts_functions(tree_node) -> list:
-    """(name, body node) for every named function in one parse tree."""
     matches = []
 
     def named(node_count):
@@ -587,12 +400,6 @@ def _ts_functions(tree_node) -> list:
 
 
 def _ts_callees(tree_node) -> set:
-    """The callee names called anywhere inside `node`, as the map spells them.
-
-    A plain call gives its identifier; a call through a receiver
-    (`page.click()`, `srv.Serve()`) gives the member or field name, which is
-    what the map's pattern pass records too, so the two counts compare.
-    """
     names = set()
 
     def walk(number):
@@ -614,14 +421,6 @@ def _ts_callees(tree_node) -> set:
 
 
 def tree_sitter_stats(repo: str) -> dict:
-    """`call_graph_stats` for TypeScript, JavaScript and Go, from a real parse.
-
-    The same three numbers the map records from its pattern pass, counted the
-    same way (one per function per distinct callee name) over a parse tree
-    instead. Returns `{"skipped": reason}` when the optional `precise` extra
-    is not installed or the repository is not there to read, because a
-    comparison nobody can run is a note, not a zero.
-    """
     if not repo or not os.path.isdir(repo):
         return {"skipped": f"the map's repository is not readable here: {repo!r}"}
     grammars = {}
@@ -641,8 +440,6 @@ def tree_sitter_stats(repo: str) -> dict:
         if parser is None:
             continue
         try:
-            # The same bounded read the map parses through, to the same cap:
-            # a parser is handed at most `AST_LIMIT` bytes of any one file.
             tree = parser.parse(_slurp(path, AST_LIMIT).encode("utf-8"))
         except (OSError, ValueError, TypeError, RuntimeError):
             tree = None
@@ -670,27 +467,6 @@ def tree_sitter_stats(repo: str) -> dict:
 
 
 def graph_report(out_dir: str) -> dict:
-    """How much of its call tree the map resolved, per language.
-
-    Reads `call_graph_stats`, which `build()` writes from the same walk that
-    writes `call_graph_files`, and turns its counters into the two fractions a
-    reader asks for: the share of callee names some indexed file declares, and
-    the share several files declare, which are the edges the map marks `?`.
-
-    `resolution_rate` is a property of the tree rather than of the graph. Its
-    denominator holds every name a function calls, builtins, methods and the
-    standard library included, and its numerator holds a call to a name the
-    caller's own file declares, which is never an edge. `edges` and `marked`
-    are the graph: how many cross-file edges came out of the walk, and how
-    many of them name more than one file.
-
-    Where the `precise` extra is installed the same numbers are computed from
-    a tree-sitter parse of the TypeScript, JavaScript and Go the map read by
-    pattern, and both are printed. The pattern pass counts a function's own
-    name off its signature line and reads `if (` as a call; the parse does
-    neither, so a regex site count above the parse's is the pattern pass
-    admitting how much of what it counted was never a call.
-    """
     path = os.path.join(out_dir, "framework_map.json")
     try:
         with open(path, encoding="utf-8") as handle:
@@ -725,8 +501,6 @@ def graph_report(out_dir: str) -> dict:
                      "delta_resolution_rate":
                          round(parsed["resolution_rate"] - regex["resolution_rate"], 4)})
     if not map_rows:
-        # tree-sitter is here and there is nothing for it to read. Said out
-        # loud, because a silent absence reads as agreement.
         report["tree_sitter"] = {
             "skipped": "there is no TypeScript, JavaScript or Go under "
                        f"{repo} to compare"}
@@ -740,7 +514,6 @@ _GRAPH_COLUMNS = ("language", "sites", "resolved", "ambiguous", "edges",
 
 
 def print_graph(report: dict) -> None:
-    """`graph_report` as a table, the same shape `print_table` prints."""
     map_rows = report["languages"]
     if not map_rows:
         print(f"no call graph statistics in {report['map']}: the map has no "
@@ -776,18 +549,8 @@ def print_graph(report: dict) -> None:
               f"({map_row['delta_resolution_rate']:+})")
 
 
-# -------------------------------------------------------------------- agent
-
-
 def _relative(path: str, repo: str) -> str:
-    """A definition's path as the repository sees it. The map records some
-    declarations absolutely and some already relative; both come back the
-    same shape here so an answer can be compared to one string."""
     content = str(path)
-    # Three spellings of the same directory, because a map built through a
-    # symlinked temp directory records the resolved path and the caller
-    # passes the one they typed. Longest first, so `/a/b` never strips a
-    # prefix `/a` would have matched too.
     roots = {repo, os.path.abspath(repo), os.path.realpath(repo)}
     for prefix in sorted((outcome.rstrip(os.sep) + os.sep for outcome in roots), key=len,
                          reverse=True):
@@ -797,14 +560,6 @@ def _relative(path: str, repo: str) -> str:
 
 
 def agent_questions(out_dir: str, repo: str, number: int, seed: int) -> list:
-    """Questions whose answer is already written in `framework_map.json`.
-
-    Four kinds, the ones the map is asked in practice: where a name is
-    defined, who calls a function, which scenarios carry a tag, and which
-    file serves a route. Each carries the strings an answer has to contain
-    to count as right. Kinds are interleaved before sampling so a five
-    question run is not five of one kind.
-    """
     try:
         with open(os.path.join(out_dir, "framework_map.json"), encoding="utf-8") as handle:
             map_doc = json.load(handle) or {}
@@ -870,9 +625,6 @@ def agent_questions(out_dir: str, repo: str, number: int, seed: int) -> list:
             "expected": [served.rstrip(")").strip()],
         })
 
-    # Round robin over the kinds that have anything, each kind shuffled by
-    # the seed first: five questions on a map with eight definitions and
-    # three routes come back as three and two, not five definitions.
     queues = [_shuffled(item_list, seed) for item_list in by_kind.values() if item_list]
     interleaved = []
     while queues:
@@ -884,9 +636,6 @@ def agent_questions(out_dir: str, repo: str, number: int, seed: int) -> list:
 
 
 def _map_tools() -> list:
-    """The map tools exactly as the MCP server declares them, renamed to the
-    Messages API's `input_schema`. Read from `mcp.TOOLS` rather than copied,
-    so a tool added there is evaluated here without an edit."""
     return [{"name": tool["name"],
              "description": tool["description"],
              "input_schema": tool.get("inputSchema") or {"type": "object",
@@ -1003,8 +752,6 @@ _MAP_HANDLERS_NEEDING_ASK_ATTRIBUTE: dict[str, Callable[[ToolArguments, str], st
 
 
 def _run_map_tool(symbol_name: str, arguments: ToolArguments, out_dir: str) -> str:
-    """One map tool answered in this process, the way the MCP server answers
-    it: same functions, same map, no server and no subprocess."""
     handler = _MAP_HANDLERS.get(symbol_name)
     if handler is None and hasattr(_ask, _ASK_ATTRIBUTE_FOR_TOOL.get(symbol_name, "")):
         handler = _MAP_HANDLERS_NEEDING_ASK_ATTRIBUTE[symbol_name]
@@ -1047,12 +794,6 @@ _GREP_TOOLS = [
 
 
 def _inside(repo: str, path: str) -> str | None:
-    """`path` resolved under `repo`, or None when it points outside it.
-
-    The grep arm reads real files, so it gets a real boundary: no absolute
-    path, no `..` out of the tree, and symlinks resolved before the check
-    rather than after.
-    """
     root = os.path.realpath(repo)
     full = os.path.realpath(os.path.join(root, path or "."))
     return full if full == root or full.startswith(root + os.sep) else None
@@ -1112,10 +853,6 @@ _GREP_HANDLERS: dict[str, Callable[[ToolArguments, str], str]] = {
 
 
 def _run_grep_tool(symbol_name: str, arguments: ToolArguments, repo: str) -> str:
-    """grep and read, over this repository only, reading nothing else and
-    running nothing. There is no shell here on purpose: the point of the
-    comparison is what the map saves an agent that searches files, not what
-    a sandbox does with a command line."""
     handler = _GREP_HANDLERS.get(symbol_name)
     if handler is None:
         return f"no tool named {symbol_name!r}"
@@ -1129,15 +866,11 @@ _SYSTEM = ("You answer questions about one repository. Use the tools to find "
 
 
 def _scored(answer: str, expected: list) -> bool:
-    """Every expected string present in the answer, verbatim. Exact match,
-    not similarity: these are paths, line numbers and identifiers, and an
-    answer that has the right shape and the wrong name is wrong."""
     return all(str(error) in answer for error in expected)
 
 
 def _one_arm(client, model: str, tools: list, run_tool, question: dict,
              *, max_turns: int) -> dict:
-    """One question, one tool set, until the model stops calling tools."""
     messages = [{"role": "user", "content": question["question"]}]
     tokens_in = tokens_out = calls = 0
     content = ""
@@ -1168,7 +901,6 @@ def _one_arm(client, model: str, tools: list, run_tool, question: dict,
 
 def run_agent(out_dir: str, repo: str, number: int, seed: int, model: str,
               *, json_path: str, max_turns: int) -> int:
-    """The A/B: the same questions asked with the map tools and with grep."""
     if not ANTHROPIC_API_KEY:
         print("wawe-eval --agent calls the Claude API and found no key: set "
               "ANTHROPIC_API_KEY in the environment and run it again. Nothing "
@@ -1199,11 +931,6 @@ def run_agent(out_dir: str, repo: str, number: int, seed: int, model: str,
                         "key": question["key"], "question": question["question"],
                         "expected": question["expected"]})
             result_list.append(map_row)
-        # After every question, not at the end. Each question is two model
-        # calls that cost money, and a rate limit or a dropped connection on
-        # question nine used to throw the eight already paid for away.
-        # `asked` says how far the file got, so a partial file reads as a
-        # partial run rather than a complete one with a suspicious total.
         _write_agent_json(json_path, model, out_dir, repo, seed,
                           planned=len(questions), result_list=result_list, arms=arms)
 
@@ -1221,10 +948,6 @@ def run_agent(out_dir: str, repo: str, number: int, seed: int, model: str,
 
 def _write_agent_json(json_path: str, model: str, out_dir: str, repo: str,
                       seed: int, *, planned: int, result_list: list, arms) -> list:
-    """The report as it stands, written to a temporary and renamed into
-    place, the way every other artefact this project writes is: a reader
-    that opens the file mid-run sees the previous whole one, never half of
-    this one. Returns the per arm summaries so the caller can print them."""
     summaries = []
     for arm, _, _ in arms:
         mine = [outcome for outcome in result_list if outcome["arm"] == arm]
@@ -1243,9 +966,6 @@ def _write_agent_json(json_path: str, model: str, out_dir: str, repo: str,
         json.dump(report, handle, indent=2, sort_keys=True)
     os.replace(scratch, json_path)
     return summaries
-
-
-# --------------------------------------------------------------------- main
 
 
 def main(argv: list | None = None) -> int:
@@ -1307,11 +1027,6 @@ def main(argv: list | None = None) -> int:
         return 2
 
     if arguments.graph:
-        # Its own mode, not a section under the recall table: it reads three
-        # counters out of the map and, with tree-sitter installed, parses the
-        # repository again. Neither has anything to do with what a budget
-        # loses, and a run that wants the graph numbers should not pay for a
-        # hundred budgeted questions to get them.
         report = graph_report(out_dir)
         if arguments.json:
             print(json.dumps(report, indent=2, sort_keys=True))
@@ -1349,14 +1064,6 @@ def main(argv: list | None = None) -> int:
     fatal = [loss for loss in report["losses"]
              if loss["budget"] >= arguments.assert_from]
     if report["handles"] and report["losses"]:
-        # A row the map holds, that fits the budget, that the budgeted answer
-        # cut, and that no handle gave back. At a budget the MCP server ever
-        # uses (1500 and up) that is a bug in `more`, not a property of the
-        # budget, so it fails the run rather than printing a number nobody
-        # reads. Below --assert-from the answer may be too small to carry a
-        # row and the handle that points at the rest, so those losses are
-        # printed and not asserted. A row longer than the budget is neither:
-        # it is counted in rows_over_budget and named.
         print(f"{len(report['losses'])} question(s) lost rows no handle "
               f"returned ({len(fatal)} at budgets of {arguments.assert_from} or "
               "more, which fail the run):", file=sys.stderr)

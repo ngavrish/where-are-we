@@ -1,20 +1,3 @@
-"""The semantic half of the map: local embeddings, no service, no database.
-
-The keyword ask answers when the asker knows the words the map used. The
-sessions that pay the most do not: they ask "how do I close the values
-dropdown" and the section says "dismiss an open picker". A local embedding
-index closes that gap - built next to the map as two flat files, a float32
-matrix and a JSON of chunks, rebuilt only when the sources' content hash
-moves. At this scale (thousands of chunks, 384 dims) a numpy dot product IS
-the vector database; anything heavier is dependencies looking for a job.
-
-Models are fastembed's ONNX ones, small enough for a CPU container:
-  - bi-encoder  BAAI/bge-small-en-v1.5   (~130 MB)  recall
-  - cross-encoder Xenova/ms-marco-MiniLM-L-6-v2 (~90 MB) precision on top
-Both load lazily and only if the `fastembed` package is present; without it
-every entry point degrades to "no index", and the keyword path stands alone,
-which is exactly what it did before this module existed.
-"""
 
 from __future__ import annotations
 
@@ -27,12 +10,6 @@ import sys
 
 from where_are_we._mapper.walk import _write_atomic
 
-# And turning the semantic side off is a switch of its own, because that is what
-# it is: a state, not the absence of a model name. A deployment that does not
-# want to pay for embeddings - measured at 2.3-5.3s a `find` against 1.0s, and
-# eleven map servers starting at once that never finished starting - says so
-# here, and every reader below asks available() rather than guessing from a
-# name. Off, 0, no and false all mean off; anything else means on.
 _SEMANTIC_OFF = os.getenv("WAWE_SEMANTIC", "").strip().lower() in {
     "0", "off", "no", "false"}
 SEMANTIC_LIBRARIES_PRESENT = False
@@ -57,21 +34,11 @@ if not _SEMANTIC_OFF:
 
 INDEX_MATRIX = "semantic_index.npy"
 INDEX_CHUNKS = "semantic_index.json"
-# Empty is not a value. `os.getenv(name, default)` hands back the default only
-# when the variable is absent, so a name set to "" travelled on as the name of a
-# model and reached fastembed, which said `Model  is not supported` and took the
-# process with it. An empty setting here means the same as an unset one.
 _BI_MODEL = os.getenv("WAWE_EMBED_MODEL") or "BAAI/bge-small-en-v1.5"
 _CROSS_MODEL = os.getenv("WAWE_RERANK_MODEL") or "Xenova/ms-marco-MiniLM-L-6-v2"
-# One sqlite file to keep embeddings in between runs, or "" for no cache. Read
-# beside the two model names it belongs with rather than in the middle of the
-# function that embeds.
 EMBED_CACHE = os.getenv("WAWE_EMBED_CACHE", "")
 
 _MODELS: dict[str, object] = {}
-# One warning per process, not one per call: `search()` runs inside the MCP
-# request loop, and a session that keeps asking would otherwise get the same
-# stderr line on every question.
 _WARNED: set[str] = set()
 
 
@@ -82,23 +49,6 @@ def available() -> bool:
 
 
 def token_counter():
-    """`(name, count)` for an exact token count, or None to estimate one.
-
-    `--cost` reports what each section of the map costs, and a token figure
-    is worth more than a byte figure to anyone deciding what to carry. This
-    is the one place that says whether an exact one is available.
-
-    Today it never is. The tokenizer this project could reach lives inside a
-    fastembed model, and constructing one downloads roughly 130 MB the first
-    time; a report on what a file costs is not allowed to fetch a model
-    behind the caller's back, and a tokenizer for a different model than the
-    reader's would be a precise wrong answer, which is worse than an honest
-    division. So `--cost` divides by four and labels the column `estimate`.
-
-    When an extra does ship a tokenizer that is already on the machine, this
-    function returns its name and a callable that counts a string, and the
-    label follows from that name with nothing else to change.
-    """
     return
 
 
@@ -117,7 +67,6 @@ def _reranker():
 
 
 def _split_sections(content: str) -> list[tuple[str, str]]:
-    """(heading, body) per markdown section; the preamble rides under ''."""
     collected, heading, body_text = [], "", []
     for text_line in content.splitlines():
         if text_line.startswith("#") and text_line.lstrip("#").startswith(" "):
@@ -131,8 +80,6 @@ def _split_sections(content: str) -> list[tuple[str, str]]:
 
 
 def _chunks_of(symbol_name: str, path: str, piece: int = 2400) -> list[dict]:
-    """One source file into chunks: markdown by section, anything else whole,
-    and any body over `piece` characters split on blank lines."""
     try:
         with open(path, encoding="utf-8", errors="replace") as handle:
             content = handle.read()
@@ -160,12 +107,6 @@ def _chunks_of(symbol_name: str, path: str, piece: int = 2400) -> list[dict]:
     return collected
 
 
-# What a corpus may hold. Docs, and source: a product tree handed over as a
-# corpus is code, and "which component renders the values dropdown" is the
-# question a UI session pays twenty Reads to answer without it. Chunking by
-# blank lines works on source the way it works on prose - functions and
-# blocks separate on empty lines - and the size cap keeps a bundled artifact
-# or a lockfile from flooding the index.
 _CORPUS_EXTS = (".md", ".mdc", ".txt", ".py", ".ts", ".tsx", ".js", ".jsx",
                 ".go", ".java", ".sh", ".feature")
 _CORPUS_FILE_CAP = 200_000
@@ -174,7 +115,6 @@ _CORPUS_SKIP_DIRS = {"node_modules", ".git", "dist", "build", "__pycache__",
 
 
 def _walk(symbol_name: str, root: str) -> list[dict]:
-    """A corpus argument is a file or a directory of doc and source files."""
     if os.path.isfile(root):
         return _chunks_of(symbol_name, root)
     collected = []
@@ -197,10 +137,6 @@ def _walk(symbol_name: str, root: str) -> list[dict]:
 
 
 def build_index(out_dir: str, corpora: list[tuple[str, str]]) -> str:
-    """Embed every corpus into out_dir; a content hash makes rebuilds free.
-
-    Returns a one-line summary for the build log.
-    """
     if _SEMANTIC_OFF:
         return "semantic index skipped: WAWE_SEMANTIC is off"
     if not available():
@@ -224,12 +160,6 @@ def build_index(out_dir: str, corpora: list[tuple[str, str]]) -> str:
     texts = [f"{candidate['title']}\n{candidate['text']}" for candidate in chunks]
     matrix = _embed_cached(texts)
     matrix /= (norm(matrix, axis=1, keepdims=True) + 1e-9)
-    # Both replaced rather than written in place, and the matrix first, so a
-    # reader never meets a half-written index. save_array's own open(..., "wb")
-    # truncates, and a zero-byte .npy is what makes load_array raise EOFError,
-    # which search()'s except (OSError, ValueError) does not catch: a build
-    # rewriting the index while a session asked it took the MCP server down
-    # for the rest of that session.
     matrix_path = os.path.join(out_dir, INDEX_MATRIX)
     tmp_matrix = f"{matrix_path}.{os.getpid()}.tmp"
     try:
@@ -246,14 +176,6 @@ def build_index(out_dir: str, corpora: list[tuple[str, str]]) -> str:
     return f"semantic index built: {len(chunks)} chunks from {len(corpora)} corpus(es)"
 
 
-# An embedding never changes for the same text and the same model, and a
-# run's index is rebuilt from scratch in a fresh RUN_DIR every time - so on a
-# stack where the product source and the rules corpus barely move between
-# runs, five and a half of the six minutes of every index build were spent
-# recomputing vectors that were computed yesterday. The cache is sqlite -
-# already in the stdlib, one file, its own locking - keyed by (model, text
-# hash), living wherever WAWE_EMBED_CACHE points (unset = no cache, exactly
-# the old behavior). It stores raw vectors; normalization stays the caller's.
 def _embed_cached(texts: list):
     cache_path = EMBED_CACHE
     if not cache_path:
@@ -271,9 +193,6 @@ def _embed_with_cache(cache_path: str, texts: list):
             for token_text in texts]
     con = sqlite3.connect(cache_path, timeout=30)
     try:
-        # WAL lets a reader through while this connection holds the write
-        # lock, and survives a killed build's stale -journal better than
-        # the default rollback journal.
         con.execute("PRAGMA journal_mode=WAL")
         con.execute("CREATE TABLE IF NOT EXISTS vec "
                     "(key TEXT PRIMARY KEY, dim INTEGER, blob BLOB)")
@@ -302,11 +221,6 @@ def _embed_with_cache(cache_path: str, texts: list):
 
 def search(out_dir: str, query: str, count: int = 6,
            *, rerank: bool = True) -> list[dict]:
-    """Top-`count` chunks for the query: bi-encoder recall, cross-encoder precision.
-
-    Returns [] when there is no index or no library - the caller's keyword
-    path is the fallback, not an error.
-    """
     if not available():
         return []
     try:
@@ -314,10 +228,6 @@ def search(out_dir: str, query: str, count: int = 6,
         with open(os.path.join(out_dir, INDEX_CHUNKS), encoding="utf-8") as handle:
             chunks = (json.load(handle) or {}).get("chunks") or []
     except (OSError, ValueError, EOFError) as exc:
-        # A build rewriting the index mid-read (or a zero-byte file, which
-        # is exactly the state `save_array`'s own `open(..., "wb")` creates
-        # before it has written anything) is not an error for the caller:
-        # the keyword answer stands alone, the same as "no index at all".
         if "corrupt_index" not in _WARNED:
             print(f"semantic index unreadable, answering without it: {exc}",
                   file=sys.stderr)
@@ -342,10 +252,6 @@ def search(out_dir: str, query: str, count: int = 6,
 
 
 def cluster(texts: list[str], threshold: float = 0.82) -> list[list[int]]:
-    """Greedy cosine clustering, for the triage prefilter: one embedding per
-    text, first-fit against cluster centroids. Hundreds of failure messages
-    become a handful of groups a session can read whole.
-    """
     if not available() or not texts:
         return [[index] for index in range(len(texts))]
     map_doc = array(list(_embedder().embed(texts)), dtype="float32")

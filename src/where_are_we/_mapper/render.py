@@ -1,10 +1,3 @@
-"""The map as text: the full digest, the brief, the pointer that goes in a
-prompt, and the lookups the CLI and the MCP server answer out of a map that was
-already written.
-
-Nothing here walks a repository. Everything is a function of the map dict, or
-of the files a previous build left behind.
-"""
 
 import contextlib
 import json
@@ -17,10 +10,6 @@ from where_are_we._mapper.state import TRUNCATED
 from where_are_we._mapper.walk import _write_atomic
 from where_are_we.ask import BRIEF_NAME, _blocks, fit_lines, is_row, map_heads, map_text
 
-# How many vocabulary entries the brief may print, split across its groups.
-# Read here rather than 670 lines into `brief()`, where a caller of `brief()`
-# had no way to see that the function read the environment at all. No cap by
-# default: see where it is used for why the arithmetic is not close.
 VOCAB_CAP = int(os.getenv("WAWE_VOCAB", "0")) or 10 ** 9
 
 FILES_SHOWN = 20
@@ -30,8 +19,6 @@ VALUES_SHOWN = 10
 
 
 def digest(map_doc: dict) -> str:
-    """The Markdown an agent reads instead of grepping. Paths and phrases only —
-    anything longer would be re-read on every turn for no gain."""
     candidate = map_doc["counts"]
     lines = [
         "# Framework map",
@@ -42,8 +29,6 @@ def digest(map_doc: dict) -> str:
         "",
     ]
     if TRUNCATED:
-        # Said at the top, not buried: a reader who does not know the map is
-        # partial will treat an absence as a fact about the codebase.
         lines += ["## This map is incomplete", ""]
         lines += [f"- {note}" for note in TRUNCATED]
         lines += [""]
@@ -73,17 +58,6 @@ def _as_list(entry_value):
     return entry_value if isinstance(entry_value, list) else []
 
 
-# What each audience is here for.
-#
-# `--for author` used to mean "everything, plus the vocabulary", which made the
-# author brief twice the size of the coder one — 253 KB against 120 KB on a real
-# suite — and most of that extra was the product's internals: its data model, its
-# queues, its cache keys, its indexes. Somebody writing a scenario does not
-# choose their words by reading a table definition.
-#
-# So each audience keeps what it works with. Matched on a heading's opening
-# words, because the headings carry counts and names; a heading nobody claimed
-# goes to both, which is the safe way to be wrong.
 _PRODUCT_SIDE = (
     "data model", "tables and the columns", "which code touches which table",
     "indexes and constraints", "datastores and brokers", "queues, topics",
@@ -116,11 +90,6 @@ _TEST_SIDE = (
 
 
 def for_audience(content: str, audience: str) -> str:
-    """Drop the half of the brief this reader does not work with.
-
-    Neither list is exhaustive on purpose: a section nobody claimed is kept for
-    both, so a new section shows up rather than vanishing silently.
-    """
     if audience not in ("author", "coder"):
         return content
     drop = _PRODUCT_SIDE if audience == "author" else _TEST_SIDE
@@ -137,25 +106,12 @@ def for_audience(content: str, audience: str) -> str:
 
 
 def _cap_sections(content: str, max_lines: int) -> str:
-    """The brief cut inside its sections rather than at a line number.
-
-    `--max-lines 200` used to keep the first 200 lines and drop the rest, so
-    the sections at the end — the overlaps, the dead phrases, the debts — were
-    the ones that never reached the prompt. Now every section is present and
-    none is complete past its share; the tail says where the rest is.
-    """
     if max_lines <= 0 or content.count("\n") <= max_lines:
         return content
     lines = content.split("\n")
     heads = [index for index, text_line in enumerate(lines) if text_line.startswith("## ")]
     if not heads:
         return "\n".join(lines[:max_lines])
-    # The preamble is the brief's own few lines; a long one is cut too, or it
-    # alone could spend the cap (measured at review: a 200-line preamble under
-    # --max-lines 10 came back 206 lines). Every head stays whatever the cap —
-    # a section that is absent cannot be asked about — so a cap too small to
-    # hold the heads is exceeded by the heads and their tails, and by nothing
-    # else: no row is forced in.
     preamble = lines[:heads[0]][:max(4, max_lines // 4)]
     share = max(0, (max_lines - len(preamble) - 3 * len(heads)) // len(heads))
     collected = list(preamble)
@@ -172,10 +128,6 @@ def _cap_sections(content: str, max_lines: int) -> str:
 
 
 def brief(map_doc: dict) -> str:
-    """The few thousand characters that go in the prompt: where things are, and
-    which module owns which area. The step phrases themselves stay in the big
-    file, which is one grep away — an agent that needs a phrase greps for it
-    instead of carrying 1400 of them through every turn."""
     candidate = map_doc["counts"]
     lines = [
         "# Framework map (brief)",
@@ -342,16 +294,6 @@ def brief(map_doc: dict) -> str:
     types_declared = _as_dict(map_doc.get("types_declared"))
     _sect("Types declared",
           [f"- `{os.path.basename(entry_key)}`: " + ", ".join(entry_value[:12]) for entry_key, entry_value in list(types_declared.items())[:15]])
-    # Every name index_declarations found, everywhere it looked: Rust, Kotlin,
-    # C#, Ruby and the rest, next to each other because a name is a name
-    # whatever it is written in. `ask.py`'s own "Defined here" answers one
-    # query against the same table; this is the same heading with nothing
-    # asked yet, so a reader skimming this file sees that the map reaches
-    # these languages at all before it ever needs to ask about one of them.
-    # The brief is what `--agent-file` writes straight into a prompt, so this
-    # list is capped hard: a large repository's full name table belongs in
-    # framework_map.json (`definitions_for` reads it there, uncapped), not
-    # in the tens of thousands of tokens a prompt actually pays for.
     defs = _as_dict(map_doc.get("definitions"))
     if defs:
         _cap = 80
@@ -625,10 +567,6 @@ def brief(map_doc: dict) -> str:
         lines += ["", "## Most-changed files, last 90 days", ""]
         counts = _as_dict(map_doc.get("git_commits"))
         for rel, entry_list in list(git_history.items())[:12]:
-            # `git_commits` where the map has it: `git_history` keeps at most
-            # five commit lines a file, so counting the lines under-reports
-            # every file busier than that. An older map has no such key and
-            # the length is the best this can say.
             lines.append(f"- `{rel}`: {counts.get(rel) or len(entry_list)} "
                          f"commits, latest: {entry_list[0][:80]}")
     ticket_links = _as_dict(map_doc.get("ticket_links"))
@@ -712,10 +650,6 @@ def brief(map_doc: dict) -> str:
                          + (f" · ports: {', '.join(meta['ports'][:8])}" if meta["ports"] else "")
                          + (f" · health: {meta['health'][0][:60]}" if meta["health"] else ""))
     schemas = _as_dict(map_doc.get("schemas"))
-    # Defensive because a section is data, not a promise: an older map, a
-    # hand-edited one, or a future shape should degrade to "not shown" rather
-    # than take the whole brief down with it. The smoke test that installs the
-    # deb and maps this repository is what found this one.
     if not isinstance(schemas, dict):
         schemas = {}
     if schemas:
@@ -815,13 +749,6 @@ def brief(map_doc: dict) -> str:
         lines += ["", "## Environment the suite reads (name — where it is set)", ""]
         for symbol_name, files in list(env.items())[:40]:
             lines.append(f"- `{symbol_name}` — " + ", ".join(f"`{file_path}`" for file_path in files[:3]))
-    # The vocabulary a test author already has, whatever the framework calls it:
-    # behave phrases, cucumber glue in any language, Robot keywords, pytest
-    # fixtures, the page objects' public methods. The brief used to say "this
-    # module declares 211 steps" and leave the 211 in a file beside it — so the
-    # agents writing scenarios spent a hundred and forty-nine turns grepping for
-    # a vocabulary they were entitled to be handed. An author needs the words,
-    # not the word count.
     vocab: dict[str, list] = {}
     phrases = sorted({token_text for texts in (map_doc.get("steps") or {}).values() for token_text in texts})
     if phrases:
@@ -846,11 +773,6 @@ def brief(map_doc: dict) -> str:
         vocab["page object methods"] = api_methods
 
     if vocab:
-        # No cap by default. The arithmetic is not close: the whole vocabulary is
-        # about forty thousand tokens, read from cache on every turn after the
-        # first, while a single turn spent grepping for a phrase re-reads the
-        # entire context to ask the question and again to receive the answer.
-        # Truncating this to save context is saving the cheap thing.
         cap = VOCAB_CAP
         total = sum(len(entry_value) for entry_value in vocab.values())
         lines += ["", f"## What you can already write with ({total})", "",
@@ -882,45 +804,12 @@ def brief(map_doc: dict) -> str:
 
 
 def changed_since(repo: str, out_dir: str) -> list[str]:
-    """Files that moved since the last time `--pointer` was asked here.
-
-    A session's boundaries are invisible to git; the only trace of "last
-    time" is whatever the previous `--pointer` call wrote down. That trace
-    is a commit hash, kept in `<out_dir>/.pointer-head`. This diffs it
-    against the current HEAD, folds in whatever is still uncommitted, and
-    then overwrites the file with the current HEAD for the call after this
-    one. A repository with no git, or a first call with nothing recorded
-    yet to compare against, reports nothing changed.
-
-    Known limitation: `.pointer-head` is one slot per output directory, and
-    the plugin gives every session in a repository the same `<repo>/.wawe`.
-    Two sessions starting together therefore share it: the first to call
-    `--pointer` consumes the note, and the second is told the repository
-    has not moved. It is one slot on purpose for now, because the obvious
-    fix (a file per session) needs a session identifier this tool is not
-    given by every harness that runs it, and because the note is a
-    convenience rather than the map. Anyone who needs the two sessions
-    separated can give them separate `--out` directories today. The write
-    itself is atomic, so a reader can no longer catch the file empty and
-    take the "nothing recorded yet" branch by accident.
-    """
     def _git(*arguments: str) -> str | None:
         try:
-            # The codec is named, and it replaces: two of these three calls
-            # ask for `-z` output, which carries a path exactly as it is on
-            # disk, and `text=True` alone decodes with the locale's codec.
-            # Under LC_ALL=C that is ascii, so one accented filename in a
-            # repository raised UnicodeDecodeError out of subprocess itself
-            # and took `--pointer` down with it.
             outcome = subprocess.run(["git", "-C", repo, *arguments], capture_output=True,
                                text=True, encoding="utf-8", errors="replace",
                                timeout=15, check=False)
         except (OSError, subprocess.SubprocessError, ValueError):
-            # No git on the machine, no repository here, a call that outlived
-            # its timeout, or output this cannot decode: nothing changed
-            # since, as far as this can tell. ValueError is the family
-            # UnicodeDecodeError belongs to, and is the belt to the named
-            # codec's braces.
             return None
         return outcome.stdout if outcome.returncode == 0 else None
 
@@ -938,9 +827,6 @@ def changed_since(repo: str, out_dir: str) -> list[str]:
 
     try:
         os.makedirs(out_dir, exist_ok=True)
-        # Atomically: a reader inside the truncate window used to read "" and
-        # take the "nothing recorded yet" branch, which reports no change at
-        # all in a repository that has moved.
         _write_atomic(head_path, heading + "\n")
     except OSError:
         pass
@@ -948,15 +834,6 @@ def changed_since(repo: str, out_dir: str) -> list[str]:
     if not previous:
         return []
 
-    # Both git commands are read NUL separated. git's text output quotes and
-    # octal-escapes any path with a non-ASCII or special character (default
-    # core.quotePath), so "pkg/café.py" arrived as the literal
-    # '"pkg/caf\303\251.py"' and a session was told to go and read a file of
-    # that name, which does not exist. -z turns quoting off at the source,
-    # and it also settles renames: a rename is two NUL separated records, the
-    # new path then the old one, so nothing has to guess where "old -> new"
-    # splits. It had guessed with rsplit(" -> ", 1), and a file actually
-    # named "pkg/x -> y.py" came back as 'z.py"'.
     changed: set[str] = set()
     diff = _git("diff", "--name-only", "-z", f"{previous}..{heading}")
     if diff:
@@ -972,9 +849,6 @@ def changed_since(repo: str, out_dir: str) -> list[str]:
                 continue
             code, path = map_entry[:2], map_entry[3:]
             if "R" in code or "C" in code:
-                # The record after a rename or a copy is the path it came
-                # from. Only the new path is a file that exists to be read,
-                # so the old one is stepped over rather than reported.
                 index += 1
             if path:
                 changed.add(path)
@@ -982,15 +856,6 @@ def changed_since(repo: str, out_dir: str) -> list[str]:
 
 
 def pointer(map_path: str, brief_path: str = "", changed: list[str] | None = None) -> str:
-    """What goes in a prompt: where the map is, what is in it, how to ask it.
-
-    The map is generated so nobody searches the repository blind. Putting the map
-    itself in the prompt fixes the blindness and creates a worse bill, because
-    the prompt is charged per turn and the map is read on a few of them. The
-    sections are named because an agent that cannot see that a section exists
-    goes back to grepping the repository — which is the thing this was built to
-    end.
-    """
     try:
         heads = [heading[3:].strip() for heading in map_heads(map_path)]
         size = os.path.getsize(map_path)
@@ -1000,9 +865,6 @@ def pointer(map_path: str, brief_path: str = "", changed: list[str] | None = Non
         size = max(1, size // 1024)
     except OSError as exc:
         return f"(no framework map: {exc})"
-    # A suite has step modules; a plain repository does not, and calling its
-    # map "a map of this suite and the product it tests" told the reader to
-    # look for tests that are not there.
     suite = False
     try:
         with open(os.path.join(os.path.dirname(map_path) or ".",
@@ -1049,8 +911,6 @@ def pointer(map_path: str, brief_path: str = "", changed: list[str] | None = Non
             names += f", … and {more} more"
         note = (f"Since the last session {len(changed)} file{'s' if len(changed) != 1 else ''} changed: {names}. "
                 "Ask the map about them before reading them whole.")
-        # Same budget as the rest of the pointer: said only when it fits,
-        # never at the cost of going over what a prompt should carry.
         if len(("\n".join(lines) + "\n\n" + note + "\n").encode()) <= state.POINTER_MAX:
             lines += ["", note]
     return "\n".join(lines) + "\n"
@@ -1058,9 +918,6 @@ def pointer(map_path: str, brief_path: str = "", changed: list[str] | None = Non
 
 def meaning_tail(out_dir: str, words: str, already: str, entry_key: int = 4,
                  room: int = 5000) -> str:
-    """The 'Related by meaning' section, deduplicated against an answer
-    already built by keywords. Empty string when there is no index, no
-    library, or nothing new to add - the keyword answer stands alone."""
     hits = _sem.search(out_dir, words, count=entry_key + 2)
     kept = [heading for heading in hits if heading["title"] not in already][:entry_key]
     if not kept:
@@ -1075,12 +932,6 @@ def meaning_tail(out_dir: str, words: str, already: str, entry_key: int = 4,
     return collected
 
 
-# The tags file: what the map already holds, in the format every editor reads.
-#
-# The three pseudo tags universal-ctags writes at the top of every file it
-# produces. They are rows like any other and they sort first: `!` is 0x21 in
-# the C locale and every name this writes starts above it, which is what
-# `!_TAG_FILE_SORTED 1` promises a reader doing a binary search.
 CTAGS_HEADER = (
     "!_TAG_FILE_FORMAT\t2\t/extended format/",
     "!_TAG_FILE_SORTED\t1\t/0=unsorted, 1=sorted, 2=foldcase/",
@@ -1091,51 +942,11 @@ CTAGS_NAME = "tags"
 
 
 def _ctags_ok(field: str) -> bool:
-    """Whether one field can go in a tags file as it stands.
-
-    A tab ends a field and a newline ends a row, so neither can appear inside
-    one; and a name starting with `!` would land among the pseudo tags, where
-    a reader stops looking for real ones. The map holds step phrases and
-    scenario titles as well as identifiers, so this is a real filter and not
-    a formality. A field this refuses drops its row rather than being
-    rewritten: a name spelled differently from the source is worse than a
-    name the editor cannot jump to.
-    """
     return bool(field) and not (set(field) & {"\t", "\n", "\r"}) \
         and field[0] > "!"
 
 
 def ctags(map_doc: dict, out_dir: str = "") -> str:
-    """`spans` as a universal-ctags `tags` file.
-
-    `spans` already is a tags file with the fields renamed: a name, the file
-    it is declared in, the line it starts on, what kind of thing it is, and
-    where a parser knew it, the line it ends on. Written out in the format
-    vim, emacs, helix, kakoune and `readtags` have read for thirty years, it
-    works with no server running, over a checkout mounted read only, in a
-    language whose server is not installed on this machine.
-
-    The EX command is the line number (`10;"`), not a search pattern: the
-    line number is what the map holds, and a pattern would have to be
-    reconstructed out of a file that may have moved since the build.
-
-    Paths are relative to `out_dir`, the directory the file is written into,
-    because that is where a ctags reader resolves them from: vim's
-    `tagrelative` is on by default, and emacs and helix do the same. With the
-    usual `--out .` that is the repository root and the rows read as they
-    always have; with the plugin's `--out .wawe` it is `../src/a.py`, which is
-    the file the row means. `out_dir` empty falls back to the repository root,
-    which is what a caller rendering the text without writing it gets.
-
-    Sorted as whole rows, compared as bytes, which is what `LC_ALL=C sort`
-    does and what the header's `!_TAG_FILE_SORTED 1` promises the reader
-    doing the binary search. A row starts with the name and a tab, and a tab
-    is below every byte a name or a path can hold here, so that is the name
-    first, then the file, then the line number as it is written: two sites of
-    one name in one file at lines 38 and 384 come back 384 first, because
-    `4` is below `;`. Sorting those two by their value instead would put a
-    file on disk that `sort -c` rejects and a binary search can miss.
-    """
     base = out_dir or (map_doc.get("repo") or "")
     map_rows = set()
     for symbol_name, sites in _as_dict(map_doc.get("spans")).items():
@@ -1148,13 +959,6 @@ def ctags(map_doc: dict, out_dir: str = "") -> str:
             kind = site.get("kind") or "unknown"
             if not path or not isinstance(start, int):
                 continue
-            # Relative to the directory the tags file is written into, which
-            # is where every ctags reader resolves a row from. Every site in
-            # `spans` is absolute, so this is the one rule that turns a site
-            # into a row rather than a rule with an exception in it: a file
-            # an `--also` root owns, and every file at all when `--out` is a
-            # subdirectory, comes out as the `../` path that reaches it from
-            # the tags file, which the same editor can also resolve.
             if base:
                 with contextlib.suppress(ValueError):
                     path = os.path.relpath(path, base)
@@ -1169,29 +973,13 @@ def ctags(map_doc: dict, out_dir: str = "") -> str:
     return "\n".join(lines) + "\n"
 
 
-# What `--cost` and `--export` are made of.
-#
-# A section is a `## ` heading and every line under it until the next one;
-# everything before the first heading is the header. Every line of the text
-# is in the header or in exactly one section, so the total a report prints is
-# the size of what it measured rather than an approximation of it.
 COST_SCHEMA = "where-are-we-cost/1"
 EXPORT_SCHEMA = "where-are-we-export/1"
 
-# Bytes per token when nothing better is available: the ratio repomix and
-# code2prompt use, and the one every vendor quotes for English prose. It is
-# an estimate, and every column that carries it says so.
 BYTES_PER_TOKEN = 4
 
 
 def section_costs(content: str) -> tuple[int, list[dict]]:
-    """`(header_bytes, sections)` for one text.
-
-    One dict per `## ` heading, in the order the text has them, carrying the
-    heading, the row count, the size in UTF-8 bytes and the section's own
-    text. Every line is in the header or in exactly one section, so
-    `header_bytes + sum(bytes)` is the size of the whole text.
-    """
     header, sections, current = 0, [], None
     for text_line in content.splitlines(keepends=True):
         size = len(text_line.encode("utf-8"))
@@ -1209,13 +997,6 @@ def section_costs(content: str) -> tuple[int, list[dict]]:
 
 
 def _file_costs(path: str) -> dict:
-    """One file on disk, split into its header and its `## ` sections.
-
-    Read with `newline=""` so nothing is translated on the way in: the sum of
-    the header and every section is the size `wc -c` reports for the file,
-    exactly, which is the only version of this arithmetic a reader can check
-    without running the tool.
-    """
     with open(path, encoding="utf-8", newline="") as handle:
         content = handle.read()
     header, sections = section_costs(content)
@@ -1226,21 +1007,6 @@ def _file_costs(path: str) -> dict:
 
 
 def map_costs(map_path: str) -> tuple[list[dict], list[dict]]:
-    """`(files, sections)`: what a map costs, measured on the files it is in.
-
-    `files` is one entry per file read, with its size, its header and every
-    section it holds, whether or not that section is counted. `sections` is
-    what a reader actually carries, in the order `--sections` prints: every
-    section of `framework_map.md`, then every section of the brief beside it
-    whose heading the map does not already have, which is the rule `map_text`
-    reads them by.
-
-    Measured per file rather than over `map_text`'s concatenation, because
-    the concatenation rejoins sections with a blank line and so reported
-    every brief section one byte heavier than it is on disk. A number a
-    reader is meant to check against `wc -c` has to be the number `wc -c`
-    gives.
-    """
     files = [_file_costs(map_path)]
     counted = list(files[0]["sections"])
     have = {row_cells["section"] for row_cells in counted}
@@ -1254,12 +1020,6 @@ def map_costs(map_path: str) -> tuple[list[dict], list[dict]]:
 
 
 def _token_counter():
-    """`(name, count)` from an installed extra, or None to estimate.
-
-    One place asks, so one place has to learn about a tokenizer that appears
-    later; see `semantic.token_counter` for why none of the extras carries
-    one that can be reached without paying for a model download.
-    """
     try:
         return _sem.token_counter()
     except (ImportError, OSError, RuntimeError, ValueError):
@@ -1267,24 +1027,6 @@ def _token_counter():
 
 
 def cost(map_path: str, threshold: int = 0, *, as_json: bool = False) -> str:
-    """What each section of the map costs to carry, heaviest first.
-
-    `wawe-measure --ask-log` reports what answers cost; nothing reported what
-    the map costs. A reader deciding whether to raise `--max-lines`, or a
-    maintainer deciding which of a hundred and forty sections earns its
-    bytes, had no number. This is that number, per section: rows, bytes and
-    tokens, sorted by bytes, with `threshold` hiding every section under that
-    many bytes.
-
-    Priced over what `ask` reads, which is `framework_map.md` plus every
-    section of the brief beside it whose heading the map does not have. A
-    report over the map file alone would say a plain code repository's map
-    costs three empty headings, which is true of that file and false of what
-    anybody carries. Each section is measured on its own file, so its byte
-    count is the one `wc -c` would give for those lines, and the report names
-    every file it read with that file's total, its header and how many of its
-    sections were counted.
-    """
     files, sections = map_costs(map_path)
 
     counter = _token_counter()
@@ -1296,16 +1038,11 @@ def cost(map_path: str, threshold: int = 0, *, as_json: bool = False) -> str:
     total_bytes = sum(outcome["bytes"] for outcome in sections)
     total_tokens = sum(outcome["tokens"] for outcome in sections)
 
-    # Heaviest first, ties by heading, so the same map always prints the same
-    # table.
     shown = sorted((outcome for outcome in sections if outcome["bytes"] >= threshold),
                    key=lambda outcome: (-outcome["bytes"], outcome["section"]))
     hidden = len(sections) - len(shown)
     total = {"sections": len(sections), "rows": sum(outcome["rows"] for outcome in sections),
              "bytes": total_bytes, "tokens": total_tokens}
-    # By identity, not by value: `sections` holds the very dicts `files`
-    # holds, and two sections of one map can carry the same heading, rows and
-    # bytes without being the same section.
     kept = {id(completed) for completed in sections}
     measured = [{"file": error["file"], "bytes": error["bytes"],
                  "header_bytes": error["header_bytes"],
@@ -1349,9 +1086,6 @@ def cost(map_path: str, threshold: int = 0, *, as_json: bool = False) -> str:
     if hidden:
         lines.append(f"{hidden} section{'' if hidden == 1 else 's'} under "
                      f"{threshold} bytes not shown")
-    # Every file that was read, with the arithmetic a reader can check
-    # against `wc -c`: the header plus every section in it, counted or not,
-    # is that file's size.
     for error, map_doc in zip(files, measured, strict=False):
         skipped = map_doc["sections"] - map_doc["counted"]
         lines.append(
@@ -1364,22 +1098,8 @@ def cost(map_path: str, threshold: int = 0, *, as_json: bool = False) -> str:
 
 
 def export(map_path: str) -> str:
-    """The map as one file, for a channel that has no filesystem.
-
-    A PR comment, a paste, a pack carried to another machine: somewhere the
-    map cannot be read off disk, and the pointer, which is a path and an
-    invitation to ask, is useless. So: what the map admits it is missing,
-    what it indexed, what its sections are and what each of them costs, and
-    then the brief itself, in one file that stands on its own.
-
-    Not the whole map. `framework_map.md` is the file the pointer exists to
-    keep out of a prompt, and copying it into a paste would be the same
-    mistake under a different name.
-    """
     out_dir = os.path.dirname(map_path) or "."
     content = map_text(map_path)
-    # The same measurement `--cost` prints, so the two never disagree about
-    # what a section costs.
     _files, sections = map_costs(map_path)
 
     incomplete = []

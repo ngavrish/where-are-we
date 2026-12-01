@@ -1,7 +1,3 @@
-"""How the code is built, run and watched: build systems, third-party SDKs,
-logging and observability configuration, and the assumptions it makes about
-time.
-"""
 
 import os
 import re
@@ -10,7 +6,6 @@ from where_are_we._mapper.walk import _lines_matching, _slurp
 
 
 def build_systems(ctx) -> dict:
-    """Build systems and their module graphs."""
     code_files = ctx.code_files
     repo = ctx.repo
     build_systems = {}
@@ -39,7 +34,6 @@ def build_systems(ctx) -> dict:
 
 
 def observability_config(ctx) -> dict:
-    """Observability configuration and policy."""
     code_files = ctx.code_files
     repo = ctx.repo
     obs_config = {}
@@ -63,7 +57,6 @@ def observability_config(ctx) -> dict:
 
 
 def logging_config(ctx) -> dict:
-    """Logging configuration: levels and handlers, from config rather than code."""
     code_files = ctx.code_files
     repo = ctx.repo
     logging_config = {}
@@ -79,7 +72,6 @@ def logging_config(ctx) -> dict:
 
 
 def time_assumptions(ctx) -> dict:
-    """Assumptions about time: a suite that ignores them fails at midnight."""
     code_files = ctx.code_files
     repo = ctx.repo
     time_assumptions: dict[str, list] = {}
@@ -95,7 +87,6 @@ def time_assumptions(ctx) -> dict:
 
 
 def sdks(ctx) -> dict:
-    """Which third-party services the code actually talks to."""
     code_files = ctx.code_files
     repo = ctx.repo
     sdks: dict[str, list] = {}

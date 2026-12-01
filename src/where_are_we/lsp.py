@@ -1,18 +1,3 @@
-"""Serve the map over LSP, so an editor's go to definition and workspace
-symbol search answer from the map instead of grepping or waiting on a real
-language server.
-
-`textDocument/definition` reads the word under the cursor straight off disk,
-looks it up in the map's own index of what was declared where (the same
-index `mcp.py`'s `defines` tool reads), and hands back a location. No
-parsing of the editor's document beyond finding the identifier at a point:
-the map already did the parsing once, at build time.
-
-    where-are-we --lsp --out /runs/APF-1934 --repo .
-
-Speaks JSON-RPC over stdin and stdout with `Content-Length` framing, the LSP
-wire format. No dependencies, like the rest of this project.
-"""
 
 from __future__ import annotations
 
@@ -23,17 +8,9 @@ import re
 import sys
 from urllib.parse import unquote, urlparse
 
-# Top level, both ways round: `mapper` is the layer below this one and does
-# not import back. This used to be an import inside `serve()`, because the
-# facade re-exported the command line and the command line imported this
-# module.
 from where_are_we import mapper
 
 _IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-# definitions_for renders each hit as "- `name` <em dash> path:line"; the
-# em dash is written as an escape here rather than the character itself so a
-# grep for the character in new prose does not also flag a format this
-# module only reads, never writes.
 _HIT = re.compile(r"^- `(?P<name>.+)` \u2014 (?P<where>.+)$")
 
 _ERR_METHOD_NOT_FOUND = -32601
@@ -42,7 +19,7 @@ _ERR_INTERNAL = -32603
 
 
 class _BadParams(Exception):
-    """A request's shape was wrong: reply -32602, do not touch the map."""
+    ...
 
 
 def _uri_to_path(uri: str) -> str:
@@ -57,8 +34,6 @@ def _identifier_at(text_line: str, character: int) -> str:
 
 
 def _split_where(where: str):
-    """Split 'path:line' into (path, line). A path can hold colons of its
-    own, so this splits on the last one, where the line number lives."""
     path, sep, text_line = where.rpartition(":")
     if not sep or not text_line.isdigit():
         return None
@@ -68,9 +43,6 @@ def _split_where(where: str):
 def _location(path: str, text_line: int, repo: str) -> dict:
     abspath = os.path.abspath(os.path.join(repo, path))
     pos = {"line": max(text_line - 1, 0), "character": 0}
-    # `Path.as_uri()` percent-encodes a space or a non-ASCII character; the
-    # old "file://" + abspath concatenation left them raw, a URI no editor
-    # could open.
     uri = pathlib.Path(abspath).as_uri()
     return {"uri": uri, "range": {"start": pos, "end": pos}}
 
@@ -121,12 +93,11 @@ def _workspace_symbols(json_path: str, repo: str, request_params: dict) -> list:
 
 
 def _read_message(stream) -> dict | None:
-    """One Content-Length framed message, or None at end of stream."""
     headers: dict = {}
     while True:
         text_line = stream.readline()
         if not text_line:
-            return None  # stdin closed mid-headers: nothing more is coming
+            return None
         text_line = text_line.rstrip(b"\r\n")
         if text_line == b"":
             break
@@ -141,7 +112,7 @@ def _read_message(stream) -> dict | None:
         return None
     body_text = stream.read(length)
     if len(body_text) < length:
-        return None  # truncated: stdin closed mid-body
+        return None
     try:
         return json.loads(body_text.decode("utf-8"))
     except ValueError:
@@ -161,8 +132,6 @@ def _reply_error(code: int, message: str, ident) -> None:
 
 def _dispatch(mapper, map_path: str, json_path: str, repo: str,
               method, *, ident, request_params) -> bool | None:
-    """One request. Returns True to end the session (an `exit` notification),
-    otherwise None. Raises `_BadParams` for a malformed request."""
     if method == "initialize":
         _write_message({"jsonrpc": "2.0", "id": ident, "result": {
             "capabilities": {"definitionProvider": True,
@@ -170,7 +139,7 @@ def _dispatch(mapper, map_path: str, json_path: str, repo: str,
             "serverInfo": {"name": "where-are-we"}}})
         return None
     if method == "initialized":
-        return None  # a notification: nothing to answer
+        return None
     if method in ("textDocument/definition", "workspace/symbol") and not isinstance(request_params, dict):
         raise _BadParams("params must be an object")
     if method == "textDocument/definition":
@@ -187,21 +156,10 @@ def _dispatch(mapper, map_path: str, json_path: str, repo: str,
         _write_message({"jsonrpc": "2.0", "id": ident, "error": {
             "code": _ERR_METHOD_NOT_FOUND,
             "message": f"method not found: {method}"}})
-    # else: an unknown notification, with no id to reply to, is ignored
     return None
 
 
 def serve(out_dir: str, repo: str) -> int:
-    """Read Content-Length framed requests until stdin closes or exit
-    arrives. One request, one reply, no state kept across them: the same
-    read-only shape as `mcp.serve`, framed for an editor instead of an
-    agent.
-
-    A malformed request never ends the session: its dispatch is wrapped so
-    a bad shape gets -32602 and anything else gets -32603, and the loop
-    reads the next frame either way. An editor that closes its end of the
-    pipe mid-reply gets a quiet exit instead of a BrokenPipeError traceback.
-    """
     map_path = os.path.join(out_dir, "framework_map.md")
     json_path = os.path.join(out_dir, "framework_map.json")
     stdin = sys.stdin.buffer
@@ -212,7 +170,7 @@ def serve(out_dir: str, repo: str) -> int:
             if message is None:
                 return 0
             if not isinstance(message, dict):
-                continue  # not a JSON-RPC object; nothing sane to reply to
+                continue
             method = message.get("method")
             ident = message.get("id")
             params_section = message.get("params")
@@ -229,9 +187,6 @@ def serve(out_dir: str, repo: str) -> int:
             except Exception as exc:  # noqa: BLE001 - keep serving the pipe
                 _reply_error(_ERR_INTERNAL, str(exc), ident)
     except BrokenPipeError:
-        # The reader went away (an editor killed, `| head`). Redirect our
-        # stdout to devnull first so the interpreter's own shutdown flush
-        # does not raise the same error a second time on the way out.
         devnull = os.open(os.devnull, os.O_WRONLY)
         os.dup2(devnull, sys.stdout.fileno())
         os.close(devnull)

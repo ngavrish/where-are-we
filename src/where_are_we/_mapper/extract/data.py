@@ -1,7 +1,3 @@
-"""The data layer and what crosses the wire: constraints and indexes, the
-datastores and brokers in use, transaction boundaries, the status codes a route
-answers with, and the services this code calls out to.
-"""
 
 import os
 import re
@@ -10,7 +6,6 @@ from where_are_we._mapper.walk import _lines_matching, _slurp
 
 
 def datastores(ctx) -> dict:
-    """Datastores and brokers beyond SQL and Kafka."""
     code_files = ctx.code_files
     repo = ctx.repo
     stores = {}
@@ -34,8 +29,6 @@ def datastores(ctx) -> dict:
 
 
 def db_constraints(ctx) -> dict:
-    """Indexes and constraints: a table is not its columns alone, and a test
-    that asserts uniqueness wants to know where uniqueness is declared."""
     code_files = ctx.code_files
     repo = ctx.repo
     db_constraints: dict[str, list] = {}
@@ -55,8 +48,6 @@ def db_constraints(ctx) -> dict:
 
 
 def client_policies(ctx) -> dict:
-    """Retries, timeouts, circuit breakers, rate limits: the behaviour a flaky
-    test is usually arguing with."""
     code_files = ctx.code_files
     repo = ctx.repo
     client_policies: dict[str, list] = {}
@@ -72,7 +63,6 @@ def client_policies(ctx) -> dict:
 
 
 def transactions(ctx) -> dict:
-    """Transaction boundaries and idempotency, where the code marks them."""
     code_files = ctx.code_files
     repo = ctx.repo
     transactions: dict[str, list] = {}
@@ -88,7 +78,6 @@ def transactions(ctx) -> dict:
 
 
 def status_codes(ctx) -> dict:
-    """Which status codes a route can answer with."""
     code_files = ctx.code_files
     repo = ctx.repo
     status_codes: dict[str, list] = {}
@@ -108,7 +97,6 @@ def status_codes(ctx) -> dict:
 
 
 def outbound_calls(ctx) -> dict:
-    """Calls out to other services: the URLs of things this codebase does not own."""
     code_files = ctx.code_files
     repo = ctx.repo
     outbound = {}

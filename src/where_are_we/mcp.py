@@ -1,20 +1,3 @@
-"""Serve the map over MCP, so asking it does not cost a shell transcript.
-
-The command line works and is the wrong shape for an agent. Asked through a
-shell, the question and the whole answer land in the conversation and are re-read
-on every turn after — and the agent has to remember what the command is called,
-which one of them did not: it spent a turn on `which where-are-us where-are-we`.
-
-Through MCP the question is an argument and the answer is a tool result. Same
-index, same regexes, same JSON file underneath. This module holds no model and
-makes no network call; it reads what the mapper already wrote and hands back what
-matches.
-
-    where-are-we --mcp --out /runs/APF-1934
-
-Speaks JSON-RPC over stdin and stdout, which is all MCP is on a pipe. No
-dependencies, like the rest of this project.
-"""
 
 from __future__ import annotations
 
@@ -22,10 +5,6 @@ import json
 import os
 import sys
 
-# Top level, both ways round: `mapper` is the layer below this one and does
-# not import back. This and the `map_heads` above used to be imports inside
-# functions, because the facade re-exported the command line and the command
-# line imported this module.
 from where_are_we import __version__, graph, mapper
 from where_are_we.ask import (
     AFFECTED_BUDGET,
@@ -487,7 +466,7 @@ TOOLS = [
 
 
 class _BadParams(Exception):
-    """A request's shape was wrong: reply -32602, do not touch the map."""
+    ...
 
 
 def _reply(outcome: dict, ident) -> None:
@@ -504,7 +483,6 @@ def _reply_error(code: int, message: str, ident) -> None:
 
 
 def _is_str_or_str_list(entry_value) -> bool:
-    """`words`/`name`/`phrase` accept a bare string or a list of strings."""
     if isinstance(entry_value, str):
         return True
     if isinstance(entry_value, (list, tuple)):
@@ -513,69 +491,32 @@ def _is_str_or_str_list(entry_value) -> bool:
 
 
 def each_of(entry_value) -> list:
-    """One argument or several. A list is one turn where seven calls were seven.
-
-    Watched on APF-1934: a branch asked the map seven times in a row, then twice
-    more, then twice more — thirty-four lookups in one session, each a round
-    trip through the model at a hundred and fifty thousand tokens of context.
-    Nothing about the questions needed the previous answer; they were simply the
-    only shape the tool had.
-    """
     if isinstance(entry_value, (list, tuple)):
         return [str(element) for element in entry_value if str(element).strip()]
     content = str(entry_value or "").strip()
     return [content] if content else []
 
 
-# What one call may put into the conversation, in characters. It is a budget for
-# the call, not for each question in it: batching without one turns a saving into
-# a multiplier — five phrases at the old per-question size would have been thirty
-# thousand tokens arriving in a single answer, and every turn after that one pays
-# for them again. Measured on APF-1934, `ask` alone was adding 9,808 tokens per
-# call at two maps of twelve thousand characters each.
 _ANSWER_BUDGET = 12000
-# Hits, not characters, and the same reasoning: forty per phrase across a list of
-# six is two hundred and forty lines nobody asked for as a block.
 _HIT_BUDGET = 40
 
 
 def batch_share(budget: int, number: int, floor: int) -> int:
-    """A batch splits the budget it would have spent on one question."""
     return max(floor, budget // max(1, number))
 
 
 def batch_joined(pairs) -> str:
-    """Answers labelled by their question, so a batch stays readable.
-
-    A single question keeps its bare answer: labelling one thing is noise.
-    """
     pairs = list(pairs)
     if len(pairs) == 1:
         return pairs[0][1]
     return "\n\n".join(f"### {query_text}\n{first_item}" for query_text, first_item in pairs)
 
 
-# Paths this session must not be shown, as prefixes relative to the repository
-# root, colon-separated. Read once: a server serves one session.
-#
-# The map indexes a whole checkout, and a checkout can hold work that belongs to
-# somebody else. A pipeline that fans a ticket out into a directory per branch
-# is the case this was written for: every branch shares the tree, none of them
-# shares the other's registry, and a branch shown its neighbour's files reads
-# them as a clash with its own. One did, on 2026-09-14: it found its own step
-# phrase in a sibling's directory, renamed its work to avoid a collision that
-# could not happen in its own run, and spent twenty-nine of its forty-five
-# minutes on it.
-#
-# Hidden, not filtered silently: every answer that loses lines says how many and
-# why, because an answer that quietly omits what the map holds is the one way
-# this tool can be wrong rather than short.
 _HIDE_RAW = os.getenv("WAWE_HIDE") or ""
 _HIDE = tuple(path_item.strip().strip("/") for path_item in _HIDE_RAW.split(":") if path_item.strip())
 
 
 def _hide(body_text: str) -> str:
-    """BODY without the lines that name a hidden path, and a word about it."""
     if not _HIDE or not body_text:
         return body_text
     kept, dropped = [], 0
@@ -598,12 +539,6 @@ def text_reply(body_text: str) -> dict:
 
 
 def _dispatch(mapper, out_dir: str, map_path: str, method, ident, *, request_params) -> None:
-    """One request, fully validated before anything is read or written.
-
-    Raises `_BadParams` for a malformed request (the caller replies -32602)
-    and lets any other exception through (the caller replies -32603); a
-    request that dispatches cleanly always replies for itself.
-    """
     if method == "initialize":
         _reply({"protocolVersion": PROTOCOL,
                 "capabilities": {"tools": {}},
@@ -634,30 +569,15 @@ def _dispatch(mapper, out_dir: str, map_path: str, method, ident, *, request_par
         files_field = arguments.get("files")
         if files_field is not None and not _is_str_or_str_list(files_field):
             raise _BadParams("files must be a string or a list of strings")
-        # `-` is the command line's "read the list on stdin", and stdin here
-        # is the JSON-RPC pipe: an argument that named it would take the
-        # session's next request for a file list. A client that wants a list
-        # sends a list.
         scope = [file_path for file_path in file_list(files_field) if file_path != "-"]
         spec = os.path.join(out_dir, "spec_map.md")
         has_spec = os.path.exists(spec)
 
         def _ask_one(words: str, room: int) -> str:
-            # Two maps, so the room is split between them rather than
-            # spent twice: the framework map and the spec map each used
-            # to return a full allowance, doubling every answer.
             each = room // 2 if has_spec else room
             answer = mapper.ask(map_path, words, each, scope)
             if has_spec:
                 answer += "\n\n" + mapper.ask(spec, words, each, scope)
-            # The MCP is how sessions actually ask; leaving the
-            # semantic tail on the CLI alone gave meaning to the one
-            # caller nobody uses.
-            # The tail shares the answer's room rather than adding to it:
-            # a third of the room at most, and never more than is left.
-            # meaning_tail(room=0) is not safe — its header line is
-            # written before the room check, so it can come back
-            # non-empty even at room=0; guarded here instead.
             left = max(room - len(answer), 0)
             if left:
                 answer += mapper.meaning_tail(out_dir, words, answer,
@@ -677,9 +597,6 @@ def _dispatch(mapper, out_dir: str, map_path: str, method, ident, *, request_par
         if name_field is not None and not _is_str_or_str_list(name_field):
             raise _BadParams("name must be a string or a list of strings")
         wanted = each_of(name_field)
-        # One pass over the map for the whole list: spans_for
-        # already takes several names, and reading the map once per name
-        # is the cost this batching exists to remove.
         hits = mapper.spans_for(map_path, [word.lower() for word in wanted])
         answer = ("\n".join(hits) if hits
                   else "no declaration of "
@@ -709,9 +626,6 @@ def _dispatch(mapper, out_dir: str, map_path: str, method, ident, *, request_par
         if limit_field is not None and not isinstance(limit_field, int):
             raise _BadParams("limit must be an integer")
         wanted = each_of(name_field)
-        # The same split every other batching tool here makes, off the budget
-        # `--context` prints at, so one name through the tool and one name
-        # through the flag are the same answer byte for byte.
         limit = int(limit_field or CONTEXT_BUDGET)
         room = batch_share(limit, len(wanted), 1500)
         pairs = []
@@ -736,13 +650,8 @@ def _dispatch(mapper, out_dir: str, map_path: str, method, ident, *, request_par
                                       or fmt_field not in graph.FORMATS):
             raise _BadParams("format must be one of "
                              + ", ".join(graph.FORMATS))
-        # `-` is the command line's "read the list on stdin", and stdin here
-        # is the JSON-RPC pipe, as it is for `ask`.
         chosen = [file_entry for file_entry in file_list(files_field) if file_entry != "-"]
         depth = graph.DEFAULT_DEPTH if depth_field is None else int(depth_field)
-        # One question, so the whole budget: the files are one change rather
-        # than a list of separate questions, and the flag prints at the same
-        # ceiling, which is what makes the two byte for byte identical.
         answer = affected_tool_answer(map_path, chosen, depth,
                                       fmt_field or "", AFFECTED_BUDGET)
         log_answer(out_dir, "affected", ",".join(chosen), answer,
@@ -752,8 +661,6 @@ def _dispatch(mapper, out_dir: str, map_path: str, method, ident, *, request_par
         name_field = arguments.get("name")
         if name_field is not None and not isinstance(name_field, str):
             raise _BadParams("name must be a string")
-        # One question, so the whole budget, and the flag prints at the same
-        # ceiling, which is what makes the two byte for byte identical.
         answer = reaches_answer(map_path, name_field or "", REACHES_BUDGET)
         log_answer(out_dir, "reaches", name_field or "", answer,
                    REACHES_BUDGET)
@@ -783,8 +690,6 @@ def _dispatch(mapper, out_dir: str, map_path: str, method, ident, *, request_par
             raise _BadParams("depth must be an integer from 1 to "
                              f"{graph.MAX_DEPTH}")
         depth = graph.DEFAULT_DEPTH if depth_field is None else int(depth_field)
-        # One question, so the whole budget, and the same ceiling the flag
-        # prints at, which is what makes the two byte for byte identical.
         answer = path_answer(map_path, ends[0], ends[1], depth, GRAPH_BUDGET)
         log_answer(out_dir, "path", ",".join(ends), answer, GRAPH_BUDGET)
         _reply(text_reply(answer), ident)
@@ -848,9 +753,6 @@ def _dispatch(mapper, out_dir: str, map_path: str, method, ident, *, request_par
         lines = []
         for word in wanted:
             first_item = callees_line(json_path, word)
-            # One log line per name, as `impact` does: a batch of five names
-            # is five answers, and one row holding all of them says nothing
-            # about what any of them cost.
             log_answer(out_dir, "callees", word, first_item, len(first_item))
             lines.append(first_item)
         _reply(text_reply("\n".join(lines)), ident)
@@ -859,9 +761,6 @@ def _dispatch(mapper, out_dir: str, map_path: str, method, ident, *, request_par
         if name_field is not None and not _is_str_or_str_list(name_field):
             raise _BadParams("name must be a string or a list of strings")
         depth_field = arguments.get("depth")
-        # The schema says 1 to 6, and a request outside it is a malformed
-        # request, not a question to answer: it used to come back as a
-        # result whose text complained, which a client reads as an answer.
         if depth_field is not None and (not isinstance(depth_field, int)
                                         or isinstance(depth_field, bool)
                                         or depth_field < 1
@@ -898,9 +797,6 @@ def _dispatch(mapper, out_dir: str, map_path: str, method, ident, *, request_par
         if handle_field is not None and not _is_str_or_str_list(handle_field):
             raise _BadParams("handle must be a string or a list of strings")
         handles = each_of(handle_field) or [""]
-        # The same budget `ask` gets, split the same way across a list: what
-        # a handle fetches lands in the conversation exactly like the answer
-        # that printed it, and costs the same on every turn after.
         room = batch_share(_ANSWER_BUDGET, len(handles), 1500)
         pairs = []
         for heading in handles:
@@ -920,14 +816,6 @@ def _dispatch(mapper, out_dir: str, map_path: str, method, ident, *, request_par
 
 
 def serve(out_dir: str) -> int:
-    """Read requests until stdin closes. One request, one answer, no state.
-
-    A malformed request never takes the server down with it: its dispatch is
-    wrapped so a bad shape gets a JSON-RPC -32602 and anything else gets a
-    -32603, and the loop reads the next line either way. The client that
-    closes its end of the pipe mid-answer (`| head`, a killed editor) gets a
-    quiet exit instead of a BrokenPipeError traceback.
-    """
     map_path = os.path.join(out_dir, "framework_map.md")
 
     try:
@@ -940,7 +828,7 @@ def serve(out_dir: str) -> int:
             except ValueError:
                 continue
             if not isinstance(request, dict):
-                continue  # not a JSON-RPC object; nothing sane to reply to
+                continue
             method, ident = request.get("method"), request.get("id")
             params_section = request.get("params")
             if params_section is None:
@@ -954,9 +842,6 @@ def serve(out_dir: str) -> int:
             except Exception as exc:  # noqa: BLE001 - keep serving the pipe
                 _reply_error(-32603, str(exc), ident)
     except BrokenPipeError:
-        # The reader went away (`| head`, a killed editor). Redirect our
-        # stdout to devnull first so the interpreter's own shutdown flush
-        # does not raise the same error a second time on the way out.
         devnull = os.open(os.devnull, os.O_WRONLY)
         os.dup2(devnull, sys.stdout.fileno())
         os.close(devnull)
