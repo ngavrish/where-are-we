@@ -5,7 +5,7 @@ from behave import given, then, when
 # where-are-we surfaces. Two phrases, two modules, same intent.
 @given("a user has logged in")
 def api_user_logged_in(context):
-    context.token = "api-token"
+    context.session = "api-session"
 
 
 @when("the cart is submitted")

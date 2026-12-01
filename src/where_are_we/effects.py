@@ -195,12 +195,12 @@ def flags_in(argv, known) -> list[str]:
     """
     known = list(known)
     out = []
-    for token in argv:
-        if token == "--":
+    for arg in argv:
+        if arg == "--":
             break
-        if not token.startswith("-") or token == "-":
+        if not arg.startswith("-") or arg == "-":
             continue
-        name = token.split("=", 1)[0]
+        name = arg.split("=", 1)[0]
         if name not in known and name.startswith("--"):
             hits = [k for k in known if k.startswith(name)]
             if len(hits) == 1:

@@ -584,11 +584,11 @@ _SECRET_URL = re.compile(
 # credentials. `token_count` is a count of tokens; `db_password` is a
 # password. The segment after the word is what says which.
 _KEY_SEG = r"[A-Za-z0-9]+"
-_SECRET_WORD = (r"(?:secret|passw(?:or)?d|token|api[_-]?key|private[_-]?key"
+_CREDENTIAL_WORD = (r"(?:secret|passw(?:or)?d|token|api[_-]?key|private[_-]?key"
                 r"|credential|auth(?:orization)?)")
 # `(?![A-Za-z0-9_.\-])` is the "last segment" test: `author` and `token_count`
 # fail it, `client_secret"` and `db_password:` pass.
-_SECRET_NAME = rf"(?:{_KEY_SEG}[_.\-])*{_SECRET_WORD}s?(?![A-Za-z0-9_.\-])"
+_SECRET_NAME = rf"(?:{_KEY_SEG}[_.\-])*{_CREDENTIAL_WORD}s?(?![A-Za-z0-9_.\-])"
 _SECRET_KEY = rf"[\"']?{_SECRET_NAME}[\"']?"
 
 # Values that are never a credential, whatever the key is. A bool, a None and

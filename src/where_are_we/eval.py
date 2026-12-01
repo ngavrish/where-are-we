@@ -635,9 +635,9 @@ def tree_sitter_stats(repo: str) -> dict:
             # The same bounded read the map parses through, to the same cap:
             # a parser is handed at most `AST_LIMIT` bytes of any one file.
             tree = parser.parse(_slurp(path, AST_LIMIT).encode("utf-8"))
-        except Exception:  # noqa: BLE001 - an optional third-party parser over
-            # a file this package did not write; a file it cannot read counts
-            # as a file with no functions in it.
+        except (OSError, ValueError, TypeError, RuntimeError):
+            tree = None
+        if tree is None:
             continue
         group = _GROUP_BY_EXT[ext]
         for name, node in _ts_functions(tree.root_node):

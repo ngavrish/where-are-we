@@ -329,6 +329,22 @@ SELECTOR_SHAPE = re.compile(
     r"""|By\.[A-Z]""")
 
 
+def _http_opener() -> urllib.request.OpenerDirector:
+    """An opener that speaks http and https and nothing else.
+
+    `urlopen` also opens `file:` and `ftp:` URLs, and the base URL here comes
+    from the environment.
+    """
+    opener = urllib.request.OpenerDirector()
+    for handler in (urllib.request.ProxyHandler(), urllib.request.HTTPHandler(),
+                    urllib.request.HTTPSHandler(),
+                    urllib.request.HTTPDefaultErrorHandler(),
+                    urllib.request.HTTPRedirectHandler(),
+                    urllib.request.HTTPErrorProcessor()):
+        opener.add_handler(handler)
+    return opener
+
+
 def build(repo: str, out_dir: str | None = None,
           keep_indexes: bool = False, force: bool = False,
           redact_lines: bool = True) -> dict:
@@ -1332,8 +1348,8 @@ def build(repo: str, out_dir: str | None = None,
         # types are the ones caught.
         rows = []
         try:
-            with urllib.request.urlopen(f"{base_url}/r/runs?limit=40",
-                                        timeout=10) as resp:
+            with _http_opener().open(f"{base_url}/r/runs?limit=40",
+                                     timeout=10) as resp:
                 rows = json.loads(resp.read().decode() or "[]")
         # URLError is an OSError, so naming it added nothing. HTTPException is
         # not, and it is what an endpoint that answers something other than
@@ -3251,20 +3267,15 @@ def build(repo: str, out_dir: str | None = None,
         quality_tools[".husky"] = sorted(os.listdir(os.path.join(repo, ".husky")))[:8]
 
     # Release history: the tags and what the changelog says about them.
-    releases = []
     try:
-        out = subprocess.run(["git", "-C", repo, "for-each-ref", "--sort=-creatordate",
+        tag_listing = subprocess.run(["git", "-C", repo, "for-each-ref", "--sort=-creatordate",
                               "--format=%(refname:short) %(creatordate:short)",
                               "refs/tags", "--count=25"],
                              capture_output=True, text=True, encoding="utf-8",
                              errors="replace", timeout=30, check=False).stdout
-        releases = [text_line.strip() for text_line in out.splitlines() if text_line.strip()][:25]
-    except Exception:  # noqa: BLE001 - the last broad handler in this file, and
-        # deliberately so: a git subprocess and one strip-and-slice over its
-        # output, on a walker that must not stop because a repository's tags
-        # are in a shape git itself will not print. Nothing here can raise a
-        # programming error the narrow handlers above would have caught.
-        pass
+    except (OSError, subprocess.SubprocessError, ValueError):
+        tag_listing = ""
+    releases = [text_line.strip() for text_line in tag_listing.splitlines() if text_line.strip()][:25]
     changelog_entries = []
     for name in ("CHANGELOG.md", "CHANGES.md", "HISTORY.md"):
         fp = os.path.join(repo, name)

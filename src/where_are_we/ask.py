@@ -174,8 +174,8 @@ def set_synonyms(mapping: dict) -> None:
     the MCP tool both call `ask()` the same way, and neither should have to
     thread a project's config through every call to reach this one.
     """
-    global _user_synonyms
-    _user_synonyms = dict(mapping or {})
+    _user_synonyms.clear()
+    _user_synonyms.update(mapping or {})
 
 
 def _groups() -> list:
@@ -3024,7 +3024,7 @@ def unreached_answer(map_path: str, rows: int = UNREACHED_LIMIT,
     """
     m = load_map(os.path.dirname(map_path) or ".")
     result = unreached(m, rows)
-    head = unreached_summary(result, limit)
+    head = unreached_summary(result)
     if len(head) > limit:
         return ""
     walked = result["limit"]

@@ -2292,7 +2292,7 @@ def unreached(m: dict, limit: int = UNREACHED_LIMIT) -> dict:
                 total=total, skipped=skipped)
 
 
-def unreached_summary(result: dict, limit: int) -> str:
+def unreached_summary(result: dict) -> str:
     """The first line of an `unreached` answer, with what it cannot know.
 
     The resolution rate is in it because the whole answer turns on it: a

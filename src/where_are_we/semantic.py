@@ -49,12 +49,11 @@ _SEMANTIC_OFF = os.getenv("WAWE_SEMANTIC", "").strip().lower() in {
 # function that embeds.
 EMBED_CACHE = os.getenv("WAWE_EMBED_CACHE", "")
 
-_bi = None
-_cross = None
+_MODELS: dict[str, object] = {}
 # One warning per process, not one per call: `search()` runs inside the MCP
 # request loop, and a session that keeps asking would otherwise get the same
 # stderr line on every question.
-_warned_corrupt_index = False
+_WARNED: set[str] = set()
 
 
 def available() -> bool:
@@ -63,9 +62,9 @@ def available() -> bool:
     try:
         importlib.import_module("fastembed")
         importlib.import_module("numpy")
-        return True
     except ImportError:
         return False
+    return True
 
 
 def token_counter():
@@ -90,19 +89,17 @@ def token_counter():
 
 
 def _embedder():
-    global _bi
-    if _bi is None:
+    if "bi" not in _MODELS:
         from fastembed import TextEmbedding
-        _bi = TextEmbedding(_BI_MODEL)
-    return _bi
+        _MODELS["bi"] = TextEmbedding(_BI_MODEL)
+    return _MODELS["bi"]
 
 
 def _reranker():
-    global _cross
-    if _cross is None:
+    if "cross" not in _MODELS:
         from fastembed.rerank.cross_encoder import TextCrossEncoder
-        _cross = TextCrossEncoder(_CROSS_MODEL)
-    return _cross
+        _MODELS["cross"] = TextCrossEncoder(_CROSS_MODEL)
+    return _MODELS["cross"]
 
 
 def _split_sections(text: str) -> list[tuple[str, str]]:
@@ -275,10 +272,10 @@ def _embed_with_cache(cache_path: str, texts: list):
         have = {}
         for i in range(0, len(keys), 500):
             batch = keys[i:i + 500]
-            marks = ",".join("?" for _ in batch)
             for key, dim, blob in con.execute(
-                    f"SELECT key, dim, blob FROM vec WHERE key IN ({marks})",
-                    batch):
+                    "SELECT key, dim, blob FROM vec "
+                    "WHERE key IN (SELECT value FROM json_each(?))",
+                    (json.dumps(batch),)):
                 have[key] = np.frombuffer(blob, dtype="float32", count=dim)
         missing = [i for i, k in enumerate(keys) if k not in have]
         if missing:
@@ -302,7 +299,6 @@ def search(out_dir: str, query: str, k: int = 6,
     Returns [] when there is no index or no library - the caller's keyword
     path is the fallback, not an error.
     """
-    global _warned_corrupt_index
     if not available():
         return []
     try:
@@ -315,10 +311,10 @@ def search(out_dir: str, query: str, k: int = 6,
         # is exactly the state `np.save`'s own `open(..., "wb")` creates
         # before it has written anything) is not an error for the caller:
         # the keyword answer stands alone, the same as "no index at all".
-        if not _warned_corrupt_index:
+        if "corrupt_index" not in _WARNED:
             print(f"semantic index unreadable, answering without it: {exc}",
                   file=sys.stderr)
-            _warned_corrupt_index = True
+            _WARNED.add("corrupt_index")
         return []
     if len(chunks) != len(matrix):
         return []
@@ -329,14 +325,12 @@ def search(out_dir: str, query: str, k: int = 6,
     order = np.argsort(-sims)[:wide]
     picked = [dict(chunks[i], score=float(sims[i])) for i in order]
     if rerank and len(picked) > k:
-        try:
+        with contextlib.suppress(OSError, ImportError, RuntimeError, ValueError):
             texts = [f"{c['title']}\n{c['text']}"[:2000] for c in picked]
             scores = list(_reranker().rerank(query, texts))
             for c, s in zip(picked, scores, strict=False):
                 c["score"] = float(s)
             picked.sort(key=lambda c: -c["score"])
-        except Exception:  # noqa: BLE001 - recall order stands when precision is unavailable
-            pass
     return picked[:k]
 
 

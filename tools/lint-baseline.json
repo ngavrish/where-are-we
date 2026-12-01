@@ -15,8 +15,6 @@
   "mypy-union-attr": 10,
   "mypy-unused-ignore": 1,
   "mypy-var-annotated": 61,
-  "ruff-ARG001": 1,
-  "ruff-EXE001": 2,
   "ruff-FBT001": 20,
   "ruff-FBT002": 13,
   "ruff-FBT003": 6,
@@ -24,16 +22,7 @@
   "ruff-PLC0415": 29,
   "ruff-PLR0911": 9,
   "ruff-PLR0917": 20,
-  "ruff-PLW0603": 4,
-  "ruff-RUF001": 1,
-  "ruff-S103": 1,
-  "ruff-S105": 4,
-  "ruff-S110": 2,
-  "ruff-S112": 1,
-  "ruff-S310": 1,
   "ruff-S311": 1,
   "ruff-S602": 1,
-  "ruff-S608": 1,
-  "ruff-SLF001": 1,
-  "ruff-TRY300": 3
+  "ruff-SLF001": 1
 }

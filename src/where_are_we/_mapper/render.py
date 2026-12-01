@@ -575,7 +575,7 @@ def brief(m: dict) -> str:
         lines += ["", "## What past runs measured (slowest first)", ""]
         for name, meta in list(hs.items())[:20]:
             lines.append(f"- {name[:90]} — ~{meta['avg_s']}s"
-                         + (f", failed {meta['failed']}×" if meta["failed"] else ""))
+                         + (f", failed {meta['failed']}\N{MULTIPLICATION SIGN}" if meta["failed"] else ""))
     dr = _as_dict(m.get("dir_readmes"))
     if dr:
         lines += ["", "## What each directory says it is", ""]
@@ -915,7 +915,6 @@ def changed_since(repo: str, out_dir: str) -> list[str]:
             r = subprocess.run(["git", "-C", repo, *args], capture_output=True,
                                text=True, encoding="utf-8", errors="replace",
                                timeout=15, check=False)
-            return r.stdout if r.returncode == 0 else None
         except (OSError, subprocess.SubprocessError, ValueError):
             # No git on the machine, no repository here, a call that outlived
             # its timeout, or output this cannot decode: nothing changed
@@ -923,6 +922,7 @@ def changed_since(repo: str, out_dir: str) -> list[str]:
             # UnicodeDecodeError belongs to, and is the belt to the named
             # codec's braces.
             return None
+        return r.stdout if r.returncode == 0 else None
 
     head = _git("rev-parse", "HEAD")
     if head is None:

@@ -17,6 +17,7 @@ import json
 import os
 import pathlib
 import re
+import stat
 
 from where_are_we import mapper
 
@@ -69,9 +70,9 @@ def _write_file(path: str, data: str) -> str:
         os.makedirs(os.path.dirname(os.path.abspath(path)) or ".", exist_ok=True)
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(data)
-        return ""
     except OSError as exc:
         return f"cannot write {path}: {exc}; nothing was written"
+    return ""
 
 
 def _ensure_map(repo: str) -> None:
@@ -290,7 +291,7 @@ def _install_git(repo: str, line: str) -> str:
         if err:
             prefix = f"installed: {', '.join(written)}; " if written else ""
             return prefix + err
-        os.chmod(path, 0o755)
+        os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR)
         written.append(name)
     return "installed: " + ", ".join(written)
 
