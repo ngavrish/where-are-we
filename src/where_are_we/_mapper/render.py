@@ -163,7 +163,7 @@ def _cap_sections(content: str, max_lines: int) -> str:
         end = heads[number + 1] if number + 1 < len(heads) else len(lines)
         body_text = [text_line for text_line in lines[start + 1:end] if text_line.strip()]
         collected.append(lines[start])
-        kept, dropped = fit_lines(body_text, share, cost=lambda _l: 1, sep=0)
+        kept, dropped = fit_lines(body_text, share, cost=lambda _: 1, sep=0)
         collected += kept
         if dropped:
             collected.append(f"… {dropped} more in framework_map.md")

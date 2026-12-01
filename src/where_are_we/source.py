@@ -60,7 +60,7 @@ def resolve(document: dict, path: str) -> str:
     return path
 
 
-def body(document: dict, path: str) -> list:
+def body_lines(document: dict, path: str) -> list:
     """The lines of one indexed file, without their endings."""
     stored = document.get("lines")
     if isinstance(stored, dict) and stored:
@@ -109,4 +109,4 @@ def bodies(document: dict) -> dict:
     stored = document.get("lines")
     if isinstance(stored, dict) and stored:
         return stored
-    return {path_item: map_rows for path_item in paths(document) if (map_rows := body(document, path_item))}
+    return {path_item: map_rows for path_item in paths(document) if (map_rows := body_lines(document, path_item))}

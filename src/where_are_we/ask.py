@@ -2277,7 +2277,7 @@ def at(map_path: str, target: str, limit: int = AT_BUDGET,
     # says out loud everywhere else.
     also = sorted({string_item[0] for string_item in holding})
     file, start, end, kind, symbol_name = next(string_item for string_item in holding if string_item[0] == also[0])
-    body_text = source.body(document, file)[start - 1:end]
+    body_text = source.body_lines(document, file)[start - 1:end]
     if not body_text:
         return (f"{file}:{start}-{end} {symbol_name} ({kind}), and there is no text "
                 "to read for that file")

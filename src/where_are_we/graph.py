@@ -144,7 +144,7 @@ def _plural(count: int, word: str) -> str:
     return f"{count} {word}" if count == 1 else f"{count} {word}s"
 
 
-def _climb(map_doc: dict, seeds, depth=None, *, up: bool = True,
+def _climb(map_doc: dict, seeds, depth=None, *, upward: bool = True,
            goal=None) -> dict:
     """The one walk over the map's `calls` rows, in whichever direction.
 
@@ -185,7 +185,7 @@ def _climb(map_doc: dict, seeds, depth=None, *, up: bool = True,
     for map_row in map_doc.get("xrefs") or ():
         if map_row.get("edge") != "calls":
             continue
-        object_section = map_row.get("object") if up else str(map_row.get("subject") or "")
+        object_section = map_row.get("object") if upward else str(map_row.get("subject") or "")
         index.setdefault(object_section, []).append(map_row)
 
     visited: dict = {}
@@ -197,7 +197,7 @@ def _climb(map_doc: dict, seeds, depth=None, *, up: bool = True,
         hop += 1
         matches = []
         for tree_node in frontier:
-            for reached, map_row in _next_nodes(index, tree_node, up=up):
+            for reached, map_row in _next_nodes(index, tree_node, upward=upward):
                 if reached in visited:
                     continue
                 visited[reached] = (hop, map_row, tree_node)
@@ -208,10 +208,10 @@ def _climb(map_doc: dict, seeds, depth=None, *, up: bool = True,
     return visited
 
 
-def _next_nodes(index: dict, tree_node: tuple, *, up: bool):
+def _next_nodes(index: dict, tree_node: tuple, *, upward: bool):
     """The nodes one hop from `node`, with the row that gets there."""
     holder, symbol_name = tree_node
-    if up:
+    if upward:
         for map_row in index.get(symbol_name, ()):
             settled = map_row.get("file")
             if settled != holder and not (
@@ -452,7 +452,7 @@ def _scenarios(map_doc: dict, root: str, wanted: list, by_phrase: dict) -> tuple
                 known.append(lookup_key)
     map_rows, unbound = [], 0
     for rel, map_entry in sorted((map_doc.get("features") or {}).items()):
-        body_text = source.body(map_doc, os.path.join(root, rel))
+        body_text = source.body_lines(map_doc, os.path.join(root, rel))
         itself = _rank_graph.matches(os.path.join(root, rel), root, wanted)
         marks = sorted((string_item.get("line") or 0, string_item.get("name") or "")
                        for string_item in (map_entry.get("scenarios") or ()))
@@ -922,7 +922,7 @@ def path(map_doc: dict, first_item: str, block: str, depth: int = DEFAULT_DEPTH)
     # other way. `_climb` sorts each node's rows and stops on the goal, which
     # is what this used its own breadth-first loop for; keeping two loops over
     # one table is how the two come to disagree about a chain.
-    visited = _climb(map_doc, starts, depth, up=False, goal=set(targets))
+    visited = _climb(map_doc, starts, depth, upward=False, goal=set(targets))
 
     # The start counted itself, so the reach is what the walk added to it.
     collected["reached"] = len(visited) - len(starts)
@@ -1138,7 +1138,7 @@ def symbol_range(map_doc: dict, symbol_name: str) -> dict:
     shortest = min(measured, key=lambda section: (section["end"] - section["start"],
                                             str(section.get("file")), section["start"]))
     collected["shortest"] = shortest
-    body_text = source.body(map_doc, shortest["file"])
+    body_text = source.body_lines(map_doc, shortest["file"])
     start, end = shortest["start"], shortest["end"]
     collected["text"] = list(body_text[start - 1:end])
     # The three numbers an editor anchors on, each with the line it names, so
@@ -2231,7 +2231,7 @@ def unreached(map_doc: dict, limit: int = UNREACHED_LIMIT) -> dict:
     suite = suite_files(map_doc)
 
     seeds, counts = entry_points(map_doc, defs)
-    walked = _climb(map_doc, seeds, None, up=False) if seeds else {}
+    walked = _climb(map_doc, seeds, None, upward=False) if seeds else {}
     matched = set(walked)
 
     product = {rel for rel in (_rank_graph.relative(holder, root)

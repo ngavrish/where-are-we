@@ -593,11 +593,11 @@ def _hide(body_text: str) -> str:
     return "\n".join(kept)
 
 
-def _text(body_text: str) -> dict:
+def text_reply(body_text: str) -> dict:
     return {"content": [{"type": "text", "text": _hide(body_text)}]}
 
 
-def _dispatch(mapper, out_dir: str, map_path: str, method, ident, *, params) -> None:
+def _dispatch(mapper, out_dir: str, map_path: str, method, ident, *, request_params) -> None:
     """One request, fully validated before anything is read or written.
 
     Raises `_BadParams` for a malformed request (the caller replies -32602)
@@ -618,10 +618,10 @@ def _dispatch(mapper, out_dir: str, map_path: str, method, ident, *, params) -> 
             _reply({}, ident)
         return
 
-    if not isinstance(params, dict):
+    if not isinstance(request_params, dict):
         raise _BadParams("params must be an object")
-    name_section = params.get("name")
-    arguments = params.get("arguments")
+    name_section = request_params.get("name")
+    arguments = request_params.get("arguments")
     if arguments is None:
         arguments = {}
     elif not isinstance(arguments, dict):
@@ -671,7 +671,7 @@ def _dispatch(mapper, out_dir: str, map_path: str, method, ident, *, params) -> 
             first_item = _ask_one(word, room)
             log_answer(out_dir, "ask", word, first_item, room)
             pairs.append((word, first_item))
-        _reply(_text(batch_joined(pairs)), ident)
+        _reply(text_reply(batch_joined(pairs)), ident)
     elif name_section == "defines":
         name_field = arguments.get("name")
         if name_field is not None and not _is_str_or_str_list(name_field):
@@ -687,7 +687,7 @@ def _dispatch(mapper, out_dir: str, map_path: str, method, ident, *, params) -> 
                        + " in the map")
         log_answer(out_dir, "defines", ", ".join(wanted), answer,
                    len(answer))
-        _reply(_text(answer), ident)
+        _reply(text_reply(answer), ident)
     elif name_section == "at":
         place_field = arguments.get("place")
         if place_field is not None and not _is_str_or_str_list(place_field):
@@ -699,7 +699,7 @@ def _dispatch(mapper, out_dir: str, map_path: str, method, ident, *, params) -> 
             answer = at(map_path, place, room)
             log_answer(out_dir, "at", place, answer, room)
             pairs.append((place, answer))
-        _reply(_text(batch_joined(pairs) if pairs
+        _reply(text_reply(batch_joined(pairs) if pairs
                      else "give me a place: FILE:LINE"), ident)
     elif name_section == "context":
         name_field = arguments.get("name")
@@ -719,7 +719,7 @@ def _dispatch(mapper, out_dir: str, map_path: str, method, ident, *, params) -> 
             answer = context(map_path, word, room)
             log_answer(out_dir, "context", word, answer, room)
             pairs.append((word, answer))
-        _reply(_text(batch_joined(pairs) if pairs else "give me a name"), ident)
+        _reply(text_reply(batch_joined(pairs) if pairs else "give me a name"), ident)
     elif name_section == "affected":
         files_field = arguments.get("files")
         if files_field is not None and not _is_str_or_str_list(files_field):
@@ -747,7 +747,7 @@ def _dispatch(mapper, out_dir: str, map_path: str, method, ident, *, params) -> 
                                       fmt_field or "", AFFECTED_BUDGET)
         log_answer(out_dir, "affected", ",".join(chosen), answer,
                    AFFECTED_BUDGET)
-        _reply(_text(answer), ident)
+        _reply(text_reply(answer), ident)
     elif name_section == "reaches":
         name_field = arguments.get("name")
         if name_field is not None and not isinstance(name_field, str):
@@ -757,7 +757,7 @@ def _dispatch(mapper, out_dir: str, map_path: str, method, ident, *, params) -> 
         answer = reaches_answer(map_path, name_field or "", REACHES_BUDGET)
         log_answer(out_dir, "reaches", name_field or "", answer,
                    REACHES_BUDGET)
-        _reply(_text(answer), ident)
+        _reply(text_reply(answer), ident)
     elif name_section == "unreached":
         limit_field = arguments.get("limit")
         if limit_field is not None and (not isinstance(limit_field, int)
@@ -767,7 +767,7 @@ def _dispatch(mapper, out_dir: str, map_path: str, method, ident, *, params) -> 
         map_rows = int(limit_field or UNREACHED_LIMIT)
         answer = unreached_answer(map_path, map_rows, UNREACHED_BUDGET)
         log_answer(out_dir, "unreached", str(map_rows), answer, UNREACHED_BUDGET)
-        _reply(_text(answer), ident)
+        _reply(text_reply(answer), ident)
     elif name_section == "path":
         ends = []
         for field in ("a", "b"):
@@ -787,14 +787,14 @@ def _dispatch(mapper, out_dir: str, map_path: str, method, ident, *, params) -> 
         # prints at, which is what makes the two byte for byte identical.
         answer = path_answer(map_path, ends[0], ends[1], depth, GRAPH_BUDGET)
         log_answer(out_dir, "path", ",".join(ends), answer, GRAPH_BUDGET)
-        _reply(_text(answer), ident)
+        _reply(text_reply(answer), ident)
     elif name_section == "range":
         name_field = arguments.get("name")
         if not isinstance(name_field, str) or not name_field.strip():
             raise _BadParams("name must be a declared name")
         answer = range_answer(map_path, name_field.strip(), GRAPH_BUDGET)
         log_answer(out_dir, "range", name_field.strip(), answer, GRAPH_BUDGET)
-        _reply(_text(answer), ident)
+        _reply(text_reply(answer), ident)
     elif name_section in ("dead", "hot"):
         limit_field = arguments.get("limit")
         if limit_field is not None and (not isinstance(limit_field, int)
@@ -806,7 +806,7 @@ def _dispatch(mapper, out_dir: str, map_path: str, method, ident, *, params) -> 
         answer = (dead_answer if name_section == "dead" else hot_answer)(
             map_path, map_rows, GRAPH_BUDGET)
         log_answer(out_dir, name_section, str(map_rows), answer, GRAPH_BUDGET)
-        _reply(_text(answer), ident)
+        _reply(text_reply(answer), ident)
     elif name_section == "rank":
         files_field = arguments.get("files")
         if files_field is not None and not _is_str_or_str_list(files_field):
@@ -823,7 +823,7 @@ def _dispatch(mapper, out_dir: str, map_path: str, method, ident, *, params) -> 
         answer = rank_lines(map_path, chosen, each_of(words_field),
                             int(limit_field or RANK_LIMIT))
         log_answer(out_dir, "rank", ",".join(chosen), answer, len(answer))
-        _reply(_text(answer), ident)
+        _reply(text_reply(answer), ident)
     elif name_section == "callers":
         name_field = arguments.get("name")
         if name_field is not None and not _is_str_or_str_list(name_field):
@@ -838,7 +838,7 @@ def _dispatch(mapper, out_dir: str, map_path: str, method, ident, *, params) -> 
         answer = "\n".join(lines)
         log_answer(out_dir, "callers", ", ".join(wanted), answer,
                    len(answer))
-        _reply(_text(answer), ident)
+        _reply(text_reply(answer), ident)
     elif name_section == "callees":
         name_field = arguments.get("name")
         if name_field is not None and not _is_str_or_str_list(name_field):
@@ -853,7 +853,7 @@ def _dispatch(mapper, out_dir: str, map_path: str, method, ident, *, params) -> 
             # about what any of them cost.
             log_answer(out_dir, "callees", word, first_item, len(first_item))
             lines.append(first_item)
-        _reply(_text("\n".join(lines)), ident)
+        _reply(text_reply("\n".join(lines)), ident)
     elif name_section == "impact":
         name_field = arguments.get("name")
         if name_field is not None and not _is_str_or_str_list(name_field):
@@ -876,7 +876,7 @@ def _dispatch(mapper, out_dir: str, map_path: str, method, ident, *, params) -> 
             first_item = impact(json_path, word, depth)
             log_answer(out_dir, "impact", word, first_item, len(first_item))
             pairs.append((word, first_item))
-        _reply(_text(batch_joined(pairs) if pairs else ""), ident)
+        _reply(text_reply(batch_joined(pairs) if pairs else ""), ident)
     elif name_section == "find":
         phrase_field = arguments.get("phrase")
         if phrase_field is not None and not _is_str_or_str_list(phrase_field):
@@ -892,7 +892,7 @@ def _dispatch(mapper, out_dir: str, map_path: str, method, ident, *, params) -> 
             first_item = mapper.find_text(out_dir, path_item, room)
             log_answer(out_dir, "find", path_item, first_item, room)
             pairs.append((path_item, first_item))
-        _reply(_text(batch_joined(pairs)), ident)
+        _reply(text_reply(batch_joined(pairs)), ident)
     elif name_section == "more":
         handle_field = arguments.get("handle")
         if handle_field is not None and not _is_str_or_str_list(handle_field):
@@ -907,16 +907,16 @@ def _dispatch(mapper, out_dir: str, map_path: str, method, ident, *, params) -> 
             first_item = mapper.more(map_path, heading, room)
             log_answer(out_dir, "more", heading, first_item, room)
             pairs.append((heading, first_item))
-        _reply(_text(batch_joined(pairs)), ident)
+        _reply(text_reply(batch_joined(pairs)), ident)
     elif name_section == "sections":
         try:
             answer = "\n".join(map_heads(map_path))
             log_answer(out_dir, "sections", "", answer, len(answer))
-            _reply(_text(answer), ident)
+            _reply(text_reply(answer), ident)
         except OSError as exc:
-            _reply(_text(f"no map at {map_path}: {exc}"), ident)
+            _reply(text_reply(f"no map at {map_path}: {exc}"), ident)
     else:
-        _reply(_text(f"no tool named {name_section!r}"), ident)
+        _reply(text_reply(f"no tool named {name_section!r}"), ident)
 
 
 def serve(out_dir: str) -> int:
@@ -946,7 +946,7 @@ def serve(out_dir: str) -> int:
             if params_section is None:
                 params_section = {}
             try:
-                _dispatch(mapper, out_dir, map_path, method, ident=ident, params=params_section)
+                _dispatch(mapper, out_dir, map_path, method, ident=ident, request_params=params_section)
             except _BadParams as exc:
                 _reply_error(-32602, str(exc), ident)
             except BrokenPipeError:

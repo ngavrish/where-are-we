@@ -2,5 +2,5 @@ from behave import step
 
 
 @step("the portal is open")
-def f(candidate):
+def portal_open(candidate):
     pass

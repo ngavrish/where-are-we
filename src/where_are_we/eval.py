@@ -1135,10 +1135,10 @@ def run_agent(out_dir: str, repo: str, number: int, seed: int, model: str,
         # `asked` says how far the file got, so a partial file reads as a
         # partial run rather than a complete one with a suspicious total.
         _write_agent_json(json_path, model, out_dir, repo, seed,
-                          planned=len(questions), results=result_list, arms=arms)
+                          planned=len(questions), result_list=result_list, arms=arms)
 
     summaries = _write_agent_json(json_path, model, out_dir, repo, seed,
-                                  planned=len(questions), results=result_list, arms=arms)
+                                  planned=len(questions), result_list=result_list, arms=arms)
     headers = ("arm", "questions", "correct", "accuracy", "tokens_in",
                "tokens_out", "tool_calls")
     widths = {heading: max(len(heading), *(len(str(outcome[heading])) for outcome in summaries)) for heading in headers}
@@ -1150,14 +1150,14 @@ def run_agent(out_dir: str, repo: str, number: int, seed: int, model: str,
 
 
 def _write_agent_json(json_path: str, model: str, out_dir: str, repo: str,
-                      seed: int, *, planned: int, results: list, arms) -> list:
+                      seed: int, *, planned: int, result_list: list, arms) -> list:
     """The report as it stands, written to a temporary and renamed into
     place, the way every other artefact this project writes is: a reader
     that opens the file mid-run sees the previous whole one, never half of
     this one. Returns the per arm summaries so the caller can print them."""
     summaries = []
     for arm, _, _ in arms:
-        mine = [outcome for outcome in results if outcome["arm"] == arm]
+        mine = [outcome for outcome in result_list if outcome["arm"] == arm]
         correct = sum(1 for reply in mine if reply["correct"])
         summaries.append({"arm": arm, "questions": len(mine), "correct": correct,
                           "accuracy": round(correct / len(mine), 4) if mine else 0.0,
@@ -1165,9 +1165,9 @@ def _write_agent_json(json_path: str, model: str, out_dir: str, repo: str,
                           "tokens_out": sum(outcome["tokens_out"] for outcome in mine),
                           "tool_calls": sum(outcome["tool_calls"] for outcome in mine)})
     report = {"model": model, "map": out_dir, "repo": repo, "seed": seed,
-              "questions": planned, "asked": len(results) // max(1, len(arms)),
-              "complete": len(results) == planned * len(arms),
-              "results": results, "arms": summaries}
+              "questions": planned, "asked": len(result_list) // max(1, len(arms)),
+              "complete": len(result_list) == planned * len(arms),
+              "results": result_list, "arms": summaries}
     scratch = json_path + ".tmp"
     with open(scratch, "w", encoding="utf-8") as handle:
         json.dump(report, handle, indent=2, sort_keys=True)

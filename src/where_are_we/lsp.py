@@ -160,7 +160,7 @@ def _reply_error(code: int, message: str, ident) -> None:
 
 
 def _dispatch(mapper, map_path: str, json_path: str, repo: str,
-              method, *, ident, params) -> bool | None:
+              method, *, ident, request_params) -> bool | None:
     """One request. Returns True to end the session (an `exit` notification),
     otherwise None. Raises `_BadParams` for a malformed request."""
     if method == "initialize":
@@ -171,13 +171,13 @@ def _dispatch(mapper, map_path: str, json_path: str, repo: str,
         return None
     if method == "initialized":
         return None  # a notification: nothing to answer
-    if method in ("textDocument/definition", "workspace/symbol") and not isinstance(params, dict):
+    if method in ("textDocument/definition", "workspace/symbol") and not isinstance(request_params, dict):
         raise _BadParams("params must be an object")
     if method == "textDocument/definition":
-        outcome = _definition(mapper, map_path, repo, params)
+        outcome = _definition(mapper, map_path, repo, request_params)
         _write_message({"jsonrpc": "2.0", "id": ident, "result": outcome})
     elif method == "workspace/symbol":
-        outcome = _workspace_symbols(json_path, repo, params)
+        outcome = _workspace_symbols(json_path, repo, request_params)
         _write_message({"jsonrpc": "2.0", "id": ident, "result": outcome})
     elif method == "shutdown":
         _write_message({"jsonrpc": "2.0", "id": ident, "result": None})
@@ -220,7 +220,7 @@ def serve(out_dir: str, repo: str) -> int:
                 params_section = {}
             try:
                 if _dispatch(mapper, map_path, json_path, repo, method,
-                             ident=ident, params=params_section):
+                             ident=ident, request_params=params_section):
                     return 0
             except _BadParams as exc:
                 _reply_error(_ERR_INVALID_PARAMS, str(exc), ident)

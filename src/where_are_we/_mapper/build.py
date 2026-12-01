@@ -2373,7 +2373,7 @@ def build(repo: str, out_dir: str | None = None,
                 # site is the one a reader finds by reading downwards.
                 first = {}
 
-                def _seen(callee: str, lineno: int, first=first) -> None:
+                def note_call(callee: str, lineno: int, first=first) -> None:
                     was = first.get(callee)
                     if was is None or lineno < was:
                         first[callee] = lineno
@@ -2386,10 +2386,10 @@ def build(repo: str, out_dir: str | None = None,
                     if isinstance(candidate.func, ast.Name):
                         targets.add(candidate.func.id)
                         bare.add(candidate.func.id)
-                        _seen(candidate.func.id, candidate.lineno)
+                        note_call(candidate.func.id, candidate.lineno)
                     elif isinstance(candidate.func, ast.Attribute):
                         targets.add(candidate.func.attr)
-                        _seen(candidate.func.attr, candidate.lineno)
+                        note_call(candidate.func.attr, candidate.lineno)
                         # What the call was made on: a bare name, the shape
                         # a `setdefault` handed back, or `?` for a receiver
                         # nothing written here places.
