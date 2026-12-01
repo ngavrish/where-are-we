@@ -24,7 +24,7 @@ def _parse_source(path: str) -> ast.Module | None:
 
 def _retreats(source_text: str, exc: BaseException) -> list[int]:
     collected = []
-    lineno = getattr(exc, "lineno", None)
+    lineno = exc.lineno if isinstance(exc, SyntaxError) else None
     if isinstance(lineno, int) and lineno > 1:
         location, ok = 0, True
         for _ in range(lineno - 1):

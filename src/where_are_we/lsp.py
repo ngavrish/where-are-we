@@ -6,11 +6,11 @@ import os
 import pathlib
 import re
 import sys
-from typing import TYPE_CHECKING, BinaryIO
+from typing import TYPE_CHECKING, BinaryIO, TextIO
 from urllib.parse import unquote, urlparse
 
 from where_are_we import mapper
-from where_are_we.model import SURVIVABLE_FAILURES
+from where_are_we.model import SURVIVABLE_FAILURES, load_json, parse_json
 
 if TYPE_CHECKING:
     from where_are_we.model import JsonObject, JsonValue
@@ -96,7 +96,7 @@ def _workspace_symbols(json_path: str, repo: str, request_params: JsonObject) ->
     query = str(request_params.get("query") or "").lower()
     try:
         with open(json_path, encoding="utf-8") as handle:
-            payload: JsonValue = json.load(handle)
+            payload = load_json(handle)
     except (OSError, ValueError):
         return []
     defs = _object_or_empty(_object_or_empty(payload).get("definitions"))
@@ -134,7 +134,7 @@ def _read_message(stream: BinaryIO) -> JsonValue:
     if len(body_text) < length:
         return None
     try:
-        message: JsonValue = json.loads(body_text.decode("utf-8"))
+        message = parse_json(body_text.decode("utf-8"))
     except ValueError:
         return None
     return message
@@ -142,8 +142,9 @@ def _read_message(stream: BinaryIO) -> JsonValue:
 
 def _write_message(json_object: JsonObject) -> None:
     body_text = json.dumps(json_object).encode("utf-8")
-    sys.stdout.buffer.write(b"Content-Length: %d\r\n\r\n%s" % (len(body_text), body_text))
-    sys.stdout.buffer.flush()
+    stdout_buffer: BinaryIO = sys.stdout.buffer
+    stdout_buffer.write(b"Content-Length: %d\r\n\r\n%s" % (len(body_text), body_text))
+    stdout_buffer.flush()
 
 
 def _reply_error(code: int, message: str, ident: JsonValue) -> None:
@@ -187,7 +188,8 @@ def _dispatch(map_path: str, json_path: str, repo: str,
 def serve(out_dir: str, repo: str) -> int:
     map_path = os.path.join(out_dir, "framework_map.md")
     json_path = os.path.join(out_dir, "framework_map.json")
-    stdin = sys.stdin.buffer
+    stdin: BinaryIO = sys.stdin.buffer
+    stdout: TextIO = sys.stdout
 
     try:
         while True:
@@ -213,6 +215,6 @@ def serve(out_dir: str, repo: str) -> int:
                 _reply_error(_ERR_INTERNAL, str(exc), ident)
     except BrokenPipeError:
         devnull = os.open(os.devnull, os.O_WRONLY)
-        os.dup2(devnull, sys.stdout.fileno())
+        os.dup2(devnull, stdout.fileno())
         os.close(devnull)
         return 0

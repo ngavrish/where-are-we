@@ -1,12 +1,16 @@
+import json
+import re
+import sqlite3
 import subprocess
-from collections.abc import Callable, Sequence
-from typing import NotRequired, TypedDict
+from collections.abc import Callable, Sequence, Sized
+from typing import NotRequired, TextIO, TypedDict
 
 SURVIVABLE_FAILURES = (ArithmeticError, AssertionError, AttributeError, EOFError, ImportError, LookupError,
                        OSError, RuntimeError, subprocess.SubprocessError, TypeError, ValueError)
 
 type JsonValue = str | int | float | bool | list[JsonValue] | dict[str, JsonValue] | None
 type JsonObject = dict[str, JsonValue]
+type SqlValue = str | int | float | bytes | None
 type ToolArguments = dict[str, str | int | list[str] | None]
 
 type StringPair = Sequence[str]
@@ -716,3 +720,45 @@ class MeasuredFile(TypedDict):
 
 
 type TokenCounter = tuple[str, Callable[[str], int]]
+
+
+def group_text(match: re.Match[str], group_index: int) -> str:
+    group_start = match.start(group_index)
+    if group_start < 0:
+        return ""
+    return match.string[group_start:match.end(group_index)]
+
+
+def match_groups(match: re.Match[str]) -> tuple[str, ...]:
+    return tuple(group_text(match, group_index) for group_index in range(1, match.re.groups + 1))
+
+
+def findall_texts(pattern: str | re.Pattern[str], searched: str, flags: int = 0) -> list[str]:
+    compiled = re.compile(pattern, flags)
+    group_index = 1 if compiled.groups else 0
+    return [group_text(match, group_index) for match in compiled.finditer(searched)]
+
+
+def findall_groups(pattern: str | re.Pattern[str], searched: str, flags: int = 0) -> list[tuple[str, ...]]:
+    compiled = re.compile(pattern, flags)
+    return [tuple(group_text(match, group_index) for group_index in range(1, compiled.groups + 1))
+            for match in compiled.finditer(searched)]
+
+
+def parse_json(json_text: str) -> JsonValue:
+    parsed: JsonValue = json.loads(json_text)
+    return parsed
+
+
+def load_json(handle: TextIO) -> JsonValue:
+    loaded: JsonValue = json.load(handle)
+    return loaded
+
+
+def descending_value_length(pair: tuple[str, Sized]) -> int:
+    return -len(pair[1])
+
+
+def query_rows(connection: sqlite3.Connection, statement: str, parameters: tuple[str, ...]) -> list[tuple[SqlValue, ...]]:
+    fetched: list[tuple[SqlValue, ...]] = connection.execute(statement, parameters).fetchall()
+    return fetched

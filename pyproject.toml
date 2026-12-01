@@ -56,6 +56,7 @@ ignore = [
 [tool.mypy]
 python_version = "3.12"
 strict = true
+disallow_any_expr = true
 ignore_missing_imports = true
 follow_imports = "silent"
 no_error_summary = true

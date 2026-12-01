@@ -1,38 +1,89 @@
-
 from __future__ import annotations
 
 import contextlib
 import hashlib
+import importlib
 import json
 import os
 import sqlite3
 import sys
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, BinaryIO, Protocol, Self
 
 from where_are_we._mapper.walk import _write_atomic
-from where_are_we.model import Chunk, JsonObject, JsonValue, ScoredChunk, TokenCounter
+from where_are_we.model import Chunk, JsonObject, JsonValue, ScoredChunk, TokenCounter, query_rows
 
 if TYPE_CHECKING:
-    from numpy import float32
-    from numpy.typing import NDArray
+    from collections.abc import Callable, Iterable, Iterator
+
+
+class FloatArray(Protocol):
+    def __getitem__(self, index: int) -> FloatArray: ...
+    def __len__(self) -> int: ...
+    def __float__(self) -> float: ...
+    def __neg__(self) -> FloatArray: ...
+    def __add__(self, other: float | FloatArray) -> FloatArray: ...
+    def __mul__(self, other: float | FloatArray) -> FloatArray: ...
+    def __truediv__(self, other: float | FloatArray) -> FloatArray: ...
+    def __itruediv__(self, other: float | FloatArray) -> Self: ...
+    def __matmul__(self, other: FloatArray) -> FloatArray: ...
+    def tobytes(self) -> bytes: ...
+    def copy(self) -> FloatArray: ...
+
+
+class IndexArray(Protocol):
+    def __getitem__(self, index: slice) -> IndexArray: ...
+    def __iter__(self) -> Iterator[int]: ...
+
+
+class NumpyModule(Protocol):
+    def array(self, vectors: list[FloatArray] | FloatArray, dtype: str) -> FloatArray: ...
+    def asarray(self, vector: FloatArray, dtype: str) -> FloatArray: ...
+    def frombuffer(self, buffer: bytes, dtype: str, count: int) -> FloatArray: ...
+    def stack(self, arrays: list[FloatArray]) -> FloatArray: ...
+    def argsort(self, scores: FloatArray) -> IndexArray: ...
+    def load(self, path: str) -> FloatArray: ...
+    def save(self, handle: BinaryIO, matrix: FloatArray) -> None: ...
+
+
+class LinalgModule(Protocol):
+    def norm(self, vectors: FloatArray, *, axis: int | None = None, keepdims: bool = False) -> FloatArray: ...
+
+
+class Embedder(Protocol):
+    def embed(self, texts: list[str]) -> Iterable[FloatArray]: ...
+
+
+class Reranker(Protocol):
+    def rerank(self, query: str, texts: list[str]) -> Iterable[float]: ...
+
+
+class FastembedModule(Protocol):
+    TextEmbedding: Callable[[str], Embedder]
+
+
+class CrossEncoderModule(Protocol):
+    TextCrossEncoder: Callable[[str], Reranker]
+
 
 _SEMANTIC_OFF = os.getenv("WAWE_SEMANTIC", "").strip().lower() in {
     "0", "off", "no", "false"}
 SEMANTIC_LIBRARIES_PRESENT = False
 RERANKER_PRESENT = False
+fastembed_module: FastembedModule | None = None
+numpy_module: NumpyModule | None = None
+linalg_module: LinalgModule | None = None
+cross_encoder_module: CrossEncoderModule | None = None
 if not _SEMANTIC_OFF:
     try:
-        from fastembed import TextEmbedding
-        from numpy import argsort, array, asarray, frombuffer, stack
-        from numpy import load as load_array
-        from numpy import save as save_array
-        from numpy.linalg import norm
+        fastembed_module = importlib.import_module("fastembed")
+        numpy_module = importlib.import_module("numpy")
+        linalg_module = importlib.import_module("numpy.linalg")
     except ImportError:
         pass
     else:
         SEMANTIC_LIBRARIES_PRESENT = True
     try:
-        from fastembed.rerank.cross_encoder import TextCrossEncoder
+        cross_encoder_module = importlib.import_module("fastembed.rerank.cross_encoder")
     except ImportError:
         pass
     else:
@@ -44,8 +95,8 @@ _BI_MODEL = os.getenv("WAWE_EMBED_MODEL") or "BAAI/bge-small-en-v1.5"
 _CROSS_MODEL = os.getenv("WAWE_RERANK_MODEL") or "Xenova/ms-marco-MiniLM-L-6-v2"
 EMBED_CACHE = os.getenv("WAWE_EMBED_CACHE", "")
 
-_EMBEDDERS: dict[str, TextEmbedding] = {}
-_RERANKERS: dict[str, TextCrossEncoder] = {}
+_EMBEDDERS: dict[str, Embedder] = {}
+_RERANKERS: dict[str, Reranker] = {}
 _WARNED: set[str] = set()
 
 
@@ -59,17 +110,31 @@ def token_counter() -> TokenCounter | None:
     return None
 
 
-def _embedder() -> TextEmbedding:
+def _numpy() -> NumpyModule:
+    if numpy_module is None:
+        raise ImportError("numpy is not installed")
+    return numpy_module
+
+
+def _norm(vectors: FloatArray, *, axis: int | None = None, keepdims: bool = False) -> FloatArray:
+    if linalg_module is None:
+        raise ImportError("numpy is not installed")
+    return linalg_module.norm(vectors, axis=axis, keepdims=keepdims)
+
+
+def _embedder() -> Embedder:
     if "bi" not in _EMBEDDERS:
-        _EMBEDDERS["bi"] = TextEmbedding(_BI_MODEL)
+        if fastembed_module is None:
+            raise ImportError("fastembed is not installed")
+        _EMBEDDERS["bi"] = fastembed_module.TextEmbedding(_BI_MODEL)
     return _EMBEDDERS["bi"]
 
 
-def _reranker() -> TextCrossEncoder:
+def _reranker() -> Reranker:
     if "cross" not in _RERANKERS:
-        if not RERANKER_PRESENT:
+        if cross_encoder_module is None:
             raise ImportError("fastembed.rerank.cross_encoder is not installed")
-        _RERANKERS["cross"] = TextCrossEncoder(_CROSS_MODEL)
+        _RERANKERS["cross"] = cross_encoder_module.TextCrossEncoder(_CROSS_MODEL)
     return _RERANKERS["cross"]
 
 
@@ -156,9 +221,9 @@ def build_index(out_dir: str, corpora: list[tuple[str, str]]) -> str:
         chunks.extend(_walk(symbol_name, root))
     if not chunks:
         return "semantic index skipped: nothing to embed"
-    fingerprint = hashlib.sha256(
-        json.dumps([(char_item["source"], char_item["title"], char_item["text"]) for char_item in chunks],
-                   ensure_ascii=False).encode()).hexdigest()
+    identity: list[tuple[str, str, str]] = [
+        (char_item["source"], char_item["title"], char_item["text"]) for char_item in chunks]
+    fingerprint = hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode()).hexdigest()
     meta_path = os.path.join(out_dir, INDEX_CHUNKS)
     try:
         with open(meta_path, encoding="utf-8") as handle:
@@ -169,21 +234,25 @@ def build_index(out_dir: str, corpora: list[tuple[str, str]]) -> str:
     os.makedirs(out_dir, exist_ok=True)
     texts = [f"{candidate['title']}\n{candidate['text']}" for candidate in chunks]
     matrix = _embed_cached(texts)
-    matrix /= (norm(matrix, axis=1, keepdims=True) + 1e-9)
+    matrix /= (_norm(matrix, axis=1, keepdims=True) + 1e-9)
     matrix_path = os.path.join(out_dir, INDEX_MATRIX)
     tmp_matrix = f"{matrix_path}.{os.getpid()}.tmp"
     try:
         with open(tmp_matrix, "wb") as handle:
-            save_array(handle, matrix)
+            _numpy().save(handle, matrix)
         os.replace(tmp_matrix, matrix_path)
     except OSError:
         with contextlib.suppress(OSError):
             os.remove(tmp_matrix)
         raise
-    _write_atomic(meta_path, json.dumps(
-        {"fingerprint": fingerprint, "model": _BI_MODEL, "chunks": chunks},
-        ensure_ascii=False))
+    meta: JsonObject = {"fingerprint": fingerprint, "model": _BI_MODEL,
+                        "chunks": [_chunk_json(chunk) for chunk in chunks]}
+    _write_atomic(meta_path, json.dumps(meta, ensure_ascii=False))
     return f"semantic index built: {len(chunks)} chunks from {len(corpora)} corpus(es)"
+
+
+def _chunk_json(chunk: Chunk) -> JsonObject:
+    return {"source": chunk["source"], "path": chunk["path"], "title": chunk["title"], "text": chunk["text"]}
 
 
 def _index_payload(raw_text: str) -> JsonObject:
@@ -209,19 +278,19 @@ def _loaded_chunks(payload: JsonObject) -> list[Chunk]:
     return loaded
 
 
-def _embed_cached(texts: list[str]) -> NDArray[float32]:
+def _embed_cached(texts: list[str]) -> FloatArray:
     cache_path = EMBED_CACHE
     if not cache_path:
-        return array(list(_embedder().embed(texts)), dtype="float32")
+        return _numpy().array(list(_embedder().embed(texts)), dtype="float32")
     try:
         return _embed_with_cache(cache_path, texts)
     except (OSError, sqlite3.Error, ValueError) as exc:
         print(f"embed cache unavailable, embedding without it: {exc}",
               file=sys.stderr)
-        return array(list(_embedder().embed(texts)), dtype="float32")
+        return _numpy().array(list(_embedder().embed(texts)), dtype="float32")
 
 
-def _embed_with_cache(cache_path: str, texts: list[str]) -> NDArray[float32]:
+def _embed_with_cache(cache_path: str, texts: list[str]) -> FloatArray:
     keys = [hashlib.sha256((_BI_MODEL + "\x00" + token_text).encode()).hexdigest()
             for token_text in texts]
     con = sqlite3.connect(cache_path, timeout=30)
@@ -229,27 +298,33 @@ def _embed_with_cache(cache_path: str, texts: list[str]) -> NDArray[float32]:
         con.execute("PRAGMA journal_mode=WAL")
         con.execute("CREATE TABLE IF NOT EXISTS vec "
                     "(key TEXT PRIMARY KEY, dim INTEGER, blob BLOB)")
-        have: dict[str, NDArray[float32]] = {}
+        have: dict[str, FloatArray] = {}
         for index in range(0, len(keys), 500):
             batch = keys[index:index + 500]
-            for lookup_key, dim, blob in con.execute(
-                    "SELECT key, dim, blob FROM vec "
+            for stored_row in query_rows(
+                    con, "SELECT key, dim, blob FROM vec "
                     "WHERE key IN (SELECT value FROM json_each(?))",
                     (json.dumps(batch),)):
-                have[lookup_key] = frombuffer(blob, dtype="float32", count=dim)
+                match stored_row:
+                    case (str() as lookup_key, int() as dim, bytes() as blob):
+                        have[lookup_key] = _numpy().frombuffer(blob, dtype="float32", count=dim)
         missing = [index for index, key_item in enumerate(keys) if key_item not in have]
         if missing:
             fresh = list(_embedder().embed([texts[index] for index in missing]))
             map_rows = []
             for index, vec in zip(missing, fresh, strict=False):
-                array_items = asarray(vec, dtype="float32")
+                array_items = _numpy().asarray(vec, dtype="float32")
                 have[keys[index]] = array_items
                 map_rows.append((keys[index], len(array_items), array_items.tobytes()))
             con.executemany("INSERT OR REPLACE INTO vec VALUES (?,?,?)", map_rows)
             con.commit()
     finally:
         con.close()
-    return stack([array(have[entry_key], dtype="float32") for entry_key in keys])
+    return _numpy().stack([_numpy().array(have[entry_key], dtype="float32") for entry_key in keys])
+
+
+def _descending_score(chunk: ScoredChunk) -> float:
+    return -chunk["score"]
 
 
 def search(out_dir: str, query: str, count: int = 6,
@@ -257,7 +332,7 @@ def search(out_dir: str, query: str, count: int = 6,
     if not available():
         return []
     try:
-        matrix = load_array(os.path.join(out_dir, INDEX_MATRIX))
+        matrix = _numpy().load(os.path.join(out_dir, INDEX_MATRIX))
         with open(os.path.join(out_dir, INDEX_CHUNKS), encoding="utf-8") as handle:
             chunks = _loaded_chunks(_index_payload(handle.read()))
     except (OSError, ValueError, EOFError) as exc:
@@ -268,11 +343,11 @@ def search(out_dir: str, query: str, count: int = 6,
         return []
     if len(chunks) != len(matrix):
         return []
-    query_text = array(list(_embedder().embed([query])), dtype="float32")[0]
-    query_text /= (norm(query_text) + 1e-9)
+    query_text = _numpy().array(list(_embedder().embed([query])), dtype="float32")[0]
+    query_text /= (_norm(query_text) + 1e-9)
     sims = matrix @ query_text
     wide = min(len(chunks), max(count * 5, 30))
-    order = argsort(-sims)[:wide]
+    order = _numpy().argsort(-sims)[:wide]
     picked = [ScoredChunk(source=chunks[index]["source"], path=chunks[index]["path"],
                           title=chunks[index]["title"], text=chunks[index]["text"],
                           score=float(sims[index])) for index in order]
@@ -282,17 +357,17 @@ def search(out_dir: str, query: str, count: int = 6,
             scores = list(_reranker().rerank(query, texts))
             for candidate, string_item in zip(picked, scores, strict=False):
                 candidate["score"] = float(string_item)
-            picked.sort(key=lambda candidate: -candidate["score"])
+            picked.sort(key=_descending_score)
     return picked[:count]
 
 
 def cluster(texts: list[str], threshold: float = 0.82) -> list[list[int]]:
     if not available() or not texts:
         return [[index] for index in range(len(texts))]
-    map_doc = array(list(_embedder().embed(texts)), dtype="float32")
-    map_doc /= (norm(map_doc, axis=1, keepdims=True) + 1e-9)
+    map_doc = _numpy().array(list(_embedder().embed(texts)), dtype="float32")
+    map_doc /= (_norm(map_doc, axis=1, keepdims=True) + 1e-9)
     groups: list[list[int]] = []
-    centroids: list[NDArray[float32]] = []
+    centroids: list[FloatArray] = []
     for index in range(len(texts)):
         best, best_sim = -1, threshold
         for group, candidate in enumerate(centroids):
@@ -306,5 +381,5 @@ def cluster(texts: list[str], threshold: float = 0.82) -> list[list[int]]:
             groups[best].append(index)
             number = len(groups[best])
             centroids[best] = (centroids[best] * (number - 1) + map_doc[index]) / number
-            centroids[best] /= (norm(centroids[best]) + 1e-9)
+            centroids[best] /= (_norm(centroids[best]) + 1e-9)
     return groups

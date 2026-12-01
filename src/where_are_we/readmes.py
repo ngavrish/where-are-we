@@ -15,6 +15,12 @@ CODE = (".py", ".feature", ".sh", ".sql")
 MAX_PHRASES = 12
 
 
+class _Arguments(argparse.Namespace):
+    repo: str
+    write: bool
+    quiet: bool
+
+
 def _steps(path: str) -> list[str]:
     try:
         tree = ast.parse(pathlib.Path(path).read_text(encoding="utf-8", errors="replace"))
@@ -26,7 +32,9 @@ def _steps(path: str) -> list[str]:
             continue
         for dec in tree_node.decorator_list:
             if isinstance(dec, ast.Call) and dec.args:
-                symbol_name = getattr(dec.func, "id", "") or getattr(dec.func, "attr", "")
+                callee = dec.func
+                symbol_name = (callee.id if isinstance(callee, ast.Name)
+                               else callee.attr if isinstance(callee, ast.Attribute) else "")
                 if symbol_name.lower() in {"step", "given", "when", "then"}:
                     first_item = dec.args[0]
                     if isinstance(first_item, ast.Constant) and isinstance(first_item.value, str):
@@ -67,7 +75,7 @@ def describe(dir_name: str) -> str | None:
                 body_text = pathlib.Path(path_item).read_text(encoding="utf-8", errors="replace")
             except OSError:
                 continue
-            scenarios.append((file_path, len(re.findall(r"^\s*Scenario(?: Outline)?:", body_text, re.MULTILINE))))
+            scenarios.append((file_path, len(list(re.finditer(r"^\s*Scenario(?: Outline)?:", body_text, re.MULTILINE)))))
         elif file_path.endswith(".sh"):
             try:
                 with open(path_item, encoding="utf-8", errors="replace") as handle:
@@ -121,7 +129,7 @@ def main(argv: list[str] | None = None) -> int:
     arg_parser.add_argument("--write", action="store_true",
                     help="write the drafts; without it, only list what would be written")
     arg_parser.add_argument("--quiet", action="store_true", help="no per-file lines, only the count")
-    arguments = arg_parser.parse_args(argv)
+    arguments = arg_parser.parse_args(argv, namespace=_Arguments())
 
     repo = os.path.abspath(arguments.repo)
     if not os.path.isdir(repo):

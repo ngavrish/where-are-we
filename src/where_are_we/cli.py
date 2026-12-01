@@ -8,8 +8,8 @@ import os
 import re
 import sys
 import time
-from collections.abc import Callable, Mapping
-from typing import NamedTuple, NoReturn
+from collections.abc import Callable
+from typing import NamedTuple, NoReturn, TextIO
 
 from where_are_we import ask as _ask
 from where_are_we import effects, graph, hooks, lsp, mcp, specs
@@ -71,14 +71,101 @@ from where_are_we.ask import (
     unreached_answer,
 )
 from where_are_we.graph import UNREACHED_LIMIT
-from where_are_we.model import SURVIVABLE_FAILURES, IndexDocument, JsonValue, MapDocument
+from where_are_we.model import (
+    SURVIVABLE_FAILURES,
+    IndexDocument,
+    JsonObject,
+    JsonValue,
+    MapDocument,
+    load_json,
+    parse_json,
+)
 
 EDGE_ENDS = 2
 
 
+class Arguments(argparse.Namespace):
+    repo: str | None
+    repo_root: str = ""
+    out_dir: str
+    product: str
+    rules: str
+    runs_api: str | None
+    init: bool
+    agent_file: str
+    install_hook: str
+    audience: str
+    only: str
+    skip: str
+    max_lines: int
+    diff: bool
+    also: str
+    docs: str | None
+    watch: int
+    html: bool
+    ctags: bool
+    force: bool
+    quiet: bool
+    ask: str
+    more_handle: str
+    defines: str
+    at_place: str
+    context_name: str
+    rank_files: str | None
+    files: str
+    limit: int
+    callers: str
+    callees: str
+    impact: str
+    impact_depth: int
+    affected: str
+    changed: str | None
+    affected_format: str
+    affected_out: str
+    affected_depth: int
+    reaches: str
+    unreached: bool
+    call_path: str
+    path_depth: int
+    range_name: str
+    dead: bool
+    hot: bool
+    specs: str | None
+    spec_cmd: str
+    spec_source: str
+    spec_depth: int
+    spec_limit: int
+    mcp: bool
+    lsp: bool
+    pointer: bool
+    sections: bool
+    cost: int | None
+    export: str | None
+    corpus: list[str]
+    no_semantic: bool
+    effects: bool
+    json: bool
+    dry_run: bool
+
+
+def _read_stdin() -> str:
+    stdin: TextIO = sys.stdin
+    return stdin.read()
+
+
+def _unique(names: list[str]) -> list[str]:
+    kept_names: set[str] = set()
+    ordered: list[str] = []
+    for candidate_name in names:
+        if candidate_name not in kept_names:
+            kept_names.add(candidate_name)
+            ordered.append(candidate_name)
+    return ordered
+
+
 def _write_error(exc: OSError, fallback: str = "") -> int:
-    path = getattr(exc, "filename", None) or fallback
-    path = re.sub(r"\.\d+\.tmp$", "", str(path))
+    failed_name: str | bytes | None = exc.filename
+    path = re.sub(r"\.\d+\.tmp$", "", str(failed_name or fallback))
     print(f"framework_map: cannot write {path}: {exc.strerror or exc}",
           file=sys.stderr)
     return 1
@@ -109,7 +196,7 @@ def _write_map_files(out_dir: str, json_text: str, md_text: str,
     ] + ([(os.path.join(out_dir, INDEX_NAME), index_text)] if index_text else []))
 
 
-def _write_artifacts(out_dir: str, map_doc: MapDocument, arguments: argparse.Namespace) -> None:
+def _write_artifacts(out_dir: str, map_doc: MapDocument, arguments: Arguments) -> None:
     os.makedirs(out_dir, exist_ok=True)
     map_json = json.dumps(map_doc, indent=2)
     map_md = digest(map_doc)
@@ -206,14 +293,15 @@ def propose_docs(repo: str, map_doc: MapDocument, *, apply: bool = False) -> lis
 
     manifest = os.path.join(repo, ".framework-map.json")
     if not os.path.exists(manifest):
+        proposed = {
+            "name": os.path.basename(os.path.abspath(repo)),
+            "purpose": "TODO: one sentence on what this repository is.",
+            "layers": dict(map_doc.get("layers") or {}),
+            "product_src": _product_roots(),
+            "conventions": ["TODO: the rules a newcomer must not break."],
+        }
         planned.append((".framework-map.json",
-                        json.dumps({
-                            "name": os.path.basename(os.path.abspath(repo)),
-                            "purpose": "TODO: one sentence on what this repository is.",
-                            "layers": dict(map_doc.get("layers") or {}),
-                            "product_src": _product_roots(),
-                            "conventions": ["TODO: the rules a newcomer must not break."],
-                        }, indent=2, ensure_ascii=False) + "\n",
+                        json.dumps(proposed, indent=2, ensure_ascii=False) + "\n",
                         ("lets this repository state its own vocabulary, which then "
                         "wins over anything guessed")))
 
@@ -330,6 +418,19 @@ def _reconfigure_streams() -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
+    run_dir: str = os.getenv("RUN_DIR", ".")
+    product_src: str = os.getenv("PRODUCT_SRC", "")
+    rules_repo: str = os.getenv("RULES_REPO", "")
+    runs_api_read: str = os.getenv("RUNS_API_READ", "")
+    spec_roots: str = os.getenv("SPEC_ROOTS", "")
+    spec_fetch_cmd: str = os.getenv("SPEC_FETCH_CMD", "")
+    spec_source: str = os.getenv("SPEC_SOURCE", "cmd")
+    hook_kinds: list[str] = ["git", "agent", "claude", "cursor", "codex", "gemini"]
+    audiences: list[str] = ["author", "coder"]
+    docs_modes: list[str] = ["plan", "write"]
+    selection_formats: list[str] = ["behave", "pytest"]
+    spec_sources: list[str] = ["cmd", "github", "linear"]
+    no_corpora: list[str] = []
     arg_parser = argparse.ArgumentParser(
         prog="framework_map",
         description="Index a test framework into a map an agent can read: layers, "
@@ -344,15 +445,15 @@ def build_parser() -> argparse.ArgumentParser:
                     help="the repository to index or answer about (default: "
                          "$AGENT_REPO; then the parent of a .wawe --out; then "
                          "/work if it exists; then the current directory)")
-    arg_parser.add_argument("--out", default=os.getenv("RUN_DIR", "."),
+    arg_parser.add_argument("--out", dest="out_dir", metavar="OUT", default=run_dir,
                     help="where to write framework_map.{json,md} and the brief "
                          "(default: $RUN_DIR or the current directory)")
-    arg_parser.add_argument("--product", default=os.getenv("PRODUCT_SRC", ""),
+    arg_parser.add_argument("--product", default=product_src,
                     help="source roots of the application under test, comma separated; "
                          "without it, a test suite tries its sibling directories; a plain code repository does not; 'none' switches the guess off")
-    arg_parser.add_argument("--rules", default=os.getenv("RULES_REPO", ""),
+    arg_parser.add_argument("--rules", default=rules_repo,
                     help="a corpus of rules to list by name")
-    arg_parser.add_argument("--runs-api", nargs="?", const=os.getenv("RUNS_API_READ", ""),
+    arg_parser.add_argument("--runs-api", nargs="?", const=runs_api_read,
                     default=None,
                     help="read endpoint of a runs database, to carry what earlier runs "
                          "concluded. Bare, it takes $RUNS_API_READ")
@@ -363,7 +464,7 @@ def build_parser() -> argparse.ArgumentParser:
                          "AGENTS.md, CLAUDE.md, .cursorrules, .github/copilot-instructions.md — "
                          "the map is written between markers, so anything else in the file survives")
     arg_parser.add_argument("--install-hook",
-                    choices=["git", "agent", "claude", "cursor", "codex", "gemini"],
+                    choices=hook_kinds,
                     default="",
                     help="wire the map into something that already runs: git "
                          "hooks (post-checkout, post-merge, post-commit); claude "
@@ -371,7 +472,7 @@ def build_parser() -> argparse.ArgumentParser:
                          "Claude Code; cursor, codex or gemini to point that "
                          "CLI's own conventions and MCP config at this repository")
     arg_parser.add_argument("--for", dest="audience", default="",
-                    choices=["author", "coder"],
+                    choices=audiences,
                     help="who the brief is for: author writes scenarios and needs the "
                          "vocabulary in full; coder edits the code behind them and needs "
                          "the layers, the public API and the overlaps, not fourteen "
@@ -388,7 +489,7 @@ def build_parser() -> argparse.ArgumentParser:
                          "the files that moved, then the keys, and exit")
     arg_parser.add_argument("--also", default="",
                     help="other repositories to fold into the same map, comma separated")
-    arg_parser.add_argument("--docs", nargs="?", const="plan", choices=["plan", "write"],
+    arg_parser.add_argument("--docs", nargs="?", const="plan", choices=docs_modes,
                     help="offer the repository the documentation it lacks — a README in "
                          "every content directory, a manifest, an agent file and an "
                          "architecture page. Without an argument it only says what it "
@@ -501,7 +602,7 @@ def build_parser() -> argparse.ArgumentParser:
                          "left off), answered as --affected would answer "
                          "them, so a pipeline passes nothing")
     arg_parser.add_argument("--affected-format", dest="affected_format", default="",
-                    choices=["behave", "pytest"],
+                    choices=selection_formats,
                     help="print a runner's own selection instead of the "
                          "blocks: `behave` an include list, one pattern per "
                          "line for -i, or the tags where the map holds a tag "
@@ -574,18 +675,18 @@ def build_parser() -> argparse.ArgumentParser:
                          "score times the commits its most-changed-files "
                          "section records, both numbers shown. Reads "
                          "framework_map.json under --out")
-    arg_parser.add_argument("--specs", nargs="?", const=os.getenv("SPEC_ROOTS", ""),
+    arg_parser.add_argument("--specs", nargs="?", const=spec_roots,
                     default=None,
                     help="ticket keys to map, comma separated: the tracker walked "
                          "once into spec_map.{json,md} so no session has to ask it "
                          "again. Bare, it takes $SPEC_ROOTS")
-    arg_parser.add_argument("--spec-cmd", default=os.getenv("SPEC_FETCH_CMD", ""),
+    arg_parser.add_argument("--spec-cmd", default=spec_fetch_cmd,
                     help="how to fetch one ticket as JSON; {key} is substituted. "
                          "This tool knows no tracker — the caller supplies the "
                          "source, as with everything else here. Ignored when "
                          "--spec-source is github or linear, which fill it in")
-    arg_parser.add_argument("--spec-source", choices=["cmd", "github", "linear"],
-                    default=os.getenv("SPEC_SOURCE", "cmd"),
+    arg_parser.add_argument("--spec-source", choices=spec_sources,
+                    default=spec_source,
                     help="'cmd' (default) uses --spec-cmd as given. 'github' "
                          "builds the gh CLI command for the repo under --repo, "
                          "reading owner/name off its origin remote. 'linear' "
@@ -628,7 +729,7 @@ def build_parser() -> argparse.ArgumentParser:
                          "comes from. Any other FILE is wherever the caller "
                          "says, which is why the effects table calls this "
                          "flag writes-repo")
-    arg_parser.add_argument("--corpus", action="append", default=[], metavar="NAME=PATH",
+    arg_parser.add_argument("--corpus", action="append", default=no_corpora, metavar="NAME=PATH",
                     help="an extra corpus for the semantic index: a markdown "
                          "file or a directory of md/mdc/txt (a rules corpus, a "
                          "runbook). Repeatable. Indexed beside the map when the "
@@ -696,8 +797,8 @@ def _missing_parents(path: str) -> list[str]:
     return list(reversed(missing))
 
 
-def _dry_run_answer(arguments: argparse.Namespace) -> int:
-    out_dir = os.path.abspath(arguments.out)
+def _dry_run_answer(arguments: Arguments) -> int:
+    out_dir = os.path.abspath(arguments.out_dir)
     if arguments.specs:
         for symbol_name in ("spec_map.json", "spec_map.md"):
             print(_would(os.path.join(out_dir, symbol_name)))
@@ -739,8 +840,8 @@ def _dry_run_answer(arguments: argparse.Namespace) -> int:
     return 0
 
 
-def _dry_run(arguments: argparse.Namespace, repo: str) -> int:
-    out_dir = os.path.abspath(arguments.out)
+def _dry_run(arguments: Arguments, repo: str) -> int:
+    out_dir = os.path.abspath(arguments.out_dir)
     if arguments.docs:
         if arguments.docs != "write":
             print("nothing to write: --docs without `write` already only says "
@@ -776,7 +877,7 @@ def _dry_run(arguments: argparse.Namespace, repo: str) -> int:
 
 
 class _Question(NamedTuple):
-    arguments: argparse.Namespace
+    arguments: Arguments
     out_dir: str
     map_path: str
 
@@ -791,7 +892,7 @@ def _answer_printed(out_dir: str, tool: str, words: str, answer: str, room: int)
 
 
 def _pointer_command(question: _Question) -> int:
-    changed = changed_since(os.path.abspath(question.arguments.repo), question.out_dir)
+    changed = changed_since(os.path.abspath(question.arguments.repo_root), question.out_dir)
     print(pointer(question.map_path, changed=changed), end="")
     return 0
 
@@ -806,7 +907,8 @@ def _sections_command(question: _Question) -> int:
 
 
 def _cost_command(question: _Question) -> int:
-    answer = cost(question.map_path, question.arguments.cost, as_json=question.arguments.json)
+    threshold = question.arguments.cost or 0
+    answer = cost(question.map_path, threshold, as_json=question.arguments.json)
     log_answer(question.out_dir, "cost", str(question.arguments.cost), answer, len(answer))
     print(answer, end="")
     return 0
@@ -814,13 +916,14 @@ def _cost_command(question: _Question) -> int:
 
 def _export_command(question: _Question) -> int:
     content = export(question.map_path)
-    if question.arguments.export == "-":
+    destination = question.arguments.export or ""
+    if destination == "-":
         print(content, end="")
         return 0
-    if not question.arguments.export.strip():
+    if not destination.strip():
         print(EXPORT_EMPTY, file=sys.stderr)
         return 2
-    target = os.path.abspath(question.arguments.export)
+    target = os.path.abspath(destination)
     try:
         os.makedirs(os.path.dirname(target) or ".", exist_ok=True)
         _write_atomic(target, content)
@@ -853,7 +956,7 @@ def _context_command(question: _Question) -> int:
                            _ask.CONTEXT_BUDGET)
 
 
-def _nothing_changed_command(arguments: argparse.Namespace) -> int:
+def _nothing_changed_command(arguments: Arguments) -> int:
     if arguments.affected_out:
         target = os.path.abspath(arguments.affected_out)
         try:
@@ -869,14 +972,14 @@ def _nothing_changed_command(arguments: argparse.Namespace) -> int:
 
 
 def _affected_command(question: _Question) -> int:
-    chosen = file_list(question.arguments.affected, sys.stdin.read)
+    chosen = file_list(question.arguments.affected, _read_stdin)
     if question.arguments.changed is not None:
         repo = graph.load(question.out_dir).get("repo") or ""
         moved, problem = graph.changed_files(repo, question.arguments.changed)
         if problem:
             print(problem, file=sys.stderr)
             return 2
-        chosen = list(dict.fromkeys(chosen + moved))
+        chosen = _unique(chosen + moved)
         if not chosen:
             return _nothing_changed_command(question.arguments)
     if question.arguments.affected_out:
@@ -937,8 +1040,8 @@ def _hot_command(question: _Question) -> int:
 
 def _rank_command(question: _Question) -> int:
     chosen = file_list(question.arguments.rank_files) + file_list(question.arguments.files,
-                                                         sys.stdin.read)
-    chosen = list(dict.fromkeys(chosen))
+                                                         _read_stdin)
+    chosen = _unique(chosen)
     _say_unknown(question.map_path, chosen)
     answer = rank_lines(question.map_path, chosen, question.arguments.ask,
                         question.arguments.limit or RANK_LIMIT)
@@ -966,9 +1069,9 @@ def _impact_command(question: _Question) -> int:
 
 
 def _ask_command(question: _Question) -> int:
-    _ask.set_synonyms(config_synonyms(os.path.abspath(question.arguments.repo)))
+    _ask.set_synonyms(config_synonyms(os.path.abspath(question.arguments.repo_root)))
     spec_path = os.path.join(question.out_dir, "spec_map.md")
-    scope = file_list(question.arguments.files, sys.stdin.read)
+    scope = file_list(question.arguments.files, _read_stdin)
     _say_unknown(question.map_path, scope)
     pieces = []
     if os.path.exists(question.map_path):
@@ -980,7 +1083,7 @@ def _ask_command(question: _Question) -> int:
     return _answer_printed(question.out_dir, "ask", question.arguments.ask, answer, 12000)
 
 
-_QUESTION_HANDLERS: tuple[tuple[Callable[[argparse.Namespace], bool], _QuestionHandler], ...] = (
+_QUESTION_HANDLERS: tuple[tuple[Callable[[Arguments], bool], _QuestionHandler], ...] = (
     (lambda arguments: bool(arguments.pointer), _pointer_command),
     (lambda arguments: bool(arguments.sections), _sections_command),
     (lambda arguments: arguments.cost is not None, _cost_command),
@@ -1004,22 +1107,22 @@ _QUESTION_HANDLERS: tuple[tuple[Callable[[argparse.Namespace], bool], _QuestionH
 )
 
 
-def _reads_code_map_only(arguments: argparse.Namespace) -> bool:
+def _reads_code_map_only(arguments: Arguments) -> bool:
     return any(asked(arguments) for asked, _handler in _QUESTION_HANDLERS)
 
 
-def _asks_a_question(arguments: argparse.Namespace) -> bool:
+def _asks_a_question(arguments: Arguments) -> bool:
     return bool(arguments.ask) or _reads_code_map_only(arguments)
 
 
-def _answer_question(arguments: argparse.Namespace) -> int:
-    out_dir = os.path.abspath(arguments.out)
+def _answer_question(arguments: Arguments) -> int:
+    out_dir = os.path.abspath(arguments.out_dir)
     map_path = os.path.join(out_dir, "framework_map.md")
     spec_path = os.path.join(out_dir, "spec_map.md")
     have_map = os.path.exists(map_path)
     if not have_map and not os.path.exists(spec_path):
         print(f"no map at {map_path}: build one with "
-              f"`where-are-we --repo . --out {arguments.out}`", file=sys.stderr)
+              f"`where-are-we --repo . --out {arguments.out_dir}`", file=sys.stderr)
         return 1
     if not have_map and _reads_code_map_only(arguments):
         print(f"no map at {map_path}: {spec_path} is there, and only "
@@ -1031,13 +1134,17 @@ def _answer_question(arguments: argparse.Namespace) -> int:
     return _ask_command(_Question(arguments, out_dir, map_path))
 
 
-def _fetch_specs(arguments: argparse.Namespace) -> int:
+def _say_line(text_line: str) -> None:
+    print(text_line, flush=True)
+
+
+def _fetch_specs(arguments: Arguments) -> int:
     key_re = specs.TICKET_KEY
     spec_stdin = None
     if arguments.spec_source != "cmd":
         try:
             arguments.spec_cmd, key_re = specs.command_for(
-                arguments.spec_source, os.path.abspath(arguments.repo))
+                arguments.spec_source, os.path.abspath(arguments.repo_root))
         except ValueError as exc:
             print(f"--spec-source {arguments.spec_source}: {exc}", file=sys.stderr)
             return 2
@@ -1047,13 +1154,13 @@ def _fetch_specs(arguments: argparse.Namespace) -> int:
         print("--specs needs --spec-cmd: this tool does not know your tracker",
               file=sys.stderr)
         return 2
-    out_dir = os.path.abspath(arguments.out)
+    out_dir = os.path.abspath(arguments.out_dir)
     try:
         os.makedirs(out_dir, exist_ok=True)
     except OSError as exc:
         return _write_error(exc, out_dir)
-    roots = [entry_key.strip() for entry_key in arguments.specs.split(",") if entry_key.strip()]
-    say = None if arguments.quiet else (lambda text_line: print(text_line, flush=True))
+    roots = [entry_key.strip() for entry_key in (arguments.specs or "").split(",") if entry_key.strip()]
+    say = None if arguments.quiet else _say_line
     spec = specs.walk(arguments.spec_cmd, roots,
                       depth=arguments.spec_depth or specs.DEFAULT_DEPTH,
                       limit=arguments.spec_limit or specs.DEFAULT_LIMIT, say=say,
@@ -1072,18 +1179,18 @@ def _fetch_specs(arguments: argparse.Namespace) -> int:
     return 0
 
 
-def _serve_or_fetch(arguments: argparse.Namespace) -> int | None:
+def _serve_or_fetch(arguments: Arguments) -> int | None:
     if arguments.mcp:
-        _ask.set_synonyms(config_synonyms(os.path.abspath(arguments.repo)))
-        return mcp.serve(os.path.abspath(arguments.out))
+        _ask.set_synonyms(config_synonyms(os.path.abspath(arguments.repo_root)))
+        return mcp.serve(os.path.abspath(arguments.out_dir))
     if arguments.lsp:
-        return lsp.serve(os.path.abspath(arguments.out), os.path.abspath(arguments.repo))
+        return lsp.serve(os.path.abspath(arguments.out_dir), os.path.abspath(arguments.repo_root))
     if arguments.specs:
         return _fetch_specs(arguments)
     return None
 
 
-def _checked_arguments(arguments: argparse.Namespace) -> int | None:
+def _checked_arguments(arguments: Arguments) -> int | None:
     if arguments.specs == "":
         print("--specs needs ticket keys: name them, or set SPEC_ROOTS",
               file=sys.stderr)
@@ -1114,14 +1221,14 @@ def _list_config_values(entry_value: JsonValue) -> str:
     return entry_value if isinstance(entry_value, str) else ""
 
 
-def _apply_config(arguments: argparse.Namespace, repo: str) -> None:
+def _apply_config(arguments: Arguments, repo: str) -> None:
     conf = _config(repo)
     if not arguments.product and conf.get("product"):
         arguments.product = _list_config_values(conf["product"])
-    if arguments.out in (".", os.getenv("RUN_DIR", ".")) and conf.get("out"):
-        arguments.out = conf["out"]
+    if arguments.out_dir in (".", os.getenv("RUN_DIR", ".")) and conf.get("out"):
+        arguments.out_dir = _list_config_values(conf["out"])
     if not arguments.agent_file and conf.get("agent_file"):
-        arguments.agent_file = conf["agent_file"]
+        arguments.agent_file = _list_config_values(conf["agent_file"])
     if not arguments.only and conf.get("only"):
         arguments.only = _list_config_values(conf["only"])
     if not arguments.skip and conf.get("skip"):
@@ -1153,7 +1260,7 @@ def _docs_command(repo: str, out_dir: str, mode: str) -> int:
     return 0
 
 
-def _watch_command(arguments: argparse.Namespace, repo: str, out_dir: str) -> NoReturn:
+def _watch_command(arguments: Arguments, repo: str, out_dir: str) -> NoReturn:
     last, last_root = "", None
     print(f"watching {repo}, every {arguments.watch}s — Ctrl-C to stop")
     while True:
@@ -1181,8 +1288,8 @@ def _watch_command(arguments: argparse.Namespace, repo: str, out_dir: str) -> No
         time.sleep(arguments.watch)
 
 
-def _install_hook_command(arguments: argparse.Namespace, repo: str) -> int:
-    msg = install_hook(repo, arguments.install_hook, arguments.product, arguments.out,
+def _install_hook_command(arguments: Arguments, repo: str) -> int:
+    msg = install_hook(repo, arguments.install_hook, arguments.product, arguments.out_dir,
                        arguments.agent_file)
     print(msg)
     if "does not exist" in msg or "nothing was written" in msg:
@@ -1190,7 +1297,7 @@ def _install_hook_command(arguments: argparse.Namespace, repo: str) -> int:
     return 0
 
 
-def _alternate_mode(arguments: argparse.Namespace, repo: str, out_dir: str) -> int | None:
+def _alternate_mode(arguments: Arguments, repo: str, out_dir: str) -> int | None:
     if arguments.docs:
         return _docs_command(repo, out_dir, arguments.docs)
     if arguments.watch:
@@ -1200,16 +1307,19 @@ def _alternate_mode(arguments: argparse.Namespace, repo: str, out_dir: str) -> i
     return None
 
 
-def _unchanged_exit(arguments: argparse.Namespace, repo: str, out_dir: str,
+def _unchanged_exit(arguments: Arguments, repo: str, out_dir: str,
                     stamp_now: str) -> int | None:
     existing = os.path.join(out_dir, "framework_map.json")
     if arguments.force or arguments.init or not os.path.exists(existing):
         return None
+    previous: JsonObject = {}
     try:
         with open(existing, encoding="utf-8") as handle:
-            previous = json.load(handle)
+            loaded = load_json(handle)
     except (OSError, ValueError):
-        previous = {}
+        loaded = {}
+    if isinstance(loaded, dict):
+        previous = loaded
     if previous.get("fingerprint") != stamp_now:
         return None
     _load_parse_cache(out_dir)
@@ -1218,14 +1328,16 @@ def _unchanged_exit(arguments: argparse.Namespace, repo: str, out_dir: str,
     if prev_root is not None and prev_root != content_root(repo):
         return None
     if not arguments.quiet:
-        candidate = (previous.get("counts") or {})
+        candidate = previous.get("counts") or {}
+        if not isinstance(candidate, dict):
+            candidate = {}
         print(f"framework map: unchanged since it was built "
               f"({candidate.get('steps', 0)} steps, {candidate.get('scenarios', 0)} scenarios) "
               f"-> {out_dir}/framework_map.md")
     return 0
 
 
-def _changed_lines(previous: Mapping[str, object], now: Mapping[str, object]) -> list[str]:
+def _changed_lines(previous: JsonObject, now: JsonObject) -> list[str]:
     changed: list[str] = []
     for label, names in (("files whose content moved", state.HASHES_MOVED),
                          ("files added", state.HASHES_ADDED),
@@ -1260,7 +1372,7 @@ def _diff_command(repo: str, out_dir: str) -> int:
     existing = os.path.join(out_dir, "framework_map.json")
     try:
         with open(existing, encoding="utf-8") as handle:
-            previous: JsonValue = json.load(handle)
+            previous = load_json(handle)
     except (OSError, ValueError):
         print("no previous map in " + out_dir)
         return 1
@@ -1268,12 +1380,14 @@ def _diff_command(repo: str, out_dir: str) -> int:
         print("no previous map in " + out_dir)
         return 1
     state.PARSE_CACHE_WRITES = False
-    now = build(repo, out_dir=out_dir)
-    print("\n".join(_changed_lines(previous, now)[:60]) or "nothing changed")
+    rebuilt = parse_json(json.dumps(build(repo, out_dir=out_dir)))
+    if not isinstance(rebuilt, dict):
+        return 1
+    print("\n".join(_changed_lines(previous, rebuilt)[:60]) or "nothing changed")
     return 0
 
 
-def _map_with_also(arguments: argparse.Namespace, repo: str, out_dir: str) -> MapDocument:
+def _map_with_also(arguments: Arguments, repo: str, out_dir: str) -> MapDocument:
     repos = [repo] + [os.path.abspath(element) for element in
                       (arguments.also.split(",") if arguments.also else []) if element]
     map_doc = build(repo, out_dir=None if arguments.init else out_dir, force=arguments.force)
@@ -1295,7 +1409,7 @@ def _map_with_also(arguments: argparse.Namespace, repo: str, out_dir: str) -> Ma
     return map_doc
 
 
-def _semantic_line(arguments: argparse.Namespace, out_dir: str) -> str:
+def _semantic_line(arguments: Arguments, out_dir: str) -> str:
     if arguments.no_semantic:
         return ""
     corpora = [("map", os.path.join(out_dir, "framework_map.md"))]
@@ -1310,7 +1424,7 @@ def _semantic_line(arguments: argparse.Namespace, out_dir: str) -> str:
     return _sem.build_index(out_dir, corpora)
 
 
-def _build_command(arguments: argparse.Namespace, repo: str, out_dir: str,
+def _build_command(arguments: Arguments, repo: str, out_dir: str,
                    stamp_now: str) -> int:
     if not arguments.init:
         try:
@@ -1341,10 +1455,10 @@ def _build_command(arguments: argparse.Namespace, repo: str, out_dir: str,
     return 0
 
 
-def _run_build(arguments: argparse.Namespace) -> int:
-    os.environ["AGENT_REPO"] = repo = os.path.abspath(arguments.repo)
+def _run_build(arguments: Arguments) -> int:
+    os.environ["AGENT_REPO"] = repo = os.path.abspath(arguments.repo_root)
     _apply_config(arguments, repo)
-    out_dir = arguments.out
+    out_dir = arguments.out_dir
 
     if not os.path.isdir(repo):
         print(f"framework_map: {repo} is not a directory", file=sys.stderr)
@@ -1366,7 +1480,7 @@ def _run_build(arguments: argparse.Namespace) -> int:
     return _build_command(arguments, repo, out_dir, stamp_now)
 
 
-def _dispatch(arguments: argparse.Namespace) -> int:
+def _dispatch(arguments: Arguments) -> int:
     problem = _checked_arguments(arguments)
     if problem is not None:
         return problem
@@ -1387,6 +1501,6 @@ def main() -> int:
     argv = sys.argv[1:]
     if "--effects" in effects.flags_in(argv, effects.option_strings(arg_parser)):
         return _effects_command(arg_parser, argv)
-    arguments = arg_parser.parse_args()
-    arguments.repo = _resolve_repo(arguments.repo, arguments.out)
+    arguments = arg_parser.parse_args(namespace=Arguments())
+    arguments.repo_root = _resolve_repo(arguments.repo, arguments.out_dir)
     return _dispatch(arguments)

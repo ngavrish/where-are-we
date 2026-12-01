@@ -15,4 +15,5 @@ class Ctx:
     read: Read
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "code_files", tuple(self.code_files))
+        files: tuple[str, ...] = tuple(self.code_files)
+        object.__setattr__(self, "code_files", files)

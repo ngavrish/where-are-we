@@ -18,6 +18,14 @@ from where_are_we.model import AskLogSummary, JsonObject, JsonValue, SessionSumm
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
+
+class _Arguments(argparse.Namespace):
+    sessions: str | None
+    since: str | None
+    json: bool
+    ask_log: str | None
+
+
 _SEARCH_COMMAND = re.compile(
     r"^(?:cd\s+\S+\s*&&\s*)?(grep|rg|find|ls|ag|ack|fd|tree)\b"
 )
@@ -241,7 +249,7 @@ def main(argv: list[str] | None = None) -> int:
         help="print the size of every map answer logged under DIR/.wawe-ask.log "
              "instead: n, median/p95/max tokens, and how many came from each tool",
     )
-    arguments = parser.parse_args(argv)
+    arguments = parser.parse_args(argv, namespace=_Arguments())
 
     if arguments.ask_log:
         summary = ask_log_summary(os.path.join(arguments.ask_log, ".wawe-ask.log"))

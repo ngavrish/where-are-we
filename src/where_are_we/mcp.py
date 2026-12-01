@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import os
 import sys
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TextIO
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -40,7 +40,7 @@ from where_are_we.ask import (
     unreached_answer,
 )
 from where_are_we.graph import UNREACHED_LIMIT
-from where_are_we.model import SURVIVABLE_FAILURES
+from where_are_we.model import SURVIVABLE_FAILURES, parse_json
 
 PROTOCOL = "2024-11-05"
 
@@ -477,16 +477,18 @@ class _BadParams(Exception):
 
 
 def _reply(outcome: JsonObject, ident: JsonValue) -> None:
-    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": ident,
-                                 "result": outcome}) + "\n")
-    sys.stdout.flush()
+    stdout: TextIO = sys.stdout
+    envelope: dict[str, JsonValue] = {"jsonrpc": "2.0", "id": ident, "result": outcome}
+    stdout.write(json.dumps(envelope) + "\n")
+    stdout.flush()
 
 
 def _reply_error(code: int, message: str, ident: JsonValue) -> None:
-    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": ident,
-                                 "error": {"code": code,
-                                           "message": message}}) + "\n")
-    sys.stdout.flush()
+    stdout: TextIO = sys.stdout
+    envelope: dict[str, JsonValue] = {"jsonrpc": "2.0", "id": ident,
+                                      "error": {"code": code, "message": message}}
+    stdout.write(json.dumps(envelope) + "\n")
+    stdout.flush()
 
 
 def _text_argument(arguments: JsonObject, field: str) -> str | list[str] | None:
@@ -803,13 +805,15 @@ def _dispatch(out_dir: str, map_path: str, method: JsonValue, ident: JsonValue, 
 def serve(out_dir: str) -> int:
     map_path = os.path.join(out_dir, "framework_map.md")
 
+    stdin: TextIO = sys.stdin
+    stdout: TextIO = sys.stdout
     try:
-        for raw_line in sys.stdin:
+        for raw_line in stdin:
             text_line = raw_line.strip()
             if not text_line:
                 continue
             try:
-                request: JsonValue = json.loads(text_line)
+                request = parse_json(text_line)
             except ValueError:
                 continue
             if not isinstance(request, dict):
@@ -828,6 +832,6 @@ def serve(out_dir: str) -> int:
                 _reply_error(-32603, str(exc), ident)
     except BrokenPipeError:
         devnull = os.open(os.devnull, os.O_WRONLY)
-        os.dup2(devnull, sys.stdout.fileno())
+        os.dup2(devnull, stdout.fileno())
         os.close(devnull)
     return 0

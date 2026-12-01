@@ -11,11 +11,16 @@ from where_are_we._mapper.walk import _write_atomic
 from where_are_we.ask import BRIEF_NAME, _blocks, fit_lines, is_row, map_heads, map_text
 from where_are_we.model import (
     CountByName,
+    FeatureEntry,
+    FeatureLink,
     FileCost,
+    JsonObject,
     MapDocument,
     MeasuredFile,
     SectionCost,
     TokenCounter,
+    descending_value_length,
+    load_json,
 )
 
 VOCAB_CAP = int(os.getenv("WAWE_VOCAB", "0")) or 10 ** 9
@@ -424,7 +429,7 @@ def brief(map_doc: MapDocument) -> str:
     feature_links = map_doc["feature_links"]
     if feature_links:
         lines += ["", "## Which feature is served by which modules", ""]
-        for path, link in sorted(feature_links.items(), key=lambda kv_pair: -len(kv_pair[1]["step_modules"]))[:20]:
+        for path, link in sorted(feature_links.items(), key=_step_module_count)[:20]:
             if not link["step_modules"]:
                 continue
             lines.append(f"- `{os.path.basename(path)}` → steps: "
@@ -799,13 +804,13 @@ def brief(map_doc: MapDocument) -> str:
             lines.append("")
 
     lines += ["", "## Step modules, largest first", ""]
-    for path, texts in sorted(map_doc["steps"].items(), key=lambda pair: -len(pair[1]))[:40]:
+    for path, texts in sorted(map_doc["steps"].items(), key=descending_value_length)[:40]:
         symbols_entry = map_doc["symbols"].get(path)
         extra = ""
         if symbols_entry and symbols_entry["constants"]:
             extra += " · consts: " + ", ".join(symbols_entry["constants"][:6])
         lines.append(f"- `{path}` — {len(texts)} steps{extra}")
-    feats = sorted(map_doc["features"].items(), key=lambda key_value: -len(key_value[1]["scenarios"]))[:12]
+    feats = sorted(map_doc["features"].items(), key=_scenario_count)[:12]
     if feats:
         lines += ["", "## Biggest feature files (scenario line numbers are in the full map)", ""]
         for path, file_path in feats:
@@ -879,7 +884,7 @@ def pointer(map_path: str, brief_path: str = "", changed: list[str] | None = Non
     try:
         with open(os.path.join(os.path.dirname(map_path) or ".",
                                "framework_map.json"), encoding="utf-8") as handle:
-            loaded_map = json.load(handle)
+            loaded_map = load_json(handle)
         counts = loaded_map.get("counts") if isinstance(loaded_map, dict) else None
         suite = isinstance(counts, dict) and bool(counts.get("step_modules") or counts.get("features"))
     except (OSError, ValueError):
@@ -980,7 +985,7 @@ def ctags(map_doc: MapDocument, out_dir: str = "") -> str:
             if isinstance(end, int):
                 map_row += f"\tend:{end}"
             map_rows.add(map_row)
-    lines = list(CTAGS_HEADER) + sorted(map_rows, key=lambda outcome: outcome.encode("utf-8"))
+    lines = list(CTAGS_HEADER) + sorted(map_rows, key=_utf8_bytes)
     return "\n".join(lines) + "\n"
 
 
@@ -1039,6 +1044,38 @@ def _token_counter() -> TokenCounter | None:
         return None
 
 
+def _utf8_bytes(map_row: str) -> bytes:
+    return map_row.encode("utf-8")
+
+
+def _largest_first(section_cost: SectionCost) -> tuple[int, str]:
+    return -section_cost["bytes"], section_cost["section"]
+
+
+def _step_module_count(pair: tuple[str, FeatureLink]) -> int:
+    return -len(pair[1]["step_modules"])
+
+
+def _scenario_count(pair: tuple[str, FeatureEntry]) -> int:
+    return -len(pair[1]["scenarios"])
+
+
+def _measured_json(measured_file: MeasuredFile) -> JsonObject:
+    return {"file": measured_file["file"], "bytes": measured_file["bytes"],
+            "header_bytes": measured_file["header_bytes"], "section_bytes": measured_file["section_bytes"],
+            "sections": measured_file["sections"], "counted": measured_file["counted"]}
+
+
+def _section_json(section_cost: SectionCost) -> JsonObject:
+    section_json: JsonObject = {"section": section_cost["section"], "rows": section_cost["rows"],
+                                "bytes": section_cost["bytes"]}
+    if "file" in section_cost:
+        section_json["file"] = section_cost["file"]
+    if "tokens" in section_cost:
+        section_json["tokens"] = section_cost["tokens"]
+    return section_json
+
+
 def cost(map_path: str, threshold: int = 0, *, as_json: bool = False) -> str:
     files, sections = map_costs(map_path)
 
@@ -1052,9 +1089,9 @@ def cost(map_path: str, threshold: int = 0, *, as_json: bool = False) -> str:
     total_tokens = sum(outcome["tokens"] for outcome in sections)
 
     shown = sorted((outcome for outcome in sections if outcome["bytes"] >= threshold),
-                   key=lambda outcome: (-outcome["bytes"], outcome["section"]))
+                   key=_largest_first)
     hidden = len(sections) - len(shown)
-    total = {"sections": len(sections), "rows": sum(outcome["rows"] for outcome in sections),
+    total: JsonObject = {"sections": len(sections), "rows": sum(outcome["rows"] for outcome in sections),
              "bytes": total_bytes, "tokens": total_tokens}
     kept = {id(completed) for completed in sections}
     measured = [MeasuredFile(file=error["file"], bytes=error["bytes"],
@@ -1064,19 +1101,19 @@ def cost(map_path: str, threshold: int = 0, *, as_json: bool = False) -> str:
                              counted=sum(1 for outcome in error["sections"] if id(outcome) in kept))
                 for error in files]
     if as_json:
-        return json.dumps({
+        payload: JsonObject = {
             "schema": COST_SCHEMA,
             "map": map_path,
-            "measured": measured,
+            "measured": [_measured_json(measured_file) for measured_file in measured],
             "tokens": {"label": label,
                        "bytes_per_token": BYTES_PER_TOKEN if counter is None else None},
             "threshold": threshold,
             "header_bytes": sum(error["header_bytes"] for error in files),
             "hidden": hidden,
-            "sections": [{entry_key: entry_value for entry_key, entry_value in reply.items() if entry_key != "text"}
-                         for reply in shown],
+            "sections": [_section_json(reply) for reply in shown],
             "total": total,
-        }, indent=2) + "\n"
+        }
+        return json.dumps(payload, indent=2) + "\n"
 
     how = (f"tokens are an estimate: bytes / {BYTES_PER_TOKEN}, since no "
            "installed extra carries a tokenizer."
@@ -1124,12 +1161,13 @@ def export(map_path: str) -> str:
 
     try:
         with open(os.path.join(out_dir, "framework_map.json"), encoding="utf-8") as handle:
-            exported_map = json.load(handle)
+            exported_map = load_json(handle)
     except (OSError, ValueError):
         exported_map = None
     indexed: CountByName = {}
-    if isinstance(exported_map, dict) and isinstance(exported_map.get("indexed"), dict):
-        indexed = exported_map["indexed"]
+    exported_indexed = exported_map.get("indexed") if isinstance(exported_map, dict) else None
+    if isinstance(exported_indexed, dict):
+        indexed = {role: count for role, count in exported_indexed.items() if isinstance(count, int)}
     try:
         with open(os.path.join(out_dir, BRIEF_NAME), encoding="utf-8") as handle:
             brief_text = handle.read()

@@ -11,9 +11,11 @@ _FROM_CLI = frozenset(("init_manifest", "main"))
 
 def __getattr__(symbol_name: str) -> object:
     if symbol_name in _FROM_CLI:
-        return getattr(importlib.import_module("where_are_we.cli"), symbol_name)
+        exported: object = getattr(importlib.import_module("where_are_we.cli"), symbol_name)
+        return exported
     raise AttributeError(f"module {__name__!r} has no attribute {symbol_name!r}")
 
 
 def __dir__() -> list[str]:
-    return sorted(set(globals()) | _FROM_CLI)
+    module_names: dict[str, object] = globals()
+    return sorted(set(module_names) | _FROM_CLI)

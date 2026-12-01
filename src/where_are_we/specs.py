@@ -50,7 +50,8 @@ def fetch(command: str, lookup_key: str, timeout: int = 60,
             os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
         proc.communicate()
         return {"key": lookup_key, "error": f"the tracker did not answer in {timeout}s"}
-    if proc.returncode != 0:
+    exit_status: int = proc.returncode
+    if exit_status != 0:
         return {"key": lookup_key, "error": (stderr or stdout).strip()[:300]}
     try:
         fetched: JsonValue = json.loads(stdout)

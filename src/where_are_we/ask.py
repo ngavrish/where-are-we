@@ -65,7 +65,15 @@ from where_are_we.graph import FORMATS as AFFECTED_FORMATS
 from where_are_we.graph import HEADS as AFFECTED_HEADS
 from where_are_we.graph import NAMES as AFFECTED_NAMES
 from where_are_we.graph import load as load_map
-from where_are_we.model import AskLogRow, LinesByFile, MapDocument, QueryDocument, Span
+from where_are_we.model import (
+    AskLogRow,
+    LinesByFile,
+    MapDocument,
+    QueryDocument,
+    Span,
+    findall_texts,
+    group_text,
+)
 
 RANK_LIMIT = _rank_graph.TOP
 
@@ -84,6 +92,7 @@ _DEF_ROW = re.compile(r"^- `([^`]+)`")
 
 type _Block = tuple[str, list[str]]
 type _Scored = tuple[float, str, list[str]]
+type _DeclaredSite = tuple[str, int, int | None, str, str]
 type _GraphBlocks = tuple[tuple[str, str, int], ...]
 type _HandleAt = Callable[[int], str]
 type _HandleFor = Callable[[str], _HandleAt]
@@ -262,12 +271,12 @@ def _group_dirs(map_rows: list[str]) -> list[str]:
             collected.append(map_rows[index])
             index += 1
             continue
-        dir_name = match.group(1)
+        dir_name = group_text(match, 1)
         run = [match]
         inner_index = index + 1
         while inner_index < len(map_rows):
             number = _ROW_PATH.match(map_rows[inner_index])
-            if not number or number.group(1) != dir_name:
+            if not number or group_text(number, 1) != dir_name:
                 break
             run.append(number)
             inner_index += 1
@@ -276,7 +285,7 @@ def _group_dirs(map_rows: list[str]) -> list[str]:
             index += 1
             continue
         collected.append(f"- `{dir_name}`")
-        collected += [f"  - `{outcome.group(2)}`{outcome.group(3)}" for outcome in run]
+        collected += [f"  - `{group_text(outcome, 2)}`{group_text(outcome, 3)}" for outcome in run]
         index = inner_index
     return collected
 
@@ -377,11 +386,19 @@ _BM25_K1 = 1.5
 _BM25_B = 0.75
 
 
+def _descending_rounded_score(scored_block: _Scored) -> float:
+    return -round(scored_block[0], 2)
+
+
+def _innermost_order(site_row: _DeclaredSite) -> tuple[int, int | None, str, str]:
+    return (-site_row[1], site_row[2], site_row[4], site_row[0])
+
+
 def _rank(blocks: list[_Block], terms: Sequence[str],
           half: Collection[str] = ()) -> list[_Scored]:
     docs: list[tuple[str, list[str], collections.Counter[str], int]] = []
     for heading, body_text in blocks:
-        words = re.findall(r"[a-z][a-z_]{1,}",
+        words = findall_texts(r"[a-z][a-z_]{1,}",
                            (heading + "\n" + "\n".join(body_text)).lower())
         docs.append((heading, body_text, collections.Counter(words), len(words)))
     number = len(docs)
@@ -410,7 +427,7 @@ def _rank(blocks: list[_Block], terms: Sequence[str],
         if any(token_text in heading.lower() for token_text in terms):
             score *= 1.6
         collected.append((score, heading, body_text))
-    collected.sort(key=lambda element: -round(element[0], 2))
+    collected.sort(key=_descending_rounded_score)
     return collected
 
 
@@ -766,7 +783,7 @@ def _callers_block(map_path: str, words: str, room: int) -> str:
                               "framework_map.json")
     terms: list[str] = []
     visited: set[str] = set()
-    for word in re.split(r"[\s,]+", words):
+    for word in findall_texts(r"[^\s,]+", words):
         if len(word) > 1 and word not in visited:
             visited.add(word)
             terms.append(word)
@@ -803,7 +820,7 @@ def _also_matched(def_block: str, section_chunks: list[str], terms: list[str],
             match = _DEF_ROW.match(text_line)
             if not match:
                 continue
-            name_low = match.group(1).lower()
+            name_low = group_text(match, 1).lower()
             if all(item_text in name_low for item_text in terms) or any(text_item == name_low for text_item in terms):
                 continue
             credit(name_low)
@@ -859,7 +876,7 @@ _KEPT_KINDS = frozenset(("defs",))
 
 
 def _handle_kinds(blocks: list[str]) -> set[str]:
-    return set(_HANDLE_KIND.findall("\n\n".join(blocks))) & _KEPT_KINDS
+    return set(findall_texts(_HANDLE_KIND, "\n\n".join(blocks))) & _KEPT_KINDS
 
 
 def _assemble(map_path: str, terms: list[str], expanded: list[str], candidates: list[str],
@@ -909,12 +926,12 @@ def ask(map_path: str, words: str, limit: int = 12000, files: Sequence[str] = ()
     except OSError as exc:
         return f"no map at {map_path}: {exc}"
 
-    terms = [word.lower() for word in re.split(r"[\s,]+", words) if len(word) > 1]
+    terms = [word.lower() for word in findall_texts(r"[^\s,]+", words) if len(word) > 1]
     if not terms:
         return "ask what?"
     expanded = _expand(terms)
     half = set(expanded) - set(terms)
-    candidates = list(dict.fromkeys(token_text for token_text in expanded if token_text not in terms))
+    candidates = list(dict.fromkeys((token_text for token_text in expanded if token_text not in terms), True))
     note_room = len(f"(also matched: {', '.join(candidates)})") + 2 if candidates else 0
     scope = _scope(map_path, files)
 
@@ -940,7 +957,7 @@ def ask(map_path: str, words: str, limit: int = 12000, files: Sequence[str] = ()
             pass
         return f"no match for {words!r}.{looked}"
 
-    scored.sort(key=lambda element: -round(element[0], 2))
+    scored.sort(key=_descending_rounded_score)
     room = limit - note_room
     arguments = (map_path, terms, expanded, candidates, words)
     built = _assemble(*arguments, scored=scored, room=room, hold=0, scope=scope)
@@ -969,7 +986,7 @@ def _stale(reason: str) -> str:
 
 def _handle_words(field: str) -> tuple[str, list[str], list[str], list[str]]:
     words = _decode(field)
-    terms = [word.lower() for word in re.split(r"[\s,]+", words) if len(word) > 1]
+    terms = [word.lower() for word in findall_texts(r"[^\s,]+", words) if len(word) > 1]
     if not terms:
         return words, [], [], []
     expanded = _expand(terms)
@@ -981,7 +998,7 @@ def _ranked(map_path: str, expanded: list[str], terms: list[str]) -> list[_Score
     content = map_text(map_path)
     blocks = [(heading, block_text) for heading, block_text in _blocks(content) if heading.strip() != "## Defined here"]
     scored = _rank(blocks, expanded, set(expanded) - set(terms))
-    scored.sort(key=lambda element: -round(element[0], 2))
+    scored.sort(key=_descending_rounded_score)
     return scored
 
 
@@ -1320,7 +1337,7 @@ def file_list(entry_value: str | list[str] | tuple[str, ...] | None,
         given = [entry_value]
     collected: list[str] = []
     for chunk in given:
-        for raw_part in re.split(r"[,\n]", chunk):
+        for raw_part in findall_texts(r"[^,\n]+", chunk):
             piece = raw_part.strip()
             if piece and piece not in collected:
                 collected.append(piece)
@@ -1340,7 +1357,7 @@ def rank_lines(map_path: str, files: Sequence[str] = (),
                words: str | Sequence[str] = (), limit: int = RANK_LIMIT) -> str:
     word_pieces = [words] if isinstance(words, str) else words
     wanted_words = [word for piece in (word_pieces or ())
-                    for word in re.split(r"[\s,]+", str(piece)) if word]
+                    for word in findall_texts(r"[^\s,]+", str(piece)) if word]
     path = os.path.join(os.path.dirname(map_path) or ".", "framework_map.json")
     try:
         payload = _load_document(path)
@@ -1449,10 +1466,13 @@ def _at_definition(map_path: str, target: str) -> _Definition:
                 f"(nothing in this map is declared in {', '.join(files)})")
     holding = sorted((section for section in here
                       if section[2] is not None and section[1] <= text_line <= section[2]),
-                     key=lambda string_item: (-string_item[1], string_item[2], string_item[4], string_item[0]))
+                     key=_innermost_order)
     if not holding:
-        near = sorted(here, key=lambda string_item: (abs(string_item[1] - text_line), string_item[1] > text_line,
-                                            string_item[0], string_item[1], string_item[4]))[:3]
+        def nearest_order(site_row: _DeclaredSite) -> tuple[int, bool, str, int, str]:
+            return (abs(site_row[1] - text_line), site_row[1] > text_line,
+                    site_row[0], site_row[1], site_row[4])
+
+        near = sorted(here, key=nearest_order)[:3]
         answer = (f"no definition encloses {wanted}:{text_line} (nearest: "
                   + ", ".join(f"{string_item[4]} " + _site({"file": string_item[0], "start": string_item[1],
                                                   "end": string_item[2], "kind": string_item[3]})
@@ -1545,11 +1565,11 @@ def _ungroup_dirs(lines: list[str]) -> list[str]:
     for text_line in lines:
         heading = _GROUPED_HEAD.match(text_line)
         if heading:
-            directory = heading.group(1)
+            directory = group_text(heading, 1)
             continue
         map_row = _GROUPED_ROW.match(text_line) if directory else None
         if map_row:
-            collected.append(f"- `{directory}{map_row.group(1)}`{map_row.group(2)}")
+            collected.append(f"- `{directory}{group_text(map_row, 1)}`{group_text(map_row, 2)}")
             continue
         directory = None
         collected.append(text_line)
@@ -1758,7 +1778,10 @@ def _left_line(block: str, map_rows: list[str], handle_for: _HandleFor) -> str:
 def _left_out(short: list[str], lines: dict[str, list[str]], handle_for: _HandleFor,
               room: int, first: str = "") -> list[str]:
     kept: list[str] = []
-    order = sorted(short, key=lambda block_text: block_text != first)
+    def not_first(block_text: str) -> bool:
+        return block_text != first
+
+    order = sorted(short, key=not_first)
     for block in order:
         text_line = _left_line(block, lines[block], handle_for)
         cost = len(text_line) + (1 if kept else 0)

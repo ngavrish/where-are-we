@@ -27,6 +27,8 @@ from where_are_we.model import (
     MapDocument,
     ParseCacheDocument,
     ParseCacheEntry,
+    load_json,
+    parse_json,
 )
 
 SKIP_DIRS = {".git", ".venv", "node_modules", "__pycache__", ".runs"}
@@ -171,7 +173,7 @@ def _parse_cache_entry(stored: JsonValue) -> ParseCacheEntry | None:
 def _load_parse_cache(out_dir: str) -> None:
     try:
         with open(os.path.join(out_dir, _PARSE_CACHE_FILE), encoding="utf-8") as handle:
-            document = _object_or_empty(json.load(handle))
+            document = _object_or_empty(load_json(handle))
         hashes: dict[str, FileHashEntry] = {}
         for entry_key, stored_hash in _object_section(document, "hashes").items():
             hash_entry = _file_hash_entry(stored_hash)
@@ -716,7 +718,7 @@ def _manifest(repo: str) -> JsonObject:
     if os.path.exists(path):
         try:
             with open(path, encoding="utf-8") as handle:
-                return _object_or_empty(json.load(handle))
+                return _object_or_empty(load_json(handle))
         except (OSError, ValueError):
             return {}
     for symbol_name in ("README.md", "readme.md", "docs/README.md"):
@@ -727,7 +729,7 @@ def _manifest(repo: str) -> JsonObject:
         match = re.search(r"```framework-map\s*(.+?)```", body_text, re.DOTALL)
         if match:
             try:
-                return _object_or_empty(json.loads(match.group(1)))
+                return _object_or_empty(parse_json(match.group(1)))
             except ValueError:
                 return {}
     return {}

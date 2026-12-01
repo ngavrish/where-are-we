@@ -4,15 +4,20 @@ from __future__ import annotations
 import argparse
 import collections
 import hashlib
+import importlib
 import json
 import os
 import re
 import sys
-from typing import TYPE_CHECKING, NamedTuple
+from collections.abc import Callable, Iterator, Sequence
+from functools import partial
+from typing import NamedTuple, Protocol, TypedDict
 
 from where_are_we import ask as _ask
 from where_are_we import mapper as _mapper
 from where_are_we import mcp as _mcp
+from where_are_we._mapper.declare import TsNode, _tree_sitter
+from where_are_we._mapper.walk import AST_LIMIT, _slurp
 from where_are_we.model import (
     AgentOutcome,
     AgentQuestion,
@@ -29,24 +34,53 @@ from where_are_we.model import (
     JsonObject,
     JsonValue,
     ToolArguments,
+    findall_texts,
 )
 
-if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator, Sequence
 
-    from anthropic.types import MessageParam, ToolResultBlockParam
+class ContentBlock(Protocol):
+    def model_dump(self) -> JsonObject: ...
 
-    from where_are_we._mapper.declare import TsNode
 
+class ToolResultBlock(TypedDict):
+    type: str
+    tool_use_id: str
+    content: str
+
+
+class AgentMessage(TypedDict):
+    role: str
+    content: str | list[ContentBlock] | list[ToolResultBlock]
+
+
+class TokenUsage(Protocol):
+    input_tokens: int | None
+    output_tokens: int | None
+
+
+class AgentResponse(Protocol):
+    usage: TokenUsage | None
+    content: list[ContentBlock]
+
+
+class MessagesApi(Protocol):
+    def create(self, *, model: str, max_tokens: int, system: str, tools: list[JsonObject],
+               messages: list[AgentMessage]) -> AgentResponse: ...
+
+
+class AnthropicClient(Protocol):
+    messages: MessagesApi
+
+
+class AnthropicModule(Protocol):
+    Anthropic: Callable[[], AnthropicClient]
+
+
+anthropic_module: AnthropicModule | None
 try:
-    import anthropic
+    anthropic_module = importlib.import_module("anthropic")
 except ImportError:
-    ANTHROPIC_AVAILABLE = False
-else:
-    ANTHROPIC_AVAILABLE = True
-
-from where_are_we._mapper.declare import _tree_sitter
-from where_are_we._mapper.walk import AST_LIMIT, _slurp
+    anthropic_module = None
 
 ANTHROPIC_API_KEY = os.environ.get("ANTHROPIC_API_KEY", "")
 
@@ -106,7 +140,7 @@ def row_set(answer: str) -> set[str]:
 
 
 def handles(answer: str) -> list[str]:
-    return list(dict.fromkeys(_HANDLE.findall(answer)))
+    return list(dict.fromkeys(findall_texts(_HANDLE, answer), True))
 
 
 def _chaseable(handle: str) -> bool:
@@ -115,11 +149,15 @@ def _chaseable(handle: str) -> bool:
 
 
 def _distinctive(phrase: str, frequency: collections.Counter[str]) -> str:
-    words = [word for word in re.split(r"[^A-Za-z0-9_]+", phrase.lower())
+    words = [word for word in findall_texts(r"[A-Za-z0-9_]+", phrase.lower())
              if len(word) > 1 and word not in _STOPWORDS]
     if not words:
         return ""
-    return min(words, key=lambda word_text: (frequency[word_text], -len(word_text), word_text))
+
+    def rarest_first(word_text: str) -> tuple[int, int, str]:
+        return (frequency[word_text], -len(word_text), word_text)
+
+    return min(words, key=rarest_first)
 
 
 def _longest_word(heading: str) -> str:
@@ -194,8 +232,12 @@ def question_pool(out_dir: str) -> dict[str, list[str]]:
     return {kind: sorted(words) for kind, words in pool.items()}
 
 
+def _shuffle_digest[Shuffled](seed: int, shuffled_item: Shuffled) -> bytes:
+    return hashlib.sha256(f"{seed}:{shuffled_item!r}".encode()).digest()
+
+
 def _shuffled[Shuffled](item_list: list[Shuffled], seed: int) -> list[Shuffled]:
-    return sorted(item_list, key=lambda shuffled_item: hashlib.sha256(f"{seed}:{shuffled_item!r}".encode()).digest())
+    return sorted(item_list, key=partial(_shuffle_digest, seed))
 
 
 def _chase(map_path: str, answer: str, budget: int, max_calls: int) -> tuple[set[str], int, bool]:
@@ -951,13 +993,11 @@ def _scored(answer: str, expected: list[str]) -> bool:
     return all(str(error) in answer for error in expected)
 
 
-def _tool_arguments(raw_input: object) -> ToolArguments:
+def _tool_arguments(raw_input: JsonValue | None) -> ToolArguments:
     arguments: ToolArguments = {}
     if not isinstance(raw_input, dict):
         return arguments
     for argument_name, argument_value in raw_input.items():
-        if not isinstance(argument_name, str):
-            continue
         if argument_value is None or isinstance(argument_value, (str, int)):
             arguments[argument_name] = argument_value
         elif isinstance(argument_value, list) and all(isinstance(list_element, str) for list_element in argument_value):
@@ -968,10 +1008,10 @@ def _tool_arguments(raw_input: object) -> ToolArguments:
 type Arm = tuple[str, list[JsonObject], Callable[[str, ToolArguments], str]]
 
 
-def _one_arm(client: anthropic.Anthropic, model: str, tools: list[JsonObject],
+def _one_arm(client: AnthropicClient, model: str, tools: list[JsonObject],
              run_tool: Callable[[str, ToolArguments], str], question: AgentQuestion,
              *, max_turns: int) -> AgentOutcome:
-    messages: list[MessageParam] = [{"role": "user", "content": question["question"]}]
+    messages: list[AgentMessage] = [{"role": "user", "content": question["question"]}]
     tokens_in = tokens_out = calls = 0
     content = ""
     for _ in range(max_turns):
@@ -979,20 +1019,21 @@ def _one_arm(client: anthropic.Anthropic, model: str, tools: list[JsonObject],
             model=model, max_tokens=4096, system=_SYSTEM,
             tools=tools, messages=messages,
         )
-        usage = getattr(response, "usage", None)
-        tokens_in += getattr(usage, "input_tokens", 0) or 0
-        tokens_out += getattr(usage, "output_tokens", 0) or 0
-        content = "\n".join(block.text for block in response.content
-                         if getattr(block, "type", "") == "text")
-        uses = [block_text for block_text in response.content if getattr(block_text, "type", "") == "tool_use"]
+        usage = response.usage
+        if usage is not None:
+            tokens_in += usage.input_tokens or 0
+            tokens_out += usage.output_tokens or 0
+        dumped_blocks = [block.model_dump() for block in response.content]
+        content = "\n".join(str(block.get("text")) for block in dumped_blocks if block.get("type") == "text")
+        uses = [block for block in dumped_blocks if block.get("type") == "tool_use"]
         if not uses:
             break
         messages.append({"role": "assistant", "content": response.content})
-        result_list: list[ToolResultBlockParam] = []
+        result_list: list[ToolResultBlock] = []
         for use in uses:
             calls += 1
-            body_text = run_tool(use.name, _tool_arguments(use.input))
-            result_list.append({"type": "tool_result", "tool_use_id": use.id,
+            body_text = run_tool(str(use.get("name")), _tool_arguments(use.get("input")))
+            result_list.append({"type": "tool_result", "tool_use_id": str(use.get("id")),
                             "content": body_text[:20000] or "(empty)"})
         messages.append({"role": "user", "content": result_list})
     return AgentOutcome(answer=content, correct=_scored(content, question["expected"]),
@@ -1006,7 +1047,7 @@ def run_agent(out_dir: str, repo: str, number: int, seed: int, model: str,
               "ANTHROPIC_API_KEY in the environment and run it again. Nothing "
               "was sent.", file=sys.stderr)
         return 2
-    if not ANTHROPIC_AVAILABLE:
+    if anthropic_module is None:
         print("wawe-eval --agent needs the anthropic package, which the core "
               "does not depend on: pip install 'where-are-we[eval-agent]'.",
               file=sys.stderr)
@@ -1018,7 +1059,7 @@ def run_agent(out_dir: str, repo: str, number: int, seed: int, model: str,
               "definitions, callers, tags or routes.", file=sys.stderr)
         return 2
 
-    client = anthropic.Anthropic()
+    client = anthropic_module.Anthropic()
     arms: tuple[Arm, ...] = (
         ("map", _map_tools(), lambda symbol_name, arguments: _run_map_tool(symbol_name, arguments, out_dir)),
         ("grep", _GREP_TOOLS, lambda entry_name, argument_list: _run_grep_tool(entry_name, argument_list, repo)),
@@ -1080,6 +1121,24 @@ def _write_agent_json(json_path: str, model: str, out_dir: str, repo: str,
     return summaries
 
 
+class EvalArguments(argparse.Namespace):
+    map: str | None
+    output_dir: str | None
+    questions: int
+    budgets: str
+    seed: int
+    tool: str
+    assert_from: int
+    max_more: int
+    json: bool
+    graph: bool
+    agent: bool
+    repo: str | None
+    model: str
+    agent_json: str
+    max_turns: int
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="wawe-eval",
@@ -1088,7 +1147,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--map", default=None, metavar="OUT_DIR",
                         help="the directory holding framework_map.md/.json")
-    parser.add_argument("--out", default=None, metavar="OUT_DIR",
+    parser.add_argument("--out", dest="output_dir", default=None, metavar="OUT_DIR",
                         help="same as --map, spelled the way --agent's brief spells it")
     parser.add_argument("--questions", type=int, default=100,
                         help="how many questions to ask (default 100)")
@@ -1096,7 +1155,7 @@ def main(argv: list[str] | None = None) -> int:
                         help="comma separated byte budgets (default 350,1500,12000)")
     parser.add_argument("--seed", type=int, default=0,
                         help="seed for the question sample (default 0)")
-    parser.add_argument("--tool", default="ask", choices=["ask", "context"],
+    parser.add_argument("--tool", default="ask", choices=("ask", "context"),
                         help="which budgeted answer to measure: ask, or "
                              "context, which composes five of them and cuts "
                              "each block by the same rules (default ask). "
@@ -1129,9 +1188,9 @@ def main(argv: list[str] | None = None) -> int:
                         help="where --agent writes its rows (default eval-agent.json)")
     parser.add_argument("--max-turns", type=int, default=12,
                         help="tool call rounds per question in --agent (default 12)")
-    arguments = parser.parse_args(argv)
+    arguments = parser.parse_args(argv, namespace=EvalArguments())
 
-    out_dir = arguments.map or arguments.out
+    out_dir = arguments.map or arguments.output_dir
     if not out_dir:
         parser.error("--map (or --out) is required: the directory holding the map")
     if not os.path.exists(os.path.join(out_dir, "framework_map.md")):

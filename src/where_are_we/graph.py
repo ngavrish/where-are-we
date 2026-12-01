@@ -243,8 +243,7 @@ def _next_nodes(index: dict[str, list[XrefRow]], tree_node: FileSymbol, *,
             yield (caller_file, caller_name), map_row
         return
     line_section = sorted(index.get(f"{holder}:{symbol_name}", ()),
-                  key=lambda outcome: (str(outcome.get("object") or ""), outcome.get("line") or 0,
-                                 str(outcome.get("resolution"))))
+                  key=_xref_order)
     for map_row in line_section:
         settled = map_row.get("file")
         for target in ([settled] if settled
@@ -269,6 +268,34 @@ def affected(map_doc: MapDocument, files: Iterable[str],
 
     visited = _climb(map_doc, seeds, depth)
     return _blocks_from(map_doc, root, wanted, depth, visited, subjects=set(subjects))
+
+
+def _xref_order(xref: XrefRow) -> tuple[str, int, str]:
+    return (str(xref.get("object") or ""), xref.get("line") or 0, str(xref.get("resolution")))
+
+
+def _step_order(step: Step) -> tuple[int, str, str, str]:
+    return (step[3], step[0], step[1], step[2])
+
+
+def _scenario_hit_order(scenario_hit: ScenarioHit) -> tuple[str, int, str]:
+    return (scenario_hit[0], scenario_hit[2], scenario_hit[1])
+
+
+def _site_order(site: Span) -> tuple[str, int, str]:
+    return (str(site.get("file")), site.get("start") or 0, str(site.get("kind")))
+
+
+def _measured_site_order(candidate: tuple[Span, int]) -> tuple[int, str, int]:
+    return (candidate[1] - candidate[0]["start"], str(candidate[0].get("file")), candidate[0]["start"])
+
+
+def _file_start_order(symbol_row: tuple[str, str, int]) -> tuple[str, int, str]:
+    return (symbol_row[0], symbol_row[2], symbol_row[1])
+
+
+def _hot_order(hot_row: tuple[float, str, int, str, float, int]) -> tuple[float, str, int, str]:
+    return (-hot_row[0], hot_row[1], hot_row[2], hot_row[3])
 
 
 def _declaration_sites(
@@ -314,7 +341,7 @@ def _steps_reached(map_doc: MapDocument, root: str,
     steps.sort()
 
     by_phrase: dict[str, Step] = {}
-    for phrase, holder, symbol_name, hop in sorted(steps, key=lambda string_item: (string_item[3], *string_item[:3])):
+    for phrase, holder, symbol_name, hop in sorted(steps, key=_step_order):
         lookup_key = _normalise(phrase)[:PHRASE_HEAD]
         if lookup_key:
             by_phrase.setdefault(lookup_key, (phrase, holder, symbol_name, hop))
@@ -401,7 +428,7 @@ def _scenarios(map_doc: MapDocument, root: str, wanted: list[str],
             elif hits:
                 hop, _offset, phrase, holder, func = min(hits)
                 map_rows.append((rel, symbol_name, text_line, _via(phrase, holder, func, hop)))
-    map_rows.sort(key=lambda map_row: (map_row[0], map_row[2], map_row[1]))
+    map_rows.sort(key=_scenario_hit_order)
     return map_rows, unbound
 
 
@@ -784,9 +811,7 @@ def symbol_range(map_doc: MapDocument, symbol_name: str) -> RangeOutcome:
     if not sites:
         collected["problem"] = f"no declaration of {symbol_name!r} in this map"
         return collected
-    ordered = sorted(sites, key=lambda string_item: (str(string_item.get("file")),
-                                           string_item.get("start") or 0,
-                                           str(string_item.get("kind"))))
+    ordered = sorted(sites, key=_site_order)
     collected["sites"] = [(site, "" if site.get("end") is not None
                      else _end_reason(map_doc, site)) for site in ordered]
     collected["unknown"] = sum(1 for site in ordered if site.get("end") is None)
@@ -794,9 +819,7 @@ def symbol_range(map_doc: MapDocument, symbol_name: str) -> RangeOutcome:
                 if (measured_end := measured_site["end"]) is not None]
     if not measured:
         return collected
-    shortest, end = min(measured, key=lambda candidate: (candidate[1] - candidate[0]["start"],
-                                                         str(candidate[0].get("file")),
-                                                         candidate[0]["start"]))
+    shortest, end = min(measured, key=_measured_site_order)
     collected["shortest"] = shortest
     body_text = source.body_lines(map_doc, shortest["file"])
     start = shortest["start"]
@@ -1007,7 +1030,7 @@ def dead(map_doc: MapDocument, limit: int = DEAD_LIMIT) -> DeadOutcome:
                      min(names, key=_readable), start))
 
     by_file: dict[str, list[tuple[str, int]]] = {}
-    for rel, symbol_name, start in sorted(map_rows, key=lambda outcome: (outcome[0], outcome[2], outcome[1])):
+    for rel, symbol_name, start in sorted(map_rows, key=_file_start_order):
         by_file.setdefault(rel, []).append((symbol_name, start))
     files = sorted(by_file.items())
     return DeadOutcome(
@@ -1110,7 +1133,7 @@ def hot(map_doc: MapDocument, limit: int = HOT_LIMIT) -> HotOutcome:
         score = float(map_entry.get("score") or 0.0)
         map_rows.append((score * commits, rel, map_entry.get("line") or 0,
                      str(map_entry.get("name") or ""), score, commits))
-    map_rows.sort(key=lambda outcome: (-outcome[0], outcome[1], outcome[2], outcome[3]))
+    map_rows.sort(key=_hot_order)
     return HotOutcome(rows=map_rows[:limit], held=len(map_rows), limit=limit,
                       churned=len(churn), capped=capped, skipped=skipped,
                       suffixes=", ".join(sorted(reachable)) or "none",
@@ -1177,7 +1200,7 @@ def hot_lines(outcome: HotOutcome, block: str) -> list[str]:
             for product, rel, text_line, symbol_name, score, commits in outcome["rows"]]
 
 
-ENTRY_POINTS = ("main", "__main__", "__init__")
+ENTRY_POINTS: tuple[str, ...] = ("main", "__main__", "__init__")
 
 _TEST_DIRS = ("tests/", "test/", "spec/", "specs/")
 _TEST_NAMES = ("conftest.py",)
@@ -1534,7 +1557,10 @@ def unreached(map_doc: MapDocument, limit: int = UNREACHED_LIMIT) -> UnreachedOu
     for map_row in map_rows:
         keep = order(map_row)[0]
         best[map_row[0]] = min(best.get(map_row[0], keep), keep)
-    map_rows.sort(key=lambda map_row: (best[map_row[0]], map_row[0], *order(map_row)))
+    def best_first(map_row: UnreachedRow) -> tuple[float, str, float, int, str]:
+        return (best[map_row[0]], map_row[0], *order(map_row))
+
+    map_rows.sort(key=best_first)
     outcome["definitions"] = map_rows[:limit]
     outcome["unreached"] = len(map_rows)
     outcome["total"] = total

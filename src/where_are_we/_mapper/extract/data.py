@@ -4,7 +4,7 @@ import re
 
 from where_are_we._mapper.extract.context import Ctx
 from where_are_we._mapper.walk import _lines_matching, _slurp
-from where_are_we.model import Extracted
+from where_are_we.model import Extracted, descending_value_length, findall_groups, findall_texts
 
 
 def datastores(ctx: Ctx) -> Extracted:
@@ -23,7 +23,7 @@ def datastores(ctx: Ctx) -> Extracted:
                         ("nats", r"(?:nats|subject)\.(?:publish|subscribe)\(\s*[\"\']([\w.>*-]{3,40})"),
                         ("pulsar", r"(?:persistent|non-persistent)://([\w./-]{3,60})"),
                         ("mqtt", r"(?:publish|subscribe)\(\s*[\"\']([\w/+#-]{3,40})")):
-            hits = re.findall(pat, body_text)[:8]
+            hits = findall_texts(pat, body_text)[:8]
             if hits:
                 stores.setdefault(keyword, set()).update(hits)
     sorted_stores = {entry_key: sorted(entry_value)[:20] for entry_key, entry_value in stores.items()}
@@ -38,7 +38,7 @@ def db_constraints(ctx: Ctx) -> Extracted:
         body_text = _slurp(os.path.join(repo, rel))
         if not body_text:
             continue
-        matches = re.findall(
+        matches = findall_groups(
             r"(?:CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:IF NOT EXISTS\s+)?([\w.]+)"
             r"|CONSTRAINT\s+([\w.]+)|(?:PRIMARY|FOREIGN)\s+KEY\s*\(([^)]{1,60})\)"
             r"|UNIQUE\s*\(([^)]{1,60})\))", body_text, re.IGNORECASE)[:20]
@@ -87,14 +87,14 @@ def status_codes(ctx: Ctx) -> Extracted:
         body_text = _slurp(os.path.join(repo, rel))
         if not body_text:
             continue
-        codes = re.findall(r"(?:status_code\s*=\s*|status\(|WriteHeader\(|HttpStatus\.|"
+        codes = findall_texts(r"(?:status_code\s*=\s*|status\(|WriteHeader\(|HttpStatus\.|"
                            r"res\.status\(|abort\()\s*(\d{3})", body_text)[:20]
-        codes += re.findall(r"\b(?:return|raise)[^\n]{0,40}?\b(\d{3})\b[^\n]{0,20}(?:Error|Response)",
+        codes += findall_texts(r"\b(?:return|raise)[^\n]{0,40}?\b(\d{3})\b[^\n]{0,20}(?:Error|Response)",
                             body_text)[:10]
         codes = [candidate for candidate in codes if candidate.startswith(("2", "3", "4", "5"))]
         if codes:
             status_codes[rel] = sorted(set(codes))[:12]
-    status_codes = dict(sorted(status_codes.items(), key=lambda pair: -len(pair[1]))[:25])
+    status_codes = dict(sorted(status_codes.items(), key=descending_value_length)[:25])
     return {"status_codes": status_codes}
 
 
@@ -106,11 +106,11 @@ def outbound_calls(ctx: Ctx) -> Extracted:
         body_text = _slurp(os.path.join(repo, rel))
         if not body_text:
             continue
-        urls = re.findall(r"[\"\'`](https?://(?!localhost|127\.0\.0\.1)[\w.:%-]+)(?:/[\w./{}-]*)?[\"\'`]",
+        urls = findall_texts(r"[\"\'`](https?://(?!localhost|127\.0\.0\.1)[\w.:%-]+)(?:/[\w./{}-]*)?[\"\'`]",
                           body_text)[:12]
-        hosts = re.findall(r"(?:host|HOST|BASE_URL|_URL)\W{1,4}[\"\']([\w.-]+\.[a-z]{2,})", body_text)[:8]
+        hosts = findall_texts(r"(?:host|HOST|BASE_URL|_URL)\W{1,4}[\"\']([\w.-]+\.[a-z]{2,})", body_text)[:8]
         both = sorted(set(urls + hosts))
         if both:
             outbound[rel] = both[:10]
-    outbound = dict(sorted(outbound.items(), key=lambda pair: -len(pair[1]))[:25])
+    outbound = dict(sorted(outbound.items(), key=descending_value_length)[:25])
     return {"outbound": outbound}

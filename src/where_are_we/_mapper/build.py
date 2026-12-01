@@ -1,7 +1,6 @@
 
 import ast
 import http.client
-import json
 import os
 import re
 import subprocess
@@ -89,6 +88,10 @@ from where_are_we.model import (
     TicketLink,
     TopicSchema,
     XrefRow,
+    descending_value_length,
+    findall_texts,
+    group_text,
+    parse_json,
 )
 
 CALL_GRAPH_KEYS = 60
@@ -102,6 +105,17 @@ MIN_JACCARD_OVERLAP = 0.8
 MIN_SELECTOR_SHAPES = 3
 MIN_TABLE_COLUMNS = 4
 SETDEFAULT_ARGUMENTS = 2
+
+
+def _capture_pairs(pattern: str, body_text: str, flags: int = 0) -> list[tuple[str, str]]:
+    return [(group_text(matched, 1), group_text(matched, 2)) for matched in re.finditer(pattern, body_text, flags)]
+
+
+def _first_texts(pattern: str, body_text: str, flags: int = 0) -> list[str]:
+    compiled = re.compile(pattern, flags)
+    return [next((captured for captured in (group_text(matched, index) for index in range(1, compiled.groups + 1))
+                  if captured), "")
+            for matched in compiled.finditer(body_text)]
 
 
 def _layer_line(paths: list[str], what: str) -> str:
@@ -178,9 +192,9 @@ def _bound_shapes(tree_node: ast.AST) -> list[tuple[str, str]]:
             collected.append((tree_node.name, "?"))
     elif isinstance(tree_node, ast.Global):
         collected.extend((symbol_name, "?") for symbol_name in tree_node.names)
-    arguments = getattr(tree_node, "args", None)
-    if isinstance(arguments, ast.arguments):
-        positional = list(getattr(arguments, "posonlyargs", [])) + list(arguments.args)
+    if isinstance(tree_node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+        arguments = tree_node.args
+        positional = arguments.posonlyargs + arguments.args
         first = len(positional) - len(arguments.defaults)
         for index, arg in enumerate(positional):
             collected.append((arg.arg, _value_shape(arguments.defaults[index - first])
@@ -203,15 +217,42 @@ def declares_rows(spans: SpansByName) -> list[XrefRow]:
     return collected
 
 
+def _xref_order(outcome: XrefRow) -> tuple[str, str, int, str, str]:
+    return (outcome["subject"], outcome["object"], outcome["line"], outcome["edge"], outcome["resolution"])
+
+
+def _most_seconds_first(pair: tuple[str, ScenarioTally]) -> float:
+    return -pair[1]["total_s"]
+
+
+def _most_similar_first(duplicate: NearDuplicate) -> float:
+    return -duplicate["similarity"]
+
+
+def _slowest_step_first(pair: tuple[str, SlowStep]) -> float:
+    return -pair[1]["avg_s"]
+
+
+def _highest_count_first(pair: tuple[str, int]) -> int:
+    return -pair[1]
+
+
+def _most_calls_first(pair: tuple[str, list[str]]) -> tuple[int, str]:
+    return (-len(pair[1]), pair[0])
+
+
 def sort_xrefs(map_rows: list[XrefRow]) -> list[XrefRow]:
-    return sorted(map_rows, key=lambda outcome: (outcome["subject"], outcome["object"], outcome["line"],
-                                       outcome["edge"], outcome["resolution"]))
+    return sorted(map_rows, key=_xref_order)
 
 
 SELECTOR_SHAPE = re.compile(
     r"""[A-Z_0-9]*(?:XPATH|SELECTOR|LOCATOR|CSS)[A-Z_0-9]*\s*=(?!=)"""
     r"""|data-testid=["'{]"""
     r"""|By\.[A-Z]""")
+
+
+def _name_id(expression: ast.expr) -> str:
+    return expression.id if isinstance(expression, ast.Name) else ""
 
 
 def _http_opener() -> urllib.request.OpenerDirector:
@@ -419,10 +460,10 @@ def build(repo: str, out_dir: str | None = None,
         for index, source_line in enumerate(body_text.splitlines(), 1):
             match = re.match(r"\s*Scenario(?: Outline)?:\s*(.+)$", source_line)
             if match:
-                scenarios.append({"line": index, "name": match.group(1).strip()})
+                scenarios.append({"line": index, "name": group_text(match, 1).strip()})
         features[rel] = {
             "scenarios": scenarios,
-            "tags": sorted(set(re.findall(r"@([\w.-]+)", body_text))),
+            "tags": sorted(set(findall_texts(r"@([\w.-]+)", body_text))),
         }
 
     page_objects = []
@@ -435,7 +476,7 @@ def build(repo: str, out_dir: str | None = None,
             os.path.basename(other_path).lower().endswith(("page.py", "_page.py"))
             or "/pages/" in "/" + rel.lower() or "/page_objects/" in "/" + rel.lower()
             or "/portal_ui/" in "/" + rel.lower()
-            or len(SELECTOR_SHAPE.findall(source_text)) >= MIN_SELECTOR_SHAPES)
+            or len(list(SELECTOR_SHAPE.finditer(source_text))) >= MIN_SELECTOR_SHAPES)
         if looks_like_page and "class " in source_text:
             page_objects.append(rel)
     page_objects = sorted(page_objects)
@@ -452,7 +493,7 @@ def build(repo: str, out_dir: str | None = None,
             body_text = _slurp(path_item)
         except OSError:
             continue
-        for symbol_name in set(re.findall(r"\b([A-Z][A-Z0-9]{1,}_[A-Z0-9_]{2,}|ENV|HEADLESS)\b", body_text)):
+        for symbol_name in set(findall_texts(r"\b([A-Z][A-Z0-9]{1,}_[A-Z0-9_]{2,}|ENV|HEADLESS)\b", body_text)):
             env_names.setdefault(symbol_name, [])
             if rel not in env_names[symbol_name]:
                 env_names[symbol_name].append(rel)
@@ -535,7 +576,7 @@ def build(repo: str, out_dir: str | None = None,
             body_text = _slurp(os.path.join(repo, rel))
         except OSError:
             continue
-        docs[rel] = {"headings": re.findall(r"^#{1,3}\s+(.+)$", body_text, re.MULTILINE)[:30],
+        docs[rel] = {"headings": findall_texts(r"^#{1,3}\s+(.+)$", body_text, re.MULTILINE)[:30],
                      "bytes": len(body_text)}
 
     module_docs: TextByName = {}
@@ -567,7 +608,7 @@ def build(repo: str, out_dir: str | None = None,
             match = re.match(r"\s*(?:Given|When|Then|And|But)\s+(.+)$", source_line)
             if not match:
                 continue
-            phrase = re.sub(r'"[^"]*"', "", match.group(1)).strip().lower()
+            phrase = re.sub(r'"[^"]*"', "", group_text(match, 1)).strip().lower()
             for known, owner in phrase_owner.items():
                 if known and known[:40] and known[:40] in phrase:
                     mods.add(owner)
@@ -596,7 +637,7 @@ def build(repo: str, out_dir: str | None = None,
             source_text = _slurp(os.path.join(repo, page_object_path))
         except OSError:
             continue
-        suite_testids += re.findall(r"data-testid=[\"\']([\w:.-]+)", source_text)
+        suite_testids += findall_texts(r"data-testid=[\"\']([\w:.-]+)", source_text)
     for root in _product_roots():
         if not os.path.isdir(root):
             continue
@@ -605,7 +646,7 @@ def build(repo: str, out_dir: str | None = None,
                 source_text = _slurp(other_path)
             except OSError:
                 continue
-            product_testids += re.findall(r"data-testid=[\"\'{]{1,2}([\w:.-]+)", source_text)
+            product_testids += findall_texts(r"data-testid=[\"\'{]{1,2}([\w:.-]+)", source_text)
         break
     testids: Testids = {"suite": sorted(set(suite_testids))[:400],
                         "product": sorted(set(product_testids))[:400]}
@@ -677,10 +718,10 @@ def build(repo: str, out_dir: str | None = None,
                 source_text = _slurp(other_path)
             except OSError:
                 continue
-            product_routes += re.findall(r"path=[\"\']([/][\w/:-]*)", source_text)
-            product_storage_keys += re.findall(r"localStorage\.(?:get|set|remove)Item\(\s*[\"\'`]([\w.:-]+)", source_text)
-            product_storage_keys += re.findall(r"[\"\'`]([a-z][\w-]{2,}-[\w.-]+)[\"\'`]", source_text)
-            product_api_paths += re.findall(r"[\"\'`](/api/v\d[\w/{}-]*)", source_text)
+            product_routes += findall_texts(r"path=[\"\']([/][\w/:-]*)", source_text)
+            product_storage_keys += findall_texts(r"localStorage\.(?:get|set|remove)Item\(\s*[\"\'`]([\w.:-]+)", source_text)
+            product_storage_keys += findall_texts(r"[\"\'`]([a-z][\w-]{2,}-[\w.-]+)[\"\'`]", source_text)
+            product_api_paths += findall_texts(r"[\"\'`](/api/v\d[\w/{}-]*)", source_text)
             _rel = os.path.relpath(other_path, src_root)
             for pattern in (
                 r"^\s*export\s+(?:default\s+)?const\s+([A-Za-z_$][\w$]*)",
@@ -691,9 +732,9 @@ def build(repo: str, out_dir: str | None = None,
             ):
                 for export_match in re.finditer(pattern, source_text, re.MULTILINE):
                     declaration_line = source_text[:export_match.start()].count("\n") + 1
-                    DEFINITIONS.setdefault(export_match.group(1), f"{other_path}:{declaration_line}")
-                    record_span(export_match.group(1), other_path, declaration_line, None,
-                                _kind_of(export_match.group(0), export_match.group(1)))
+                    DEFINITIONS.setdefault(group_text(export_match, 1), f"{other_path}:{declaration_line}")
+                    record_span(group_text(export_match, 1), other_path, declaration_line, None,
+                                _kind_of(group_text(export_match, 0), group_text(export_match, 1)))
     product: Product = {"routes": sorted(set(product_routes))[:120],
                         "storage_keys": sorted(set(product_storage_keys))[:120],
                         "api_paths": sorted(set(product_api_paths))[:120]}
@@ -707,11 +748,11 @@ def build(repo: str, out_dir: str | None = None,
             source_text = _slurp(os.path.join(repo, rel))
         except OSError:
             continue
-        locator_matches = re.findall(r"^([A-Z_0-9]*(?:XPATH|SELECTOR|LOCATOR|CSS)[A-Z_0-9]*)\s*=\s*(.+)$",
+        locator_matches = _capture_pairs(r"^([A-Z_0-9]*(?:XPATH|SELECTOR|LOCATOR|CSS)[A-Z_0-9]*)\s*=\s*(.+)$",
                                      source_text, re.MULTILINE)
         if locator_matches:
             locators[rel] = [f"{entry_key} = {entry_value.strip()[:90]}" for entry_key, entry_value in locator_matches[:25]]
-        timing_matches = re.findall(r"^([A-Z_0-9]*(?:TIMEOUT|SETTLE|WAIT|RETRY|BUDGET|DEADLINE|POLL)[A-Z_0-9]*)\s*=\s*(.+)$",
+        timing_matches = _capture_pairs(r"^([A-Z_0-9]*(?:TIMEOUT|SETTLE|WAIT|RETRY|BUDGET|DEADLINE|POLL)[A-Z_0-9]*)\s*=\s*(.+)$",
                                     source_text, re.MULTILINE)
         if timing_matches:
             timings[rel] = [f"{entry_key} = {entry_value.strip()[:60]}" for entry_key, entry_value in timing_matches[:25]]
@@ -735,8 +776,8 @@ def build(repo: str, out_dir: str | None = None,
         except OSError:
             continue
         coverage_docs[rel] = {
-            "tickets": sorted(set(re.findall(r"\b(APF-\d+)\b", body_text)))[:120],
-            "headings": re.findall(r"^#{1,3}\s+(.+)$", body_text, re.MULTILINE)[:40],
+            "tickets": sorted(set(findall_texts(r"\b(APF-\d+)\b", body_text)))[:120],
+            "headings": findall_texts(r"^#{1,3}\s+(.+)$", body_text, re.MULTILINE)[:40],
         }
 
     env_setup: dict[str, EnvSetup] = {}
@@ -750,9 +791,9 @@ def build(repo: str, out_dir: str | None = None,
         except OSError:
             continue
         env_setup[rel] = {
-            "flags": sorted(set(re.findall(r"--[a-z][a-z0-9-]+", source_text)))[:20],
-            "urls": sorted(set(re.findall(r"https?://[\w.:%-]+", source_text)))[:12],
-            "ports": sorted(set(re.findall(r":(\d{4,5})\b", source_text)))[:12],
+            "flags": sorted(set(findall_texts(r"--[a-z][a-z0-9-]+", source_text)))[:20],
+            "urls": sorted(set(findall_texts(r"https?://[\w.:%-]+", source_text)))[:12],
+            "ports": sorted(set(findall_texts(r":(\d{4,5})\b", source_text)))[:12],
         }
 
     backend_endpoints: list[str] = []
@@ -762,8 +803,8 @@ def build(repo: str, out_dir: str | None = None,
             source_text = _slurp(os.path.join(repo, rel))
         except OSError:
             continue
-        backend_endpoints += re.findall(r"[\"\'`](/api/v\d[\w/{}.-]*)", source_text)
-        backend_tables += re.findall(r"\bFROM\s+([a-z_][\w.]*)", source_text, re.IGNORECASE)
+        backend_endpoints += findall_texts(r"[\"\'`](/api/v\d[\w/{}.-]*)", source_text)
+        backend_tables += findall_texts(r"\bFROM\s+([a-z_][\w.]*)", source_text, re.IGNORECASE)
     backend: Backend = {
         "endpoints": sorted(set(backend_endpoints))[:40],
         "tables": sorted(set(backend_tables))[:40],
@@ -803,12 +844,12 @@ def build(repo: str, out_dir: str | None = None,
                         body_text = handle.read(400000)
                 except OSError:
                     continue
-                for symbol_name, secs in re.findall(
+                for symbol_name, secs in _capture_pairs(
                         r'<testcase[^>]*name="([^"]+)"[^>]*time="([\d.]+)"', body_text):
                     tally = scenario_tally.setdefault(symbol_name, {"runs": 0, "total_s": 0.0, "failed": 0})
                     tally["runs"] += 1
                     tally["total_s"] += float(secs)
-                for symbol_name in re.findall(
+                for symbol_name in findall_texts(
                         r'<testcase[^>]*name="([^"]+)"[^>]*>\s*<(?:failure|error)', body_text):
                     scenario_tally.setdefault(symbol_name, {"runs": 0, "total_s": 0.0, "failed": 0})
                     scenario_tally[symbol_name]["failed"] += 1
@@ -816,7 +857,7 @@ def build(repo: str, out_dir: str | None = None,
         entry_key: {"runs": entry_value["runs"], "avg_s": round(entry_value["total_s"] / max(entry_value["runs"], 1)),
                     "failed": entry_value["failed"]}
         for entry_key, entry_value in sorted(scenario_tally.items(),
-                                             key=lambda pair: -pair[1]["total_s"])[:120]}
+                                             key=_most_seconds_first)[:120]}
 
     dir_readmes: dict[str, DirReadme] = {}
     for base, _dirs, files in _tree(repo):
@@ -833,7 +874,7 @@ def build(repo: str, out_dir: str | None = None,
             dir_readmes[os.path.dirname(rel) or "."] = {
                 "path": rel,
                 "summary": first_line[:300],
-                "headings": re.findall(r"^#{1,3}\s+(.+)$", body_text, re.MULTILINE)[:12],
+                "headings": findall_texts(r"^#{1,3}\s+(.+)$", body_text, re.MULTILINE)[:12],
             }
 
     def _norm(token_text: str) -> str:
@@ -851,7 +892,7 @@ def build(repo: str, out_dir: str | None = None,
     STOP = {"the", "a", "an", "is", "are", "to", "of", "in", "on", "for", "and", "{}"}
 
     def _tokens(token_text: str) -> frozenset[str]:
-        words = frozenset(word for word in re.findall(r"[a-z]+", _norm(token_text)) if word not in STOP)
+        words = frozenset(word for word in findall_texts(r"[a-z]+", _norm(token_text)) if word not in STOP)
         return words | {f"__args{token_text.count('{')}"}
 
     item_list = [(rel, token_text, _tokens(token_text)) for rel, texts in steps.items() for token_text in texts]
@@ -881,7 +922,7 @@ def build(repo: str, out_dir: str | None = None,
                         continue
                     near.append({"a": first_item[1], "a_in": first_item[0], "b": block_text[1], "b_in": block_text[0],
                                  "similarity": round(inter / union, 2)})
-    near_duplicates = sorted(near, key=lambda dir_name: -dir_name["similarity"])[:80]
+    near_duplicates = sorted(near, key=_most_similar_first)[:80]
 
     call_graph: LinesByFile = {}
     for rel in steps:
@@ -910,7 +951,7 @@ def build(repo: str, out_dir: str | None = None,
             source_text = _slurp(os.path.join(repo, rel))
         except OSError:
             continue
-        for artefact_path in re.findall(r"[\"\']([\w./-]*(?:report|screenshot|junit|allure|video|trace|log)[\w./-]*)[\"\']",
+        for artefact_path in findall_texts(r"[\"\']([\w./-]*(?:report|screenshot|junit|allure|video|trace|log)[\w./-]*)[\"\']",
                                         source_text, re.IGNORECASE):
             if "/" in artefact_path or artefact_path.endswith((".xml", ".json", ".html", ".png", ".log")):
                 artefacts.setdefault(artefact_path, [])
@@ -972,7 +1013,7 @@ def build(repo: str, out_dir: str | None = None,
             _commit_hash, who, when, subj = source_line.split("|", 3)
             commit_header = (who, when, subj)
             commit_ticket = None
-            for token_text in re.findall(r"\b([A-Z]{2,6}-\d+)\b", subj):
+            for token_text in findall_texts(r"\b([A-Z]{2,6}-\d+)\b", subj):
                 ticket_links.setdefault(token_text, {"subject": subj, "files": []})
                 commit_ticket = token_text
         elif source_line.strip() and commit_header is not None:
@@ -983,7 +1024,7 @@ def build(repo: str, out_dir: str | None = None,
                 ticket_links[commit_ticket]["files"].append(source_line.strip())
     git_commits: CountByName = {entry_key: len(entry_value) for entry_key, entry_value in git_history.items()}
     git_history = {entry_key: entry_value[:5] for entry_key, entry_value in
-                   sorted(git_history.items(), key=lambda pair: -len(pair[1]))[:40]}
+                   sorted(git_history.items(), key=descending_value_length)[:40]}
     git_commits = {entry_key: git_commits[entry_key] for entry_key in git_history}
     ticket_links = {entry_key: {"subject": entry_value["subject"], "files": sorted(set(entry_value["files"]))[:8]}
                     for entry_key, entry_value in list(ticket_links.items())[:40]}
@@ -996,9 +1037,9 @@ def build(repo: str, out_dir: str | None = None,
                 body_text = _slurp(full_path)
             except OSError:
                 continue
-            deps[symbol_name] = sorted(set(re.findall(
+            deps[symbol_name] = [*sorted(set(_capture_pairs(
                 r"^\s*[\"\']?([A-Za-z][\w.-]+)[\"\']?\s*[=><~^]{1,2}\s*[\"\']?([\d][\w.+-]*)",
-                body_text, re.MULTILINE)))[:40]
+                body_text, re.MULTILINE)))[:40]]
     ci_section: dict[str, CiWorkflow] = {}
     for base, _dirs, files in _tree(repo):
         rel = os.path.relpath(base, repo)
@@ -1012,8 +1053,8 @@ def build(repo: str, out_dir: str | None = None,
             except OSError:
                 continue
             ci_section[os.path.join(rel, function_node)] = {
-                "jobs": re.findall(r"^\s{0,4}([a-z][\w-]*):\s*$", body_text, re.MULTILINE)[:12],
-                "runs": re.findall(r"(?:behave|pytest|run_[\w]+\.sh)[^\n]{0,60}", body_text)[:6],
+                "jobs": findall_texts(r"^\s{0,4}([a-z][\w-]*):\s*$", body_text, re.MULTILINE)[:12],
+                "runs": findall_texts(r"(?:behave|pytest|run_[\w]+\.sh)[^\n]{0,60}", body_text)[:6],
             }
 
     required_env = sorted({node_count for node_count, files in env_names.items()
@@ -1039,7 +1080,7 @@ def build(repo: str, out_dir: str | None = None,
         except OSError:
             continue
         shared_state.extend(f"{os.path.basename(rel)}:{shared_name}" for shared_name in
-                            re.findall(r"^([A-Z_0-9]+)\s*=\s*(?:\{|\[|dict\(|list\()", source_text, re.MULTILINE))
+                            findall_texts(r"^([A-Z_0-9]+)\s*=\s*(?:\{|\[|dict\(|list\()", source_text, re.MULTILINE))
         concurrency_notes.extend(f"{os.path.basename(rel)}: {note_line.strip()[:110]}" for note_line in
                                  _lines_matching(source_text, ('lock', 'mutex', 'not.thread.safe', 'serial', 'shared', 'singleton'), 2))
     serial_tags = sorted({token_text for file_path in features.values() for token_text in file_path["tags"]
@@ -1054,7 +1095,7 @@ def build(repo: str, out_dir: str | None = None,
             source_text = _slurp(os.path.join(repo, rel))
         except OSError:
             continue
-        for msg in re.findall(r"(?:assert[^,\n]*,\s*|raise \w+\(\s*)f?[\"\']([^\"\']{25,140})",
+        for msg in findall_texts(r"(?:assert[^,\n]*,\s*|raise \w+\(\s*)f?[\"\']([^\"\']{25,140})",
                               source_text)[:6]:
             failure_signatures.setdefault(msg.strip(), []).append(os.path.basename(rel))
     failure_signatures = {entry_key: sorted(set(entry_value))[:3]
@@ -1067,7 +1108,7 @@ def build(repo: str, out_dir: str | None = None,
                 body_text = handle.read(20000)
         except OSError:
             continue
-        ids = re.findall(r"[\"\'](?:id|productId|lineItemId|o1_?product)[\"\']\s*:\s*[\"\']?(\w{3,})",
+        ids = findall_texts(r"[\"\'](?:id|productId|lineItemId|o1_?product)[\"\']\s*:\s*[\"\']?(\w{3,})",
                          body_text, re.IGNORECASE)[:20]
         if ids:
             safe_data[rel] = sorted(set(ids))[:20]
@@ -1076,7 +1117,7 @@ def build(repo: str, out_dir: str | None = None,
             body_text = _slurp(os.path.join(repo, rel))
         except OSError:
             continue
-        nums = re.findall(r"\b(\d{4,7})\b", body_text)
+        nums = findall_texts(r"\b(\d{4,7})\b", body_text)
         if nums:
             safe_data.setdefault("used in features", [])
             safe_data["used in features"] = sorted(set(safe_data["used in features"] + nums))[:40]
@@ -1091,7 +1132,7 @@ def build(repo: str, out_dir: str | None = None,
                                                                    "module": os.path.basename(rel)})
                     slow_step["avg_s"] = max(slow_step["avg_s"], meta["avg_s"])
                     slow_step["seen"] += 1
-    slow_steps = dict(sorted(slow_steps.items(), key=lambda key_value: -key_value[1]["avg_s"])[:30])
+    slow_steps = dict(sorted(slow_steps.items(), key=_slowest_step_first)[:30])
 
     tag_meaning: TextByName = {}
     for rel in (docs or {}):
@@ -1099,7 +1140,7 @@ def build(repo: str, out_dir: str | None = None,
             body_text = _slurp(os.path.join(repo, rel))
         except OSError:
             continue
-        for tag, sense in re.findall(r"[`@](\w[\w.-]{2,})[`]?\s*[—:-]\s*([^\n]{10,120})", body_text)[:40]:
+        for tag, sense in _capture_pairs(r"[`@](\w[\w.-]{2,})[`]?\s*[—:-]\s*([^\n]{10,120})", body_text)[:40]:
             tag_meaning.setdefault(tag, sense.strip())
 
     fragile: LinesByFile = {}
@@ -1118,7 +1159,7 @@ def build(repo: str, out_dir: str | None = None,
                 source_text = _slurp(other_path)
             except OSError:
                 continue
-            for tid in set(re.findall(r"data-testid=[\"\'{]{1,2}([\w:.-]+)", source_text)):
+            for tid in set(findall_texts(r"data-testid=[\"\'{]{1,2}([\w:.-]+)", source_text)):
                 testid_owners.setdefault(tid, os.path.basename(other_path))
     testid_owners = dict(list(testid_owners.items())[:200])
 
@@ -1140,7 +1181,7 @@ def build(repo: str, out_dir: str | None = None,
                 source_text = _slurp(other_path)
             except OSError:
                 continue
-            ui_strings += re.findall(r">\s*([A-Z][A-Za-z ]{4,40})\s*<", source_text)
+            ui_strings += findall_texts(r">\s*([A-Z][A-Za-z ]{4,40})\s*<", source_text)
     ui_strings = sorted(set(ui_strings))[:150]
 
     infra: dict[str, InfrastructureEntry] = {}
@@ -1154,16 +1195,16 @@ def build(repo: str, out_dir: str | None = None,
             except OSError:
                 continue
             infra[rel] = {
-                "services": re.findall(r"^\s{2}([a-z][\w-]*):\s*$", body_text, re.MULTILINE)[:20],
-                "ports": sorted(set(re.findall(r"(\d{2,5}):(?:\d{2,5})", body_text)))[:15],
-                "health": re.findall(r"(?:healthcheck|test:)\s*(.{0,80})", body_text)[:4],
+                "services": findall_texts(r"^\s{2}([a-z][\w-]*):\s*$", body_text, re.MULTILINE)[:20],
+                "ports": sorted(set(findall_texts(r"(\d{2,5}):(?:\d{2,5})", body_text)))[:15],
+                "health": findall_texts(r"(?:healthcheck|test:)\s*(.{0,80})", body_text)[:4],
             }
     for rel in scripts:
         try:
             source_text = _slurp(os.path.join(repo, rel))
         except OSError:
             continue
-        health = re.findall(r"https?://[\w.:%-]*/(?:health|healthz|health_check|ping)[\w/]*", source_text)
+        health = findall_texts(r"https?://[\w.:%-]*/(?:health|healthz|health_check|ping)[\w/]*", source_text)
         if health:
             infra.setdefault("health endpoints", {"services": [], "ports": [], "health": []})
             infra["health endpoints"]["health"] = sorted(set(
@@ -1176,7 +1217,7 @@ def build(repo: str, out_dir: str | None = None,
             source_text = _slurp(os.path.join(repo, rel))
         except OSError:
             continue
-        for tbl, cols in re.findall(r"SELECT\s+(.{5,300}?)\s+FROM\s+([a-z_][\w.]*)",
+        for tbl, cols in _capture_pairs(r"SELECT\s+(.{5,300}?)\s+FROM\s+([a-z_][\w.]*)",
                                     source_text, re.IGNORECASE | re.DOTALL)[:20]:
             symbol_name = cols.strip()
             fields = [candidate.strip().split()[-1] for candidate in tbl.split(",")][:12]
@@ -1213,9 +1254,10 @@ def build(repo: str, out_dir: str | None = None,
     if base_url:
         run_rows: JsonValue = []
         try:
-            with _http_opener().open(f"{base_url}/r/runs?limit=40",
-                                     timeout=10) as resp:
-                run_rows = json.loads(resp.read().decode() or "[]")
+            opened = _http_opener().open(f"{base_url}/r/runs?limit=40", timeout=10)
+            if isinstance(opened, http.client.HTTPResponse):
+                with opened:
+                    run_rows = parse_json(opened.read().decode() or "[]")
         except (OSError, http.client.HTTPException, ValueError):
             run_rows = []
         if not isinstance(run_rows, list):
@@ -1243,7 +1285,7 @@ def build(repo: str, out_dir: str | None = None,
             "sample": rel,
             "first_scenario": "\n".join(body_text.splitlines()[:40])[:1200],
             "uses_outlines": "Scenario Outline" in body_text,
-            "example_headers": re.findall(r"^\s*\|(.+)\|\s*$", body_text, re.MULTILINE)[:3],
+            "example_headers": findall_texts(r"^\s*\|(.+)\|\s*$", body_text, re.MULTILINE)[:3],
         }
 
     pytest_tests: LinesByFile = {}
@@ -1268,7 +1310,7 @@ def build(repo: str, out_dir: str | None = None,
                 decs: list[str] = []
                 for dir_name in ast_node.decorator_list:
                     file_path = dir_name.func if isinstance(dir_name, ast.Call) else dir_name
-                    decs.append(getattr(file_path, "attr", "") or getattr(file_path, "id", ""))
+                    decs.append(file_path.attr if isinstance(file_path, ast.Attribute) else _name_id(file_path))
                 if ast_node.name.startswith("test"):
                     cases.append(ast_node.name + (f" [{', '.join(decs)}]" if decs else ""))
                     marks += [element for element in decs if element not in ("parametrize", "fixture")]
@@ -1291,7 +1333,7 @@ def build(repo: str, out_dir: str | None = None,
                 body_text = _slurp(other_path)
             except OSError:
                 continue
-            names = re.findall(r"(?:describe|it|test)\s*\(\s*[\"\'`]([^\"\'`]{3,80})", body_text)
+            names = findall_texts(r"(?:describe|it|test)\s*\(\s*[\"\'`]([^\"\'`]{3,80})", body_text)
             if names:
                 js_tests[rel] = names[:25]
 
@@ -1320,7 +1362,7 @@ def build(repo: str, out_dir: str | None = None,
                 body_text = _slurp(other_path)
             except OSError:
                 continue
-            cypress[rel] = re.findall(r"(?:describe|it|context)\s*\(\s*[\"\'`]([^\"\'`]{3,80})",
+            cypress[rel] = findall_texts(r"(?:describe|it|context)\s*\(\s*[\"\'`]([^\"\'`]{3,80})",
                                       body_text)[:20]
     if cypress:
         other_suites["cypress"] = dict(list(cypress.items())[:30])
@@ -1332,9 +1374,9 @@ def build(repo: str, out_dir: str | None = None,
             body_text = _slurp(other_path)
         except OSError:
             continue
-        cases = re.findall(r"^(\S.+)$", body_text.split("*** Test Cases ***")[-1], re.MULTILINE)[:20] \
+        cases = findall_texts(r"^(\S.+)$", body_text.split("*** Test Cases ***")[-1], re.MULTILINE)[:20] \
             if "*** Test Cases ***" in body_text else []
-        kws = re.findall(r"^(\S.+)$", body_text.split("*** Keywords ***")[-1], re.MULTILINE)[:20] \
+        kws = findall_texts(r"^(\S.+)$", body_text.split("*** Keywords ***")[-1], re.MULTILINE)[:20] \
             if "*** Keywords ***" in body_text else []
         robot[rel] = {"tests": [candidate.strip() for candidate in cases][:15],
                       "keywords": [entry_key.strip() for entry_key in kws][:15]}
@@ -1349,9 +1391,9 @@ def build(repo: str, out_dir: str | None = None,
                 body_text = _slurp(other_path)
             except OSError:
                 continue
-            cases = re.findall(r"@(?:Test|ParameterizedTest)[^\n]*\n\s*(?:public\s+)?\w[\w<>\[\] ]*\s+(\w+)\s*\(",
+            cases = findall_texts(r"@(?:Test|ParameterizedTest)[^\n]*\n\s*(?:public\s+)?\w[\w<>\[\] ]*\s+(\w+)\s*\(",
                                body_text)
-            glue = re.findall(r"@(?:Given|When|Then|And)\s*\(\s*[\"\']([^\"\']{5,90})", body_text)
+            glue = findall_texts(r"@(?:Given|When|Then|And)\s*\(\s*[\"\']([^\"\']{5,90})", body_text)
             if cases or glue:
                 jvm[rel] = {"tests": cases[:20], "step_glue": glue[:20]}
 
@@ -1362,8 +1404,8 @@ def build(repo: str, out_dir: str | None = None,
                 body_text = _slurp(other_path)
             except OSError:
                 continue
-            cases = re.findall(r'(?:test|it|should)\s*\(\s*[\"\']([^\"\']{3,90})', body_text)
-            glue = re.findall(r'(?:Given|When|Then|And)\s*\(\s*[\"\']([^\"\']{5,90})', body_text)
+            cases = findall_texts(r'(?:test|it|should)\s*\(\s*[\"\']([^\"\']{3,90})', body_text)
+            glue = findall_texts(r'(?:Given|When|Then|And)\s*\(\s*[\"\']([^\"\']{5,90})', body_text)
             if cases or glue:
                 jvm[rel] = {"tests": cases[:20], "step_glue": glue[:20]}
     if jvm:
@@ -1379,10 +1421,9 @@ def build(repo: str, out_dir: str | None = None,
                 body_text = _slurp(other_path)
             except OSError:
                 continue
-            glue = re.findall(
+            phrases = _first_texts(
                 r"\b(?:Given|When|Then|defineStep)\s*\(\s*(?:/([^/]{5,90})/|[\"\'`]([^\"\'`]{5,90}))",
                 body_text)
-            phrases = [first_item or block_text for first_item, block_text in glue]
             if phrases:
                 cucumber_js[rel] = phrases[:25]
     if cucumber_js:
@@ -1395,7 +1436,7 @@ def build(repo: str, out_dir: str | None = None,
             body_text = _slurp(other_path)
         except OSError:
             continue
-        go_tests[rel] = re.findall(r"^func\s+(Test\w+|Benchmark\w+|Fuzz\w+)\s*\(", body_text, re.MULTILINE)[:25]
+        go_tests[rel] = findall_texts(r"^func\s+(Test\w+|Benchmark\w+|Fuzz\w+)\s*\(", body_text, re.MULTILINE)[:25]
     if go_tests:
         other_suites["go"] = dict(list(go_tests.items())[:30])
 
@@ -1406,7 +1447,7 @@ def build(repo: str, out_dir: str | None = None,
             body_text = _slurp(other_path)
         except OSError:
             continue
-        rspec[rel] = re.findall(r"(?:describe|context|it)\s+[\"\']([^\"\']{3,80})", body_text)[:20]
+        rspec[rel] = findall_texts(r"(?:describe|context|it)\s+[\"\']([^\"\']{3,80})", body_text)[:20]
     if rspec:
         other_suites["rspec"] = dict(list(rspec.items())[:30])
 
@@ -1418,8 +1459,8 @@ def build(repo: str, out_dir: str | None = None,
                 body_text = _slurp(other_path)
             except OSError:
                 continue
-            cases = re.findall(r"\[(?:Fact|Theory|Test|TestMethod)\][\s\S]{0,200}?\b(\w+)\s*\(", body_text)[:20]
-            glue = re.findall(r"\[(?:Given|When|Then)\(@?[\"\']([^\"\']{5,90})", body_text)[:20]
+            cases = findall_texts(r"\[(?:Fact|Theory|Test|TestMethod)\][\s\S]{0,200}?\b(\w+)\s*\(", body_text)[:20]
+            glue = findall_texts(r"\[(?:Given|When|Then)\(@?[\"\']([^\"\']{5,90})", body_text)[:20]
             if cases or glue:
                 dotnet[rel] = {"tests": cases, "step_glue": glue}
     if dotnet:
@@ -1432,8 +1473,8 @@ def build(repo: str, out_dir: str | None = None,
             body_text = _slurp(other_path)
         except OSError:
             continue
-        cases = re.findall(r"function\s+(test\w+)\s*\(", body_text)[:20]
-        glue = re.findall(r"@(?:Given|When|Then)\s+(.{5,90})", body_text)[:20]
+        cases = findall_texts(r"function\s+(test\w+)\s*\(", body_text)[:20]
+        glue = findall_texts(r"@(?:Given|When|Then)\s+(.{5,90})", body_text)[:20]
         if cases or glue:
             php[rel] = {"tests": cases, "step_glue": [group_items.strip() for group_items in glue]}
     if php:
@@ -1446,7 +1487,7 @@ def build(repo: str, out_dir: str | None = None,
             body_text = _slurp(other_path)
         except OSError:
             continue
-        cases = re.findall(r"#\[(?:test|tokio::test)\]\s*(?:async\s+)?fn\s+(\w+)", body_text)[:20]
+        cases = findall_texts(r"#\[(?:test|tokio::test)\]\s*(?:async\s+)?fn\s+(\w+)", body_text)[:20]
         if cases:
             rust[rel] = cases
     if rust:
@@ -1459,7 +1500,7 @@ def build(repo: str, out_dir: str | None = None,
             body_text = _slurp(other_path)
         except OSError:
             continue
-        cases = re.findall(r"func\s+(test\w+)\s*\(", body_text)[:20]
+        cases = findall_texts(r"func\s+(test\w+)\s*\(", body_text)[:20]
         if cases:
             swift[rel] = cases
     if swift:
@@ -1472,7 +1513,7 @@ def build(repo: str, out_dir: str | None = None,
             body_text = _slurp(other_path)
         except OSError:
             continue
-        glue = re.findall(r"^(?:Given|When|Then)\s*[(/]\s*[\"\'/]?([^\"\'/\n]{5,90})", body_text, re.MULTILINE)[:20]
+        glue = findall_texts(r"^(?:Given|When|Then)\s*[(/]\s*[\"\'/]?([^\"\'/\n]{5,90})", body_text, re.MULTILINE)[:20]
         if glue:
             ruby_cucumber[rel] = glue
     if ruby_cucumber:
@@ -1518,13 +1559,13 @@ def build(repo: str, out_dir: str | None = None,
                     body_text = _slurp(full)
                 except OSError:
                     continue
-                contracts["images"] += re.findall(r"(?:image|FROM)\s*:?\s*([\w./-]+:[\w.-]+)", body_text)[:20]
+                contracts["images"] += findall_texts(r"(?:image|FROM)\s*:?\s*([\w./-]+:[\w.-]+)", body_text)[:20]
     for rel in list(steps) + scripts + envs:
         try:
             source_text = _slurp(os.path.join(repo, rel))
         except OSError:
             continue
-        contracts["secret_paths"] += re.findall(
+        contracts["secret_paths"] += findall_texts(
             r"(?:vault|secretsmanager|ssm|aws_secret|SecretId)\W{1,4}([\w/.-]{4,60})", source_text, re.IGNORECASE)[:10]
     contracts = {entry_key: sorted(set(entry_value))[:30] for entry_key, entry_value in contracts.items()}
 
@@ -1540,9 +1581,12 @@ def build(repo: str, out_dir: str | None = None,
             continue
         if rel.endswith(".json"):
             try:
-                document = json.loads(body_text)
-                for path_, ops in (document.get("paths") or {}).items():
-                    contract_endpoints.extend(f"{method.upper()} {path_}" for method in ops)
+                document = parse_json(body_text)
+                paths = document.get("paths") if isinstance(document, dict) else None
+                if isinstance(paths, dict):
+                    for path_, operations in paths.items():
+                        if isinstance(operations, dict):
+                            contract_endpoints.extend(f"{method.upper()} {path_}" for method in operations)
             except ValueError:
                 pass
         else:
@@ -1550,7 +1594,7 @@ def build(repo: str, out_dir: str | None = None,
             for source_line in body_text.splitlines():
                 route_match = re.match(r"^\s{2}(/[\w/{}.-]+):\s*$", source_line)
                 if route_match:
-                    route_path = route_match.group(1)
+                    route_path = group_text(route_match, 1)
                 elif route_path and re.match(r"^\s{4}(get|post|put|patch|delete):", source_line):
                     contract_endpoints.append(
                         f"{source_line.strip().rstrip(':').upper()} {route_path}")
@@ -1559,16 +1603,16 @@ def build(repo: str, out_dir: str | None = None,
             body_text = _slurp(os.path.join(repo, rel))
         except OSError:
             continue
-        contract_graphql += re.findall(
+        contract_graphql += findall_texts(
             r"^\s*(?:type|input|enum|interface)\s+(\w+)", body_text, re.MULTILINE)[:40]
     for rel in contracts.get("migrations", []):
         try:
             body_text = _slurp(os.path.join(repo, rel))
         except OSError:
             continue
-        for tbl, cols in re.findall(r"CREATE TABLE(?:\s+IF NOT EXISTS)?\s+([\w.\"]+)\s*\(([^;]{0,600})",
+        for tbl, cols in _capture_pairs(r"CREATE TABLE(?:\s+IF NOT EXISTS)?\s+([\w.\"]+)\s*\(([^;]{0,600})",
                                     body_text, re.IGNORECASE):
-            names = re.findall(r"^\s*[\"`]?(\w+)[\"`]?\s+\w", cols, re.MULTILINE)[:15]
+            names = findall_texts(r"^\s*[\"`]?(\w+)[\"`]?\s+\w", cols, re.MULTILINE)[:15]
             contract_migration_tables.append(f"{tbl.strip()}({', '.join(names)})")
     for rel in contracts.get("i18n", [])[:10]:
         try:
@@ -1576,14 +1620,14 @@ def build(repo: str, out_dir: str | None = None,
                 body_text = handle.read(60000)
         except OSError:
             continue
-        contract_i18n_keys += re.findall(r'[\"\'](\w[\w.-]{2,40})[\"\']\s*:', body_text)[:40]
+        contract_i18n_keys += findall_texts(r'[\"\'](\w[\w.-]{2,40})[\"\']\s*:', body_text)[:40]
     for rel in contracts.get("feature_flags", [])[:10]:
         try:
             with open(os.path.join(repo, rel), encoding="utf-8", errors="replace") as handle:
                 body_text = handle.read(40000)
         except OSError:
             continue
-        contract_flags += re.findall(r'[\"\'](\w[\w._-]{2,50})[\"\']\s*[:=]', body_text)[:40]
+        contract_flags += findall_texts(r'[\"\'](\w[\w._-]{2,50})[\"\']\s*[:=]', body_text)[:40]
     contract_details: ContractDetails = {
         "endpoints": sorted(set(contract_endpoints))[:60],
         "graphql": sorted(set(contract_graphql))[:60],
@@ -1598,7 +1642,7 @@ def build(repo: str, out_dir: str | None = None,
             body_text = _slurp(os.path.join(repo, path))
         except OSError:
             continue
-        tg2 = re.findall(r"--tags[= ]+([^\s\"\']+)", body_text)
+        tg2 = findall_texts(r"--tags[= ]+([^\s\"\']+)", body_text)
         if tg2:
             ci_tags[path] = sorted(set(tg2))[:12]
 
@@ -1614,9 +1658,9 @@ def build(repo: str, out_dir: str | None = None,
             lang = LANG.get(os.path.splitext(function_node)[1])
             if lang:
                 languages[lang] = languages.get(lang, 0) + 1
-    languages = dict(sorted(languages.items(), key=lambda pair: -pair[1]))
+    languages = dict(sorted(languages.items(), key=_highest_count_first))
 
-    map_entry = {}
+    map_entry: dict[str, list[str] | list[StringPair]] = {}
     for rel in ("main.py", "app.py", "manage.py", "__main__.py", "index.ts",
                 "index.js", "src/index.ts", "src/main.ts", "main.go", "cmd",
                 "Makefile", "package.json", "Cargo.toml", "go.mod", "Dockerfile"):
@@ -1625,8 +1669,13 @@ def build(repo: str, out_dir: str | None = None,
             continue
         if rel == "package.json":
             try:
-                pkg = json.loads(_slurp(full_path))
-                map_entry["package.json scripts"] = list((pkg.get("scripts") or {}).items())[:15]
+                package = parse_json(_slurp(full_path))
+                package_scripts = package.get("scripts") if isinstance(package, dict) else None
+                script_pairs: list[StringPair] = []
+                if isinstance(package_scripts, dict):
+                    script_pairs = [(npm_script, npm_command) for npm_script, npm_command in package_scripts.items()
+                                    if isinstance(npm_command, str)]
+                map_entry["package.json scripts"] = script_pairs[:15]
             except (OSError, ValueError):
                 pass
         elif rel == "Makefile":
@@ -1634,22 +1683,22 @@ def build(repo: str, out_dir: str | None = None,
                 body_text = _slurp(full_path)
             except OSError:
                 body_text = ""
-            map_entry["make targets"] = re.findall(r"^([a-zA-Z][\w.-]*):(?!=)", body_text, re.MULTILINE)[:20]
+            map_entry["make targets"] = findall_texts(r"^([a-zA-Z][\w.-]*):(?!=)", body_text, re.MULTILINE)[:20]
         elif rel == "Dockerfile":
             try:
                 body_text = _slurp(full_path)
             except OSError:
                 body_text = ""
-            cmds = re.findall(r"^(?:CMD|ENTRYPOINT)\s+(.+)$", body_text, re.MULTILINE)[:4]
+            cmds = findall_texts(r"^(?:CMD|ENTRYPOINT)\s+(.+)$", body_text, re.MULTILINE)[:4]
             if cmds:
                 map_entry["container starts with"] = cmds
         else:
             map_entry[rel] = ["present"]
-    for other_path in _walk(repo, ".go"):
-        rel = os.path.relpath(other_path, repo)
-        if os.path.basename(other_path) == "main.go":
-            map_entry.setdefault("go binaries", []).append(rel)
-    map_entry = {entry_key: entry_value[:15] if isinstance(entry_value, list) else entry_value for entry_key, entry_value in map_entry.items()}
+    go_binaries = [os.path.relpath(other_path, repo) for other_path in _walk(repo, ".go")
+                   if os.path.basename(other_path) == "main.go"]
+    if go_binaries:
+        map_entry["go binaries"] = go_binaries
+    map_entry = {entry_key: entry_value[:15] for entry_key, entry_value in map_entry.items()}
 
     exports: LinesByFile = {}
     for other_path in _walk(repo, ".py"):
@@ -1677,7 +1726,7 @@ def build(repo: str, out_dir: str | None = None,
                 body_text = _slurp(other_path)
             except OSError:
                 continue
-            names = re.findall(r"export\s+(?:default\s+)?(?:async\s+)?"
+            names = findall_texts(r"export\s+(?:default\s+)?(?:async\s+)?"
                                r"(?:function|class|const|interface|type)\s+(\w+)", body_text)
             if names:
                 exports[rel] = names[:20]
@@ -1687,11 +1736,11 @@ def build(repo: str, out_dir: str | None = None,
             body_text = _slurp(other_path)
         except OSError:
             continue
-        names = re.findall(r"^func\s+(?:\([^)]*\)\s*)?([A-Z]\w+)", body_text, re.MULTILINE)
-        names += re.findall(r"^type\s+([A-Z]\w+)", body_text, re.MULTILINE)
+        names = findall_texts(r"^func\s+(?:\([^)]*\)\s*)?([A-Z]\w+)", body_text, re.MULTILINE)
+        names += findall_texts(r"^type\s+([A-Z]\w+)", body_text, re.MULTILINE)
         if names:
             exports[rel] = sorted(set(names))[:20]
-    exports = dict(sorted(exports.items(), key=lambda kv_pair: -len(kv_pair[1]))[:60])
+    exports = dict(sorted(exports.items(), key=descending_value_length)[:60])
 
     routes_served: list[str] = []
     for other_path in _walk(repo, ".py") + _walk(repo, ".ts") + _walk(repo, ".js") \
@@ -1703,23 +1752,23 @@ def build(repo: str, out_dir: str | None = None,
         served_in = os.path.basename(rel)
         routes_served.extend(
             f"{verb.upper()} {route}  ({served_in})"
-            for verb, route in re.findall(
+            for verb, route in _capture_pairs(
                 r"@(?:app|router|blueprint|bp)\.(get|post|put|patch|delete)\(\s*[\"\']([^\"\']+)",
                 body_text, re.IGNORECASE))
         routes_served.extend(
             f"{verb.upper()} {route}  ({served_in})"
-            for verb, route in re.findall(
+            for verb, route in _capture_pairs(
                 r"(?:app|router)\.(get|post|put|patch|delete)\(\s*[\"\'`]([^\"\'`]+)", body_text))
         routes_served.extend(
             f"{route}  ({served_in})"
-            for route in re.findall(r"(?:HandleFunc|Handle)\(\s*[\"\']([^\"\']+)", body_text))
+            for route in findall_texts(r"(?:HandleFunc|Handle)\(\s*[\"\']([^\"\']+)", body_text))
         routes_served.extend(
             f"{route}  ({served_in})"
-            for route in re.findall(
+            for route in findall_texts(
                 r"@(?:Get|Post|Put|Patch|Delete|RequestMapping)\w*\(\s*[\"\']([^\"\']+)", body_text))
         routes_served.extend(
             f"{verb.upper()} {route}  ({served_in})"
-            for verb, route in re.findall(
+            for verb, route in _capture_pairs(
                 r"^\s*(get|post|put|patch|delete)\s+[\"\']([^\"\']+)", body_text, re.MULTILINE))
     routes_served = sorted(set(routes_served))[:80]
 
@@ -1727,16 +1776,16 @@ def build(repo: str, out_dir: str | None = None,
     for other_path in _walk(repo, ".py"):
         rel = os.path.relpath(other_path, repo)
         body_text = _slurp(other_path)
-        for cls in re.findall(r"class\s+(\w+)\s*\((?:[\w.]*(?:Base|Model|Document)[\w.]*)\)", body_text):
-            fields = re.findall(r"^\s{4}(\w+)\s*[:=]\s*(?:Column|models\.|Field|mapped_column)", body_text, re.MULTILINE)
+        for cls in findall_texts(r"class\s+(\w+)\s*\((?:[\w.]*(?:Base|Model|Document)[\w.]*)\)", body_text):
+            fields = findall_texts(r"^\s{4}(\w+)\s*[:=]\s*(?:Column|models\.|Field|mapped_column)", body_text, re.MULTILINE)
             models[f"{cls} ({os.path.basename(rel)})"] = sorted(set(fields))[:15]
     for other_path in _walk(repo, ".prisma"):
         try:
             body_text = _slurp(other_path)
         except OSError:
             continue
-        for symbol_name, fields in re.findall(r"model\s+(\w+)\s*\{([^}]*)\}", body_text):
-            models[f"{symbol_name} (prisma)"] = re.findall(r"^\s*(\w+)\s+\w", fields, re.MULTILINE)[:15]
+        for symbol_name, fields_block in _capture_pairs(r"model\s+(\w+)\s*\{([^}]*)\}", body_text):
+            models[f"{symbol_name} (prisma)"] = findall_texts(r"^\s*(\w+)\s+\w", fields_block, re.MULTILINE)[:15]
     models = dict(list(models.items())[:30])
 
     import_targets: dict[str, set[str]] = {}
@@ -1754,7 +1803,7 @@ def build(repo: str, out_dir: str | None = None,
             continue
         for import_match in re.finditer(r"(?:^from\s+([\w.]+)|^import\s+([\w.]+)|from\s+[\"\']([^\"\']+))",
                                         body_text, re.MULTILINE):
-            symbol_name = (import_match.group(1) or import_match.group(2) or import_match.group(3)) \
+            symbol_name = (group_text(import_match, 1) or group_text(import_match, 2) or group_text(import_match, 3)) \
                 .lstrip("./").split(".")[0].split("/")[0]
             if symbol_name in tops and symbol_name != top:
                 import_targets.setdefault(top, set()).add(symbol_name)
@@ -1767,7 +1816,7 @@ def build(repo: str, out_dir: str | None = None,
     pkg_json = os.path.join(repo, "package.json")
     if os.path.exists(pkg_json):
         try:
-            package_manifest: JsonValue = json.loads(_slurp(pkg_json))
+            package_manifest = parse_json(_slurp(pkg_json))
             workspaces_section = package_manifest.get("workspaces") if isinstance(package_manifest, dict) else None
             declared_workspaces = workspaces_section.get("packages") if isinstance(workspaces_section, dict) else workspaces_section
             if isinstance(declared_workspaces, list):
@@ -1820,73 +1869,72 @@ def build(repo: str, out_dir: str | None = None,
         base_name = os.path.basename(rel)
         low = rel.lower()
 
-        topics = re.findall(r"(?:topic|queue|exchange|subject|channel)\W{1,4}[\"\']([\w.\-/]{3,60})[\"\']",
+        topics = findall_texts(r"(?:topic|queue|exchange|subject|channel)\W{1,4}[\"\']([\w.\-/]{3,60})[\"\']",
                             body_text, re.IGNORECASE)[:10]
         if topics:
             messaging.setdefault(rel, [])
             messaging[rel] = sorted(set(messaging[rel] + topics))[:12]
 
         if rel.endswith(".proto"):
-            for svc, block in re.findall(r"service\s+(\w+)\s*\{([^}]*)\}", body_text):
-                grpc_services[svc] = re.findall(r"rpc\s+(\w+)", block)[:20]
+            for svc, block in _capture_pairs(r"service\s+(\w+)\s*\{([^}]*)\}", body_text):
+                grpc_services[svc] = findall_texts(r"rpc\s+(\w+)", block)[:20]
 
-        cron = re.findall(r"[\"\']?((?:[\d*/,\-]+\s+){4}[\d*/,\-]+)[\"\']?", body_text)[:6]
-        dag = re.findall(r"(?:DAG|schedule_interval|@daily|@hourly|CronJob|crontab)\W{0,4}([\w@*/ ,\-:]{3,40})",
+        cron = findall_texts(r"[\"\']?((?:[\d*/,\-]+\s+){4}[\d*/,\-]+)[\"\']?", body_text)[:6]
+        dag = findall_texts(r"(?:DAG|schedule_interval|@daily|@hourly|CronJob|crontab)\W{0,4}([\w@*/ ,\-:]{3,40})",
                          body_text)[:6]
         if cron or dag:
             schedules[rel] = sorted(set(cron + dag))[:8]
 
         if rel.endswith((".yaml", ".yml")) and re.search(r"^kind:\s*\w+", body_text, re.MULTILINE):
-            kinds = re.findall(r"^kind:\s*(\w+)", body_text, re.MULTILINE)
-            names = re.findall(r"^\s{2}name:\s*([\w.-]+)", body_text, re.MULTILINE)
+            kinds = findall_texts(r"^kind:\s*(\w+)", body_text, re.MULTILINE)
+            names = findall_texts(r"^\s{2}name:\s*([\w.-]+)", body_text, re.MULTILINE)
             k8s[rel] = {"kinds": sorted(set(kinds))[:8], "names": sorted(set(names))[:8]}
 
         if rel.endswith(".tf"):
-            iac[rel] = re.findall(r'^resource\s+"([\w.-]+)"\s+"([\w.-]+)"', body_text, re.MULTILINE)[:15]
+            iac[rel] = [*_capture_pairs(r'^resource\s+"([\w.-]+)"\s+"([\w.-]+)"', body_text, re.MULTILINE)[:15]]
 
-        cache_keys += re.findall(r"(?:redis|cache)\w*\.(?:get|set|setex|hset|expire)\(\s*[\"\'`f]{0,2}([\w:{}.\-]{3,50})",
+        cache_keys += findall_texts(r"(?:redis|cache)\w*\.(?:get|set|setex|hset|expire)\(\s*[\"\'`f]{0,2}([\w:{}.\-]{3,50})",
                                  body_text, re.IGNORECASE)[:10]
 
-        perms = re.findall(r"(?:@(?:requires?|has_perm|roles?|scope|authorize)\w*\(\s*[\"\']([^\"\']{2,40})"
-                           r"|PERMISSION\w*\s*=\s*[\"\']([^\"\']{2,40}))", body_text)
-        perms = [first_item or block_text for first_item, block_text in perms][:10]
+        perms = _first_texts(r"(?:@(?:requires?|has_perm|roles?|scope|authorize)\w*\(\s*[\"\']([^\"\']{2,40})"
+                                r"|PERMISSION\w*\s*=\s*[\"\']([^\"\']{2,40}))", body_text)[:10]
         if perms:
             permissions[rel] = sorted(set(perms))[:12]
 
-        observability["metrics"] += re.findall(r"(?:Counter|Gauge|Histogram|Summary|metrics?\.\w+)\(\s*[\"\']([\w.:_-]{3,60})",
+        observability["metrics"] += findall_texts(r"(?:Counter|Gauge|Histogram|Summary|metrics?\.\w+)\(\s*[\"\']([\w.:_-]{3,60})",
                                                body_text)[:8]
-        observability["spans"] += re.findall(r"(?:start_span|start_as_current_span|tracer\.\w+)\(\s*[\"\']([\w.:_-]{3,60})",
+        observability["spans"] += findall_texts(r"(?:start_span|start_as_current_span|tracer\.\w+)\(\s*[\"\']([\w.:_-]{3,60})",
                                              body_text)[:8]
-        observability["log_fields"] += re.findall(r"log\w*\.(?:info|warn|error|debug)\([^)]*?[\"\'](\w{3,30})[\"\']\s*:",
+        observability["log_fields"] += findall_texts(r"log\w*\.(?:info|warn|error|debug)\([^)]*?[\"\'](\w{3,30})[\"\']\s*:",
                                                   body_text)[:8]
 
-        for exc in re.findall(r"class\s+(\w*(?:Error|Exception)\w*)\s*[\(:]", body_text)[:10]:
+        for exc in findall_texts(r"class\s+(\w*(?:Error|Exception)\w*)\s*[\(:]", body_text)[:10]:
             error_types.setdefault(exc, os.path.basename(rel))
 
-        cmds = re.findall(r"@(?:click|app|cli)\.command\(\s*(?:[\"\']([^\"\']+)[\"\'])?", body_text)[:10]
-        cmds += re.findall(r"add_parser\(\s*[\"\']([^\"\']+)", body_text)[:10]
-        cmds += re.findall(r"Use:\s*[\"\']([\w -]+)", body_text)[:10]
+        cmds = findall_texts(r"@(?:click|app|cli)\.command\(\s*(?:[\"\']([^\"\']+)[\"\'])?", body_text)[:10]
+        cmds += findall_texts(r"add_parser\(\s*[\"\']([^\"\']+)", body_text)[:10]
+        cmds += findall_texts(r"Use:\s*[\"\']([\w -]+)", body_text)[:10]
         cmds = [candidate for candidate in cmds if candidate]
         if cmds:
             cli_commands[rel] = sorted(set(cmds))[:12]
 
         if rel.endswith((".tsx", ".jsx")):
-            comp = re.findall(r"(?:export\s+(?:default\s+)?(?:function|const)\s+)([A-Z]\w+)", body_text)[:10]
+            comp = findall_texts(r"(?:export\s+(?:default\s+)?(?:function|const)\s+)([A-Z]\w+)", body_text)[:10]
             frontend["components"] += [f"{candidate} ({base_name})" for candidate in comp]
         if re.search(r"create(?:Store|Slice)|configureStore|zustand|useReducer", body_text):
             frontend["stores"].append(rel)
-        frontend["hooks"] += re.findall(r"export\s+(?:default\s+)?(?:function|const)\s+(use[A-Z]\w+)", body_text)[:10]
+        frontend["hooks"] += findall_texts(r"export\s+(?:default\s+)?(?:function|const)\s+(use[A-Z]\w+)", body_text)[:10]
 
         if ("/adr" in "/" + low or re.match(r"^\d{3,4}-", base_name)) and rel.endswith(".md"):
             title = next((text_line.strip("# ").strip() for text_line in body_text.splitlines() if text_line.startswith("#")), base_name)
             adrs.append(f"{rel} — {title[:90]}")
 
         if base_name in ("coverage.xml", "lcov.info", "coverage-summary.json"):
-            pct = re.findall(r'line-rate="([\d.]+)"|"pct"\s*:\s*([\d.]+)|LF:(\d+)', body_text)[:3]
-            coverage[rel] = [next(element for element in token_text if element) for token_text in pct] if pct else ["present"]
+            pct = _first_texts(r'line-rate="([\d.]+)"|"pct"\s*:\s*([\d.]+)|LF:(\d+)', body_text)[:3]
+            coverage[rel] = pct or ["present"]
 
         if base_name in ("package.json", "requirements.txt", "go.mod", "Cargo.toml", "pom.xml"):
-            dep_licenses[rel] = re.findall(r"[\"\']?license[\"\']?\s*[:=]\s*[\"\']?([\w.\-+ ]{2,30})",
+            dep_licenses[rel] = findall_texts(r"[\"\']?license[\"\']?\s*[:=]\s*[\"\']?([\w.\-+ ]{2,30})",
                                            body_text, re.IGNORECASE)[:8]
 
     for rel in code_files:
@@ -1897,7 +1945,7 @@ def build(repo: str, out_dir: str | None = None,
         if rel.endswith((".py", ".ts", ".tsx", ".js", ".go", ".java", ".rb", ".cs")):
             source_sizes.append((rel, size))
     hotspots: list[str] = [f"{completed} ({string_item // 1024} KB)" for completed, string_item in
-                           sorted(source_sizes, key=lambda pair: -pair[1])[:20]]
+                           sorted(source_sizes, key=_highest_count_first)[:20]]
 
     observability = {
         "metrics": sorted(set(observability["metrics"]))[:30],
@@ -2126,7 +2174,7 @@ def build(repo: str, out_dir: str | None = None,
                         note_call(candidate.func.attr, candidate.lineno)
                         on_what.setdefault(candidate.func.attr, set()).add(
                             _receiver_token(candidate.func.value))
-                        through = aliases.get(getattr(candidate.func.value, "id", ""))
+                        through = aliases.get(_name_id(candidate.func.value))
                         if through:
                             affected = reported.setdefault(candidate.func.attr, [])
                             if through not in affected:
@@ -2364,23 +2412,23 @@ def build(repo: str, out_dir: str | None = None,
                          "new", "delete", "instanceof"}
 
     def _tsjs_def_names(body_text: str) -> list[tuple[str, int]]:
-        matches = [(match.group(1), body_text.count("\n", 0, match.start()))
+        matches = [(group_text(match, 1), body_text.count("\n", 0, match.start()))
                  for match in re.finditer(
                      r"^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s+(\w+)\s*\(",
                      body_text, re.MULTILINE)]
-        matches.extend((match.group(1), body_text.count("\n", 0, match.start()))
+        matches.extend((group_text(match, 1), body_text.count("\n", 0, match.start()))
                      for match in re.finditer(
                          r"^\s*(?:export\s+)?const\s+(\w+)\s*=\s*(?:async\s*)?\(",
                          body_text, re.MULTILINE))
-        matches.extend((match.group(1), body_text.count("\n", 0, match.start()))
+        matches.extend((group_text(match, 1), body_text.count("\n", 0, match.start()))
                      for match in re.finditer(r"^  (\w+)\s*\([^)]*\)\s*\{", body_text, re.MULTILINE)
-                     if match.group(1) not in _js_not_a_method)
+                     if group_text(match, 1) not in _js_not_a_method)
         return matches
 
     def _go_def_names(body_text: str) -> list[tuple[str, int]]:
-        matches = [(match.group(1), body_text.count("\n", 0, match.start()))
+        matches = [(group_text(match, 1), body_text.count("\n", 0, match.start()))
                  for match in re.finditer(r"^func\s+(\w+)\s*\(", body_text, re.MULTILINE)]
-        matches.extend((match.group(1), body_text.count("\n", 0, match.start()))
+        matches.extend((group_text(match, 1), body_text.count("\n", 0, match.start()))
                      for match in re.finditer(r"^func\s+\([^)]*\)\s+(\w+)\s*\(", body_text, re.MULTILINE))
         return matches
 
@@ -2404,8 +2452,8 @@ def build(repo: str, out_dir: str | None = None,
         collected: dict[str, str] = {}
         for match in re.finditer(r"^\s*import\s+([^;'\"]+?)\s+from\s+['\"]([^'\"]+)['\"]",
                               body_text, re.MULTILINE):
-            for piece in re.findall(r"\w+", match.group(1)):
-                collected.setdefault(piece, match.group(2))
+            for piece in findall_texts(r"\w+", group_text(match, 1)):
+                collected.setdefault(piece, group_text(match, 2))
         return collected
 
     def _spec_homes(spec: str, rel: str, where: Iterable[str]) -> set[str]:
@@ -2454,7 +2502,7 @@ def build(repo: str, out_dir: str | None = None,
             fn_body = _brace_body(lines, line_idx)
             first_line_of: CountByName = {}
             for match in re.finditer(r"\b(\w+)\s*\(", fn_body):
-                first_line_of.setdefault(match.group(1),
+                first_line_of.setdefault(group_text(match, 1),
                                          line_idx + 1 + fn_body.count("\n", 0, match.start()))
             for callee in sorted(first_line_of):
                 where = homes.get(callee) or set()
@@ -2471,7 +2519,7 @@ def build(repo: str, out_dir: str | None = None,
 
     func_calls: LinesByFile = _graph_from_xrefs(xrefs)
     func_calls = dict(sorted(func_calls.items(),
-                            key=lambda pair: (-len(pair[1]), pair[0]))[:CALL_GRAPH_KEYS])
+                            key=_most_calls_first)[:CALL_GRAPH_KEYS])
 
     extracted: Extracted = {}
     for _name, extractor in extract.EXTRACTORS:
@@ -2497,11 +2545,11 @@ def build(repo: str, out_dir: str | None = None,
             counts.setdefault(source_line.strip(), {})
             counts[source_line.strip()][current_author] = counts[source_line.strip()].get(current_author, 0) + 1
     for changed_file, people in list(counts.items()):
-        top_authors = sorted(people.items(), key=lambda pair: -pair[1])[:2]
+        top_authors = sorted(people.items(), key=_highest_count_first)[:2]
         if top_authors:
             blame_owners[changed_file] = [f"{number} ({candidate})" for number, candidate in top_authors]
     blame_owners = dict(sorted(blame_owners.items(),
-                               key=lambda pair: -len(pair[1]))[:40])
+                               key=descending_value_length)[:40])
 
     doc_drift: list[str] = []
     known_names = set(defined_at) | {os.path.basename(entry_item) for entry_item in code_files}
@@ -2511,7 +2559,7 @@ def build(repo: str, out_dir: str | None = None,
         body_text = _read(rel, 100000)
         doc_drift.extend(
             f"{rel} → {ref}"
-            for ref in set(re.findall(r"`([\w./-]{4,60}\.(?:py|ts|js|go|sh))`", body_text))
+            for ref in set(findall_texts(r"`([\w./-]{4,60}\.(?:py|ts|js|go|sh))`", body_text))
             if not os.path.exists(os.path.join(repo, ref)) and os.path.basename(ref) not in known_names)
     doc_drift = sorted(set(doc_drift))[:25]
 
@@ -2529,13 +2577,12 @@ def build(repo: str, out_dir: str | None = None,
 
     more_suites: CasesByRunner = {}
 
-    def _collect(ext: str, pattern: str, label: str, group: int = 1) -> None:
+    def _collect(ext: str, pattern: str, label: str) -> None:
         matches: LinesByFile = {}
         for other_path in _walk(repo, ext):
             rel = os.path.relpath(other_path, repo)
             body_text = _slurp(other_path)
-            headings: list[str] = [heading_text if isinstance(heading_text, str) else heading_text[group - 1]
-                                   for heading_text in re.findall(pattern, body_text)][:20]
+            headings = findall_texts(pattern, body_text)[:20]
             if headings:
                 matches[rel] = sorted(set(headings))[:20]
         if matches:
@@ -2561,7 +2608,7 @@ def build(repo: str, out_dir: str | None = None,
         for other_path in _walk(repo, ext):
             rel = os.path.relpath(other_path, repo)
             body_text = _slurp(other_path)
-            comps[rel] = (re.findall(r"(?:export\s+default\s*\{|<script[^>]*>)", body_text)[:1] and \
+            comps[rel] = (findall_texts(r"(?:export\s+default\s*\{|<script[^>]*>)", body_text)[:1] and \
                 [os.path.splitext(os.path.basename(rel))[0]]) or []
         comps = {entry_key: entry_value for entry_key, entry_value in comps.items() if entry_value}
         if comps:
@@ -2570,7 +2617,7 @@ def build(repo: str, out_dir: str | None = None,
     for other_path in _walk(repo, ".ts"):
         rel = os.path.relpath(other_path, repo)
         body_text = _slurp(other_path)
-        decs = re.findall(r"@(Component|Injectable|NgModule|Directive)\(", body_text)
+        decs = findall_texts(r"@(Component|Injectable|NgModule|Directive)\(", body_text)
         if decs:
             angular[rel] = sorted(set(decs))
     if angular:
@@ -2590,8 +2637,8 @@ def build(repo: str, out_dir: str | None = None,
         rel = os.path.relpath(other_path, repo)
         body_text = _slurp(other_path)
         if "DAG(" in body_text or "@dag" in body_text:
-            tasks = re.findall(r"(?:task_id\s*=\s*[\"\']([\w.-]+)|@task\s*\n\s*def\s+(\w+))", body_text)
-            data_stack["airflow_dags"][rel] = sorted({first_item or block_text for first_item, block_text in tasks})[:15]
+            tasks = _first_texts(r"(?:task_id\s*=\s*[\"\']([\w.-]+)|@task\s*\n\s*def\s+(\w+))", body_text)
+            data_stack["airflow_dags"][rel] = sorted(set(tasks))[:15]
         if re.search(r"SparkSession|spark\.read|pyspark", body_text):
             data_stack["spark_jobs"].append(rel)
     data_stack["notebooks"] = [os.path.relpath(other_path, repo) for other_path in _walk(repo, ".ipynb")][:25]
@@ -2625,16 +2672,16 @@ def build(repo: str, out_dir: str | None = None,
         low = rel.lower()
         if low.endswith((".yaml", ".yml")) and re.search(r"AWSTemplateFormatVersion|Resources:", body_text):
             iac.setdefault(rel, []).extend(
-                [("cloudformation", element) for element in re.findall(r"^\s{2,4}(\w+):\s*$", body_text, re.MULTILINE)[:10]])
+                [("cloudformation", element) for element in findall_texts(r"^\s{2,4}(\w+):\s*$", body_text, re.MULTILINE)[:10]])
         elif "pulumi" in low or re.search(r"\bpulumi\b", body_text[:2000], re.IGNORECASE):
             iac.setdefault(rel, []).append(("pulumi", os.path.basename(rel)))
         elif low.endswith(".bicep"):
             iac.setdefault(rel, []).extend(
-                [("bicep", element) for element in re.findall(r"^resource\s+(\w+)", body_text, re.MULTILINE)[:10]])
+                [("bicep", element) for element in findall_texts(r"^resource\s+(\w+)", body_text, re.MULTILINE)[:10]])
         elif re.search(r"^\s*-\s*(?:hosts|name):", body_text, re.MULTILINE) and low.endswith((".yml", ".yaml")) \
                 and re.search(r"\btasks:|\bansible", body_text, re.IGNORECASE):
             iac.setdefault(rel, []).extend(
-                [("ansible", element) for element in re.findall(r"^\s*-\s*name:\s*(.+)$", body_text, re.MULTILINE)[:10]])
+                [("ansible", element) for element in findall_texts(r"^\s*-\s*name:\s*(.+)$", body_text, re.MULTILINE)[:10]])
         elif low.endswith(".rb") and ("/recipes/" in "/" + low or "cookbook" in low):
             iac.setdefault(rel, []).append(("chef", os.path.basename(rel)))
         elif low.endswith(".pp"):
@@ -2645,15 +2692,15 @@ def build(repo: str, out_dir: str | None = None,
         base_name = os.path.basename(rel)
         body_text = _slurp(os.path.join(repo, rel))
         if base_name == "Jenkinsfile":
-            ci_section[rel] = {"jobs": re.findall(r"stage\s*\(\s*[\"\']([^\"\']+)", body_text)[:12],
-                       "runs": re.findall(r"sh\s+[\"\']([^\"\']{3,60})", body_text)[:6]}
+            ci_section[rel] = {"jobs": findall_texts(r"stage\s*\(\s*[\"\']([^\"\']+)", body_text)[:12],
+                       "runs": findall_texts(r"sh\s+[\"\']([^\"\']{3,60})", body_text)[:6]}
         elif "circleci" in rel.lower() and base_name.endswith((".yml", ".yaml")):
-            ci_section[rel] = {"jobs": re.findall(r"^\s{2}([\w-]+):\s*$", body_text, re.MULTILINE)[:12],
-                       "runs": re.findall(r"command:\s*(.{3,60})", body_text)[:6]}
+            ci_section[rel] = {"jobs": findall_texts(r"^\s{2}([\w-]+):\s*$", body_text, re.MULTILINE)[:12],
+                       "runs": findall_texts(r"command:\s*(.{3,60})", body_text)[:6]}
         elif base_name in ("azure-pipelines.yml", ".travis.yml", "bitbucket-pipelines.yml") \
                 or "buildkite" in rel.lower() or "drone" in rel.lower():
-            ci_section[rel] = {"jobs": re.findall(r"^\s*-?\s*(?:job|label|name):\s*(.+)$", body_text, re.MULTILINE)[:12],
-                       "runs": re.findall(r"^\s*-?\s*(?:script|command):\s*(.+)$", body_text, re.MULTILINE)[:6]}
+            ci_section[rel] = {"jobs": findall_texts(r"^\s*-?\s*(?:job|label|name):\s*(.+)$", body_text, re.MULTILINE)[:12],
+                       "runs": findall_texts(r"^\s*-?\s*(?:script|command):\s*(.+)$", body_text, re.MULTILINE)[:6]}
     ci_section = dict(list(ci_section.items())[:15])
 
     env_by_service: LinesByFile = {}
@@ -2666,12 +2713,12 @@ def build(repo: str, out_dir: str | None = None,
         for source_line in body_text.splitlines():
             section_match = re.match(r"^\s{2}([a-z][\w-]*):\s*$", source_line)
             if section_match:
-                current = section_match.group(1)
+                current = group_text(section_match, 1)
                 continue
             if current:
                 env_var_match = re.match(r"^\s{4,8}([A-Z][A-Z0-9_]{2,}):", source_line)
                 if env_var_match:
-                    bucket.setdefault(current, []).append(env_var_match.group(1))
+                    bucket.setdefault(current, []).append(group_text(env_var_match, 1))
         for svc, names in bucket.items():
             env_by_service[f"{os.path.basename(rel)}:{svc}"] = sorted(set(names))[:20]
     env_by_service = dict(list(env_by_service.items())[:25])
@@ -2682,8 +2729,7 @@ def build(repo: str, out_dir: str | None = None,
         full_path = os.path.join(repo, symbol_name)
         if os.path.isfile(full_path):
             body_text = _slurp(full_path, 4000)
-            template_matches = re.findall(r"^#{1,3}\s+(.+)$|^-\s*\[ \]\s*(.+)$", body_text, re.MULTILINE)[:12]
-            templates[symbol_name] = [first_item or block_text for first_item, block_text in template_matches]
+            templates[symbol_name] = _first_texts(r"^#{1,3}\s+(.+)$|^-\s*\[ \]\s*(.+)$", body_text, re.MULTILINE)[:12]
         elif os.path.isdir(full_path):
             templates[symbol_name] = sorted(os.listdir(full_path))[:10]
 
@@ -2695,9 +2741,9 @@ def build(repo: str, out_dir: str | None = None,
         if not os.path.exists(full_path):
             continue
         body_text = _slurp(full_path, 300000)
-        pins = re.findall(r'name\s*=\s*"([\w.-]+)"\s*\nversion\s*=\s*"([\w.+-]+)"', body_text)
-        pins += re.findall(r'^\s{4}"?([\w@/.-]+)"?:\s*\n\s+version\s+"([\w.+-]+)"', body_text, re.MULTILINE)
-        pins += re.findall(r'^([\w./-]+)\s+v([\w.+-]+)', body_text, re.MULTILINE)
+        pins = _capture_pairs(r'name\s*=\s*"([\w.-]+)"\s*\nversion\s*=\s*"([\w.+-]+)"', body_text)
+        pins += _capture_pairs(r'^\s{4}"?([\w@/.-]+)"?:\s*\n\s+version\s+"([\w.+-]+)"', body_text, re.MULTILINE)
+        pins += _capture_pairs(r'^([\w./-]+)\s+v([\w.+-]+)', body_text, re.MULTILINE)
         locked[symbol_name] = [f"{first_item}=={block_text}" for first_item, block_text in pins[:60]] or [f"{body_text.count(chr(10))} lines"]
     locked = {entry_key: entry_value[:40] for entry_key, entry_value in locked.items()}
 
@@ -2707,10 +2753,10 @@ def build(repo: str, out_dir: str | None = None,
         if not body_text:
             continue
         k8s_runtime[rel] = {
-            "probes": re.findall(r"(livenessProbe|readinessProbe|startupProbe)", body_text)[:6],
-            "resources": re.findall(r"(?:cpu|memory):\s*[\"\']?([\w.]+)", body_text)[:8],
-            "replicas": re.findall(r"replicas:\s*(\d+)", body_text)[:4],
-            "images": re.findall(r"image:\s*([\w./:-]+)", body_text)[:6],
+            "probes": findall_texts(r"(livenessProbe|readinessProbe|startupProbe)", body_text)[:6],
+            "resources": findall_texts(r"(?:cpu|memory):\s*[\"\']?([\w.]+)", body_text)[:8],
+            "replicas": findall_texts(r"replicas:\s*(\d+)", body_text)[:4],
+            "images": findall_texts(r"image:\s*([\w./:-]+)", body_text)[:6],
         }
     k8s_runtime = {entry_key: entry_value for entry_key, entry_value in list(k8s_runtime.items())[:15] if any(entry_value.values())}
 
@@ -2722,13 +2768,13 @@ def build(repo: str, out_dir: str | None = None,
                        ".woff", ".woff2", ".ttf", ".otf", ".mp4", ".webm", ".mp3",
                        ".pdf", ".onnx", ".pt", ".pkl", ".h5", ".parquet"):
                 assets[ext] = assets.get(ext, 0) + 1
-    assets = dict(sorted(assets.items(), key=lambda pair: -pair[1])[:15])
+    assets = dict(sorted(assets.items(), key=_highest_count_first)[:15])
 
     topic_schemas: dict[str, TopicSchema] = {}
     schemas_in_map: list[str] | LinesByFile = schemas
     for rel, topics in (messaging or {}).items():
         body_text = _slurp(os.path.join(repo, rel))
-        topic_schema_files = re.findall(r"[\"\']([\w./-]+\.(?:avsc|json|proto))[\"\']", body_text)[:6]
+        topic_schema_files = findall_texts(r"[\"\']([\w./-]+\.(?:avsc|json|proto))[\"\']", body_text)[:6]
         schemas_in_map = topic_schema_files
         if topic_schema_files and topics:
             topic_schemas[rel] = {"topics": topics[:6], "schemas": sorted(set(topic_schema_files))[:6]}
@@ -2740,7 +2786,7 @@ def build(repo: str, out_dir: str | None = None,
         body_text = _slurp(os.path.join(repo, rel))
         if not body_text:
             continue
-        flag_hits = re.findall(r"(?:is_enabled|isEnabled|feature_?flag|variation|getFlag|flags?\.)"
+        flag_hits = findall_texts(r"(?:is_enabled|isEnabled|feature_?flag|variation|getFlag|flags?\.)"
                                r"\W{0,4}[\"\']([\w._-]{3,50})[\"\']", body_text)[:10]
         flag_hits += [flag_name for flag_name in known_flags if flag_name in body_text][:5]
         if flag_hits:
@@ -2759,12 +2805,12 @@ def build(repo: str, out_dir: str | None = None,
             code_lines[lang] = code_lines.get(lang, 0) + len(lines_)
             comments[lang] = comments.get(lang, 0) + sum(
                 1 for text_line in lines_ if text_line.strip().startswith(("#", "//", "/*", "*", "--")))
-    code_lines = dict(sorted(code_lines.items(), key=lambda pair: -pair[1])[:15])
+    code_lines = dict(sorted(code_lines.items(), key=_highest_count_first)[:15])
 
     referenced: set[str] = set()
     for rel in code_files:
         body_text = _slurp(os.path.join(repo, rel))
-        for symbol_name in re.findall(r"(?:from|import|require\(|include)\s*[\"\']?([\w./-]+)", body_text):
+        for symbol_name in findall_texts(r"(?:from|import|require\(|include)\s*[\"\']?([\w./-]+)", body_text):
             referenced.add(os.path.basename(symbol_name).split(".")[0])
     dead_files: list[str] = []
     for rel in code_files:
@@ -2794,9 +2840,9 @@ def build(repo: str, out_dir: str | None = None,
         if not os.path.exists(full_path):
             continue
         body_text = _slurp(full_path, 20000)
-        rules = re.findall(r"^\s*(?:select|extend-select|rules?|plugins?|repos?|"
+        rules = findall_texts(r"^\s*(?:select|extend-select|rules?|plugins?|repos?|"
                            r"enable|linters)\s*[:=]\s*(.{0,120})", body_text, re.MULTILINE)[:6]
-        config_hook_ids = re.findall(r"^\s*-\s*id:\s*([\w.-]+)", body_text, re.MULTILINE)[:12]
+        config_hook_ids = findall_texts(r"^\s*-\s*id:\s*([\w.-]+)", body_text, re.MULTILINE)[:12]
         hooks_in_map = config_hook_ids
         if rules or config_hook_ids:
             quality_tools[symbol_name] = [element.strip() for element in (rules + config_hook_ids)][:12]
@@ -2816,8 +2862,8 @@ def build(repo: str, out_dir: str | None = None,
     for symbol_name in ("CHANGELOG.md", "CHANGES.md", "HISTORY.md"):
         full_path = os.path.join(repo, symbol_name)
         if os.path.exists(full_path):
-            changelog_entries = re.findall(r"^#{1,3}\s*\[?v?([\d.]+)\]?\s*(?:-|—|\()?\s*([\d-]{0,10})",
-                                           _slurp(full_path, 60000), re.MULTILINE)[:20]
+            changelog_entries = [*_capture_pairs(r"^#{1,3}\s*\[?v?([\d.]+)\]?\s*(?:-|—|\()?\s*([\d-]{0,10})",
+                                                 _slurp(full_path, 60000), re.MULTILINE)[:20]]
             break
 
     docs_site: LinesByFile = {}
@@ -2826,20 +2872,19 @@ def build(repo: str, out_dir: str | None = None,
         full_path = os.path.join(repo, symbol_name)
         if os.path.exists(full_path):
             body_text = _slurp(full_path, 20000)
-            doc_matches = re.findall(r"^\s*-\s*([\w /.-]+):\s*[\w/.-]+\.md|title:\s*(.+)",
-                                     body_text, re.MULTILINE)[:15]
-            docs_site[symbol_name] = [first_item or block_text for first_item, block_text in doc_matches][:15]
+            docs_site[symbol_name] = _first_texts(r"^\s*-\s*([\w /.-]+):\s*[\w/.-]+\.md|title:\s*(.+)",
+                                                     body_text, re.MULTILINE)[:15]
 
     ci_env: set[str] = set()
     example_env: set[str] = set()
     for path in (ci_section or {}):
         body_text = _slurp(os.path.join(repo, path))
-        ci_env.update(re.findall(r"^\s*([A-Z][A-Z0-9_]{2,}):\s", body_text, re.MULTILINE))
-        ci_env.update(re.findall(r"secrets\.([A-Z][A-Z0-9_]{2,})", body_text))
+        ci_env.update(findall_texts(r"^\s*([A-Z][A-Z0-9_]{2,}):\s", body_text, re.MULTILINE))
+        ci_env.update(findall_texts(r"secrets\.([A-Z][A-Z0-9_]{2,})", body_text))
     for symbol_name in (".env.example", ".env.sample", ".env.template", "tests/.envrc", ".envrc"):
         full_path = os.path.join(repo, symbol_name)
         if os.path.exists(full_path):
-            example_env.update(re.findall(r"^\s*(?:export\s+)?([A-Z][A-Z0-9_]{2,})=",
+            example_env.update(findall_texts(r"^\s*(?:export\s+)?([A-Z][A-Z0-9_]{2,})=",
                                           _slurp(full_path), re.MULTILINE))
     env_parity: EnvParity = {"in_ci_only": sorted(ci_env - example_env)[:30],
                   "in_example_only": sorted(example_env - ci_env)[:30]}
@@ -3050,7 +3095,7 @@ def build(repo: str, out_dir: str | None = None,
         "entry_points": entry_points,
         "docs": docs,
         "module_docs": module_docs,
-        "tags": dict(sorted(tags.items(), key=lambda pair: -pair[1])[:60]),
+        "tags": dict(sorted(tags.items(), key=_highest_count_first)[:60]),
         "environment": {entry_key: sorted(entry_value) for entry_key, entry_value in sorted(env_names.items())},
         "symbols": symbols,
         "steps": steps,

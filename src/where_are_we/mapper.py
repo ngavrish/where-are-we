@@ -2,6 +2,7 @@
 import importlib
 import sys
 import types
+from collections.abc import Callable
 from pathlib import Path
 
 if __package__ in (None, ""):
@@ -163,9 +164,11 @@ class _Facade(types.ModuleType):
 
     def __getattr__(self, symbol_name: str) -> object:
         if symbol_name in _STATE_NAMES:
-            return getattr(state, symbol_name)
+            shared: object = getattr(state, symbol_name)
+            return shared
         if symbol_name in _CLI_NAMES:
-            return getattr(_cli(), symbol_name)
+            exported: object = getattr(_cli(), symbol_name)
+            return exported
         raise AttributeError(f"module {__name__!r} has no attribute {symbol_name!r}")
 
     def __setattr__(self, entry_name: str, entry_value: object) -> None:
@@ -182,4 +185,5 @@ sys.modules[__name__].__class__ = _Facade
 
 
 if __name__ == "__main__":
-    sys.exit(_cli().main())
+    cli_main: Callable[[], int] = _cli().main
+    sys.exit(cli_main())

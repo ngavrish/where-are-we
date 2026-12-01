@@ -114,7 +114,9 @@ def option_strings(parser: argparse.ArgumentParser) -> list[str]:
     collected: set[str] = set()
     for help_line in parser.format_help().splitlines():
         if help_line.startswith("  -"):
-            invocation = re.split(r"\s{2,}", help_line.strip())[0]
+            stripped = help_line.strip()
+            gap = re.search(r"\s{2,}", stripped)
+            invocation = stripped[:gap.start()] if gap else stripped
             collected.update(spelling.split(" ")[0] for spelling in invocation.split(", "))
     return sorted(collected)
 

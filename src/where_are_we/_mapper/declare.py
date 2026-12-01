@@ -1,7 +1,6 @@
 
 import ast
 import importlib
-import json
 import os
 import re
 from collections.abc import Callable
@@ -14,7 +13,15 @@ from where_are_we._mapper.parse import _parse_source
 from where_are_we._mapper.state import DEFINITIONS, INDEXED, LINES, SPANS, TRUNCATED
 from where_are_we._mapper.textfile import _read_for_declarations
 from where_are_we._mapper.walk import SLURP_LIMIT, _cached, _slurp, _slurp_source, redact_text_lines
-from where_are_we.model import JsonValue, SourceDocument, Span, SpansByName
+from where_are_we.model import (
+    JsonValue,
+    SourceDocument,
+    Span,
+    SpansByName,
+    findall_texts,
+    group_text,
+    load_json,
+)
 
 STEP_DECORATORS = {"step", "given", "when", "then"}
 
@@ -59,6 +66,30 @@ class TsTree(Protocol):
 
 class TsParser(Protocol):
     def parse(self, content: bytes) -> TsTree: ...
+
+
+class TsLanguages(Protocol):
+    def get_parser(self, lang: str) -> TsParser: ...
+
+
+def _descending_score(scored_hit: tuple[float, str, int, str]) -> float:
+    return -scored_hit[0]
+
+
+def _decorator_name(func: ast.expr) -> str:
+    if isinstance(func, ast.Name):
+        return func.id
+    if isinstance(func, ast.Attribute):
+        return func.attr
+    return ""
+
+
+def _span_order(span: Span) -> tuple[str, int, bool, int, str]:
+    return span["file"], span["start"], span["end"] is None, span["end"] or 0, span["kind"]
+
+
+def _declared_span_order(span: DeclaredSpan) -> tuple[str, int, bool, int]:
+    return span.symbol_name, span.start, span.end is None, span.end or 0
 
 
 def _decoded_declared_spans(stored: JsonValue) -> list[DeclaredSpan]:
@@ -187,7 +218,7 @@ def find_text(out_dir: str, phrase: str, limit: int = 40,
         return "give me something longer than a character to look for"
     try:
         with open(os.path.join(out_dir, "framework_map.json"), encoding="utf-8") as file_handle:
-            document, dead = _source_document(json.load(file_handle))
+            document, dead = _source_document(load_json(file_handle))
     except (OSError, ValueError) as exc:
         return f"no map in {out_dir}: {exc}"
     lines = source.bodies(document)
@@ -196,7 +227,7 @@ def find_text(out_dir: str, phrase: str, limit: int = 40,
                 "not keep one, or the walk found nothing")
 
     needle = phrase.lower()
-    words = [word for word in re.split(r"[^A-Za-z0-9_]+", phrase) if len(word) > 1]
+    words = [word for word in findall_texts(r"[A-Za-z0-9_]+", phrase) if len(word) > 1]
     whole = re.compile(r"(?<![A-Za-z0-9_])" + re.escape(needle)
                        + r"(?![A-Za-z0-9_])")
     hits: list[tuple[float, str, int, str]] = []
@@ -223,7 +254,7 @@ def find_text(out_dir: str, phrase: str, limit: int = 40,
     if not hits:
         return (f"no line holds {phrase!r}. searched {len(lines)} files, "
                 f"{scanned} lines")
-    hits.sort(key=lambda heading: -heading[0])
+    hits.sort(key=_descending_score)
     per_file: dict[str, int] = {}
     capped: list[str] = []
     for _score, path, number, content in hits:
@@ -291,7 +322,7 @@ def _regex_declared_names(body_text: str, ext: str) -> list[tuple[str, int]]:
             matches = pattern.match(content) or pattern.search(content)
             if not matches:
                 continue
-            symbol_name = matches.group(1).strip()
+            symbol_name = group_text(matches, 1).strip()
             if len(symbol_name) >= MIN_NAME_LENGTH and symbol_name in content:
                 collected.append((symbol_name, number))
             break
@@ -330,7 +361,7 @@ _CONSTANT_NAME = re.compile(r"^[A-Z][A-Z0-9_]{2,}$")
 
 def _kind_of(content: str, symbol_name: str) -> str:
     where = content.find(symbol_name)
-    for word in reversed(_WORDS.findall(content[:where] if where > 0 else "")):
+    for word in reversed(findall_texts(_WORDS, content[:where] if where > 0 else "")):
         kind = _KIND_BY_WORD.get(word.lower())
         if kind:
             return kind
@@ -348,10 +379,11 @@ def _py_spans(path: str) -> PythonSpans:
             _text, was_cut = _slurp_source(path)
             deepest = 0
             for tree_node in ast.walk(tree):
-                deepest = max(deepest, getattr(tree_node, "end_lineno", 0) or 0)
+                if isinstance(tree_node, (ast.stmt, ast.expr)):
+                    deepest = max(deepest, tree_node.end_lineno or 0)
                 if isinstance(tree_node, (ast.Constant, ast.JoinedStr)):
-                    start = getattr(tree_node, "lineno", 0) or 0
-                    end = getattr(tree_node, "end_lineno", 0) or 0
+                    start = tree_node.lineno
+                    end = tree_node.end_lineno or 0
                     if end > start + 1:
                         quoted.append([start + 1, end - 1])
                 if isinstance(tree_node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -533,7 +565,7 @@ def spans_index() -> SpansByName:
         map_rows: list[Span] = []
         visited: set[tuple[str, int]] = set()
         for span in sorted(
-                SPANS[symbol_name], key=lambda outcome: (outcome["file"], outcome["start"], outcome["end"] is None, outcome["end"] or 0, outcome["kind"])):
+                SPANS[symbol_name], key=_span_order):
             if (span["file"], span["start"]) in visited:
                 continue
             visited.add((span["file"], span["start"]))
@@ -577,7 +609,7 @@ def _step_texts(path: str) -> list[str]:
             for dec in tree_node.decorator_list:
                 if not isinstance(dec, ast.Call) or not dec.args:
                     continue
-                symbol_name = getattr(dec.func, "id", "") or getattr(dec.func, "attr", "")
+                symbol_name = _decorator_name(dec.func)
                 if symbol_name.lower() not in STEP_DECORATORS:
                     continue
                 arg = dec.args[0]
@@ -624,7 +656,8 @@ def _tree_sitter(lang: str) -> TsParser | None:
         return _TS_PARSERS[lang]
     parser = None
     try:
-        parser = importlib.import_module("tree_sitter_languages").get_parser(lang)
+        languages: TsLanguages = importlib.import_module("tree_sitter_languages")
+        parser = languages.get_parser(lang)
     except (ImportError, OSError, RuntimeError, ValueError, AttributeError):
         parser = None
     _TS_PARSERS[lang] = parser
@@ -697,7 +730,7 @@ def _ts_symbols(path: str, lang: str) -> list[DeclaredSpan]:
             collected = [DeclaredSpan(span.symbol_name, span.start,
                                       span.end if span.end is not None and span.end < deepest else None,
                                       span.kind) for span in collected]
-        collected.sort(key=lambda outcome: (outcome.symbol_name, outcome.start, outcome.end is None, outcome.end or 0))
+        collected.sort(key=_declared_span_order)
         return _encoded_declared_spans(collected)
 
     return _decoded_declared_spans(_cached(path, f"ts:{lang}", _parse))

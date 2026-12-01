@@ -4,7 +4,7 @@ import re
 
 from where_are_we._mapper.extract.context import Ctx
 from where_are_we._mapper.walk import _lines_matching, _slurp
-from where_are_we.model import Extracted
+from where_are_we.model import Extracted, findall_texts
 
 
 def build_systems(ctx: Ctx) -> Extracted:
@@ -17,20 +17,20 @@ def build_systems(ctx: Ctx) -> Extracted:
         if base_name in ("build.gradle", "build.gradle.kts", "settings.gradle",
                          "settings.gradle.kts"):
             build_systems.setdefault("gradle", []).append(
-                f"{rel}: " + ", ".join(re.findall(r"include\s*[\('\"]+([\w:.-]+)", body_text)[:10]))
+                f"{rel}: " + ", ".join(findall_texts(r"include\s*[\('\"]+([\w:.-]+)", body_text)[:10]))
         elif base_name == "pom.xml":
             build_systems.setdefault("maven", []).append(
-                f"{rel}: " + ", ".join(re.findall(r"<module>([^<]+)</module>", body_text)[:10]))
+                f"{rel}: " + ", ".join(findall_texts(r"<module>([^<]+)</module>", body_text)[:10]))
         elif base_name in ("BUILD", "BUILD.bazel", "WORKSPACE"):
             build_systems.setdefault("bazel", []).append(rel)
         elif base_name == "build.sbt":
             build_systems.setdefault("sbt", []).append(rel)
         elif base_name == "CMakeLists.txt":
             build_systems.setdefault("cmake", []).append(
-                f"{rel}: " + ", ".join(re.findall(r"add_(?:executable|library)\(\s*(\w+)", body_text)[:8]))
+                f"{rel}: " + ", ".join(findall_texts(r"add_(?:executable|library)\(\s*(\w+)", body_text)[:8]))
         elif base_name == "Rakefile":
             build_systems.setdefault("rake", []).append(
-                f"{rel}: " + ", ".join(re.findall(r"task\s+:?(\w+)", body_text)[:10]))
+                f"{rel}: " + ", ".join(findall_texts(r"task\s+:?(\w+)", body_text)[:10]))
     build_systems = {entry_key: entry_value[:15] for entry_key, entry_value in build_systems.items()}
     return {"build_systems": build_systems}
 
@@ -44,14 +44,14 @@ def observability_config(ctx: Ctx) -> Extracted:
         body_text = _slurp(os.path.join(repo, rel))
         if low.endswith((".yml", ".yaml")) and re.search(r"^groups:|alert:", body_text, re.MULTILINE):
             obs_config.setdefault("prometheus_rules", []).append(
-                f"{rel}: " + ", ".join(re.findall(r"alert:\s*(\w+)", body_text)[:8]))
+                f"{rel}: " + ", ".join(findall_texts(r"alert:\s*(\w+)", body_text)[:8]))
         elif low.endswith(".json") and '"panels"' in body_text[:4000]:
             obs_config.setdefault("grafana_dashboards", []).append(rel)
         elif "otel" in low or "opentelemetry" in low:
             obs_config.setdefault("otel", []).append(rel)
         elif low.endswith(".rego"):
             obs_config.setdefault("opa_policies", []).append(
-                f"{rel}: " + ", ".join(re.findall(r"^(\w+)\s*(?:\[|:=|=)", body_text, re.MULTILINE)[:8]))
+                f"{rel}: " + ", ".join(findall_texts(r"^(\w+)\s*(?:\[|:=|=)", body_text, re.MULTILINE)[:8]))
         elif "launchdarkly" in low or "unleash" in low:
             obs_config.setdefault("flag_platform", []).append(rel)
     obs_config = {entry_key: entry_value[:15] for entry_key, entry_value in obs_config.items()}
@@ -67,7 +67,7 @@ def logging_config(ctx: Ctx) -> Extracted:
         if not any(entry_key in low for entry_key in ("logging", "log4j", "logback", "serilog", "nlog")):
             continue
         body_text = _slurp(os.path.join(repo, rel))
-        levels = re.findall(r"\b(DEBUG|INFO|WARN(?:ING)?|ERROR|CRITICAL|TRACE)\b", body_text)[:12]
+        levels = findall_texts(r"\b(DEBUG|INFO|WARN(?:ING)?|ERROR|CRITICAL|TRACE)\b", body_text)[:12]
         if levels:
             logging_config[rel] = sorted(set(levels))
     return {"logging_config": logging_config}
@@ -86,6 +86,10 @@ def time_assumptions(ctx: Ctx) -> Extracted:
             time_assumptions[rel] = [heading.strip()[:110] for heading in hits]
     time_assumptions = dict(list(time_assumptions.items())[:20])
     return {"time_assumptions": time_assumptions}
+
+
+def _negative_hit_count(sdk_hits: tuple[str, list[str]]) -> int:
+    return -len(sdk_hits[1])
 
 
 def sdks(ctx: Ctx) -> Extracted:
@@ -111,5 +115,5 @@ def sdks(ctx: Ctx) -> Extracted:
         for symbol_name, pat in SDK_HINTS.items():
             if re.search(pat, body_text, re.IGNORECASE):
                 sdks.setdefault(symbol_name, []).append(os.path.basename(rel))
-    sdks = {entry_key: sorted(set(entry_value))[:8] for entry_key, entry_value in sorted(sdks.items(), key=lambda pair: -len(pair[1]))[:20]}
+    sdks = {entry_key: sorted(set(entry_value))[:8] for entry_key, entry_value in sorted(sdks.items(), key=_negative_hit_count)[:20]}
     return {"sdks": sdks}
