@@ -9,12 +9,10 @@ import os
 import subprocess
 import sys
 
+from where_are_we import mapper
+from where_are_we._mapper import state
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(ROOT, "src"))
-
-from where_are_we import mapper  # noqa: E402
-from where_are_we._mapper import state  # noqa: E402
-
 EXPECTED_SCENARIO_LINE = 3
 
 

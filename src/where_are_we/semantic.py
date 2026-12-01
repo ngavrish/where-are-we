@@ -248,8 +248,8 @@ def _embed_cached(texts: list):
         return np.array(list(_embedder().embed(texts)), dtype="float32")
     try:
         return _embed_with_cache(cache_path, texts)
-    except Exception as exc:  # noqa: BLE001 - a locked/missing cache is not
-        # a build failure: a shared cache across CI jobs, a slow network
+    except (OSError, sqlite3.Error, ValueError) as exc:
+        # A locked/missing cache is not a build failure: a shared cache across CI jobs, a slow network
         # filesystem, or a stale -journal from a killed build all degrade
         # to "no cache", the same as WAWE_EMBED_CACHE never being set.
         print(f"embed cache unavailable, embedding without it: {exc}",

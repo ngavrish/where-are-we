@@ -7,6 +7,7 @@ answer; tree-sitter is used instead wherever a grammar is installed.
 
 import ast
 import codecs
+import importlib
 import json
 import os
 import re
@@ -934,9 +935,8 @@ def _tree_sitter(lang: str):
         return _TS_PARSERS[lang]
     parser = None
     try:
-        from tree_sitter_languages import get_parser  # type: ignore
-        parser = get_parser(lang)
-    except Exception:  # noqa: BLE001 — absent, or built for another platform
+        parser = importlib.import_module("tree_sitter_languages").get_parser(lang)
+    except (ImportError, OSError, RuntimeError, ValueError, AttributeError):
         parser = None
     _TS_PARSERS[lang] = parser
     return parser
@@ -979,10 +979,7 @@ def _ts_symbols(path: str, lang: str) -> list:
         text = _slurp(path)
         try:
             tree = parser.parse(text.encode())
-        except Exception:  # noqa: BLE001 - an optional third-party parser,
-            # over a file this package did not write: a grammar built for
-            # another version of tree-sitter raises whatever it raises, and a
-            # file with no names in it is the right answer to all of it.
+        except (OSError, RuntimeError, TypeError, ValueError):
             return []
         wanted = {"function_declaration", "class_declaration", "method_definition",
                   "interface_declaration", "type_alias_declaration", "enum_declaration",

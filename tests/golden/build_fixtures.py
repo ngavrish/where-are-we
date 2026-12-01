@@ -16,8 +16,7 @@ import json
 import os
 import sys
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "src"))
-from where_are_we import mapper  # noqa: E402
+from where_are_we import mapper
 
 FIXTURES = ("suite", "code", "poly")
 

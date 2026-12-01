@@ -2036,7 +2036,7 @@ def _site(site: dict) -> str:
             f"{end if end is not None else '?'} ({site.get('kind') or 'name'})")
 
 
-def file_list(text: "str | list[str] | tuple[str, ...] | None", read_stdin=None) -> list:  # noqa: naming
+def file_list(value: "str | list[str] | tuple[str, ...] | None", read_stdin=None) -> list:
     """The files a `--files` value or an MCP `files` argument names.
 
     A comma or newline separated list, or `-` for a newline list on stdin,
@@ -2045,14 +2045,14 @@ def file_list(text: "str | list[str] | tuple[str, ...] | None", read_stdin=None)
     the order is kept: it is a set, and printing it back in the order it was
     given is what makes an error message recognisable.
     """
-    if text is None:
+    if value is None:
         return []
-    if isinstance(text, (list, tuple)):
-        given = [str(x) for x in text]
-    elif text.strip() == "-":
+    if isinstance(value, (list, tuple)):
+        given = [str(x) for x in value]
+    elif value.strip() == "-":
         given = (read_stdin() if read_stdin else "").splitlines()
     else:
-        given = [text]
+        given = [value]
     out = []
     for chunk in given:
         for raw_part in re.split(r"[,\n]", chunk):

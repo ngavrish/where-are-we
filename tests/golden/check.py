@@ -18,10 +18,8 @@ import pathlib
 import shutil
 import sys
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "src"))
-sys.path.insert(0, os.path.dirname(__file__))
-from where_are_we import mapper  # noqa: E402
-import build_fixtures  # noqa: E402
+from where_are_we import mapper
+import build_fixtures
 
 HERE = pathlib.Path(__file__).parent
 

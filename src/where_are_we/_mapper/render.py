@@ -1262,7 +1262,7 @@ def _token_counter():
     """
     try:
         return _sem.token_counter()
-    except Exception:  # noqa: BLE001 - an optional extra is never fatal here
+    except (ImportError, OSError, RuntimeError, ValueError):
         return None
 
 
