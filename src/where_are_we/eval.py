@@ -84,6 +84,10 @@ _STOPWORDS = frozenset((
 ))
 
 
+HANDLE_COLONS = 2
+HITS_LIMIT = 80
+
+
 def handles_available() -> bool:
     """Whether this build has the `more` tool.
 
@@ -142,7 +146,7 @@ def handles(answer: str) -> list:
 
 
 def _chaseable(handle: str) -> bool:
-    kind = handle.split(":", 2)[1] if handle.count(":") >= 2 else ""
+    kind = handle.split(":", 2)[1] if handle.count(":") >= HANDLE_COLONS else ""
     return kind not in _SKIP_KINDS
 
 
@@ -1049,7 +1053,7 @@ def _run_grep_tool(name: str, args: dict, repo: str) -> str:
                         if pattern.search(line):
                             hits.append(f"{os.path.relpath(path, root)}:{i}: "
                                         f"{line.rstrip()[:200]}")
-                            if len(hits) >= 80:
+                            if len(hits) >= HITS_LIMIT:
                                 return "\n".join(hits) + "\n… more hits not shown"
             except OSError:
                 continue

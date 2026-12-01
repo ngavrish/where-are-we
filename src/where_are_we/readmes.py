@@ -24,6 +24,9 @@ SKIP = {".git", ".venv", "node_modules", "__pycache__", ".runs", ".pytest_cache"
 CODE = (".py", ".feature", ".sh", ".sql")
 
 
+MAX_PHRASES = 12
+
+
 def _steps(path: str) -> list[str]:
     try:
         tree = ast.parse(open(path, encoding="utf-8", errors="replace").read())
@@ -89,7 +92,7 @@ def describe(d: str) -> str | None:
         lines += [f"## Step phrases ({len(phrases)})", ""]
         for f, t in phrases[:12]:
             lines.append(f"- `{f}` — {t}")
-        if len(phrases) > 12:
+        if len(phrases) > MAX_PHRASES:
             lines.append(f"- … {len(phrases) - 12} more")
         lines.append("")
     if scenarios:

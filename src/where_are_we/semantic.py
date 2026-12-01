@@ -18,7 +18,9 @@ which is exactly what it did before this module existed.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import importlib
 import json
 import os
 import sqlite3
@@ -59,8 +61,8 @@ def available() -> bool:
     if _SEMANTIC_OFF:
         return False
     try:
-        import fastembed  # noqa: F401
-        import numpy  # noqa: F401
+        importlib.import_module("fastembed")
+        importlib.import_module("numpy")
         return True
     except ImportError:
         return False
@@ -225,16 +227,13 @@ def build_index(out_dir: str, corpora: list[tuple[str, str]]) -> str:
             np.save(fh, matrix)
         os.replace(tmp_matrix, matrix_path)
     except OSError:
-        try:
+        with contextlib.suppress(OSError):
             os.remove(tmp_matrix)
-        except OSError:
-            pass
         raise
     _write_atomic(meta_path, json.dumps(
         {"fingerprint": fingerprint, "model": _BI_MODEL, "chunks": chunks},
         ensure_ascii=False))
-    return f"semantic index built: {len(chunks)} chunks from " \
-           f"{len(corpora)} corpus(es)"
+    return f"semantic index built: {len(chunks)} chunks from {len(corpora)} corpus(es)"
 
 
 # An embedding never changes for the same text and the same model, and a
@@ -285,7 +284,7 @@ def _embed_with_cache(cache_path: str, texts: list):
         if missing:
             fresh = list(_embedder().embed([texts[i] for i in missing]))
             rows = []
-            for i, vec in zip(missing, fresh):
+            for i, vec in zip(missing, fresh, strict=False):
                 arr = np.asarray(vec, dtype="float32")
                 have[keys[i]] = arr
                 rows.append((keys[i], len(arr), arr.tobytes()))
@@ -333,7 +332,7 @@ def search(out_dir: str, query: str, k: int = 6,
         try:
             texts = [f"{c['title']}\n{c['text']}"[:2000] for c in picked]
             scores = list(_reranker().rerank(query, texts))
-            for c, s in zip(picked, scores):
+            for c, s in zip(picked, scores, strict=False):
                 c["score"] = float(s)
             picked.sort(key=lambda c: -c["score"])
         except Exception:  # noqa: BLE001 - recall order stands when precision is unavailable

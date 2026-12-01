@@ -56,6 +56,15 @@ CALL_GRAPH_KEYS = 60
 STEP_GRAPH_KEYS = 120
 
 
+DIRS_NAMED = 3
+MAX_GROUP_SIZE = 400
+MIN_GROUP_ITEM_LENGTH = 3
+MIN_JACCARD_OVERLAP = 0.8
+MIN_SELECTOR_SHAPES = 3
+MIN_TABLE_COLUMNS = 4
+SETDEFAULT_ARGUMENTS = 2
+
+
 def _parse_source(path: str):
     """`ast.parse` of as much of `path` as a parser can be given, or None.
 
@@ -129,7 +138,7 @@ def _layer_line(paths: list, what: str) -> str:
     if not paths:
         return f"{what}: none found"
     dirs = sorted({os.path.dirname(p) or "." for p in paths})
-    where = ", ".join(dirs[:3]) + (f" (+{len(dirs)-3} more)" if len(dirs) > 3 else "")
+    where = ", ".join(dirs[:3]) + (f" (+{len(dirs)-3} more)" if len(dirs) > DIRS_NAMED else "")
     return f"{what} — {len(paths)} files under {where}"
 
 
@@ -193,7 +202,7 @@ def _receiver_token(value) -> str:
     if isinstance(value, ast.Name):
         return value.id
     if isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute) \
-            and value.func.attr == "setdefault" and len(value.args) == 2 \
+            and value.func.attr == "setdefault" and len(value.args) == SETDEFAULT_ARGUMENTS \
             and not value.keywords:
         shape = _value_shape(value.args[1])
         if shape != "?":
@@ -248,7 +257,7 @@ def _bound_shapes(node) -> list:
         for i, arg in enumerate(positional):
             out.append((arg.arg, _value_shape(args.defaults[i - first])
                         if i >= first else "?"))
-        for arg, default in zip(args.kwonlyargs, args.kw_defaults):
+        for arg, default in zip(args.kwonlyargs, args.kw_defaults, strict=False):
             out.append((arg.arg, _value_shape(default) if default is not None
                         else "?"))
         # `*args` is a tuple and `**kwargs` is a dict, always.
@@ -363,7 +372,6 @@ def build(repo: str, out_dir: str | None = None,
         sweep_out_dir(out_dir)
     if not no_cache:
         _load_parse_cache(out_dir)
-    parses_before = state.PARSE_COUNT
     # The files this build parsed, as opposed to the computations it ran: one
     # file is asked five or six questions, so the two numbers differ by about
     # three and a half times and only one of them is a count of files.
@@ -423,7 +431,7 @@ def build(repo: str, out_dir: str | None = None,
             os.path.basename(p2).lower().endswith(("page.py", "_page.py"))
             or "/pages/" in "/" + rel.lower() or "/page_objects/" in "/" + rel.lower()
             or "/portal_ui/" in "/" + rel.lower()
-            or len(SELECTOR_SHAPE.findall(src)) >= 3)
+            or len(SELECTOR_SHAPE.findall(src)) >= MIN_SELECTOR_SHAPES)
         if looks_like_page and "class " in src:
             page_objects.append(rel)
     page_objects = sorted(page_objects)
@@ -914,7 +922,7 @@ def build(repo: str, out_dir: str | None = None,
         return words | {f"__args{t.count('{')}"}
 
     items = [(rel, t, _tokens(t)) for rel, texts in steps.items() for t in texts]
-    items = [x for x in items if len(x[2]) >= 3]
+    items = [x for x in items if len(x[2]) >= MIN_GROUP_ITEM_LENGTH]
     buckets: dict[str, list] = {}
     for rel, t, toks in items:
         for w in sorted(toks)[:3]:          # index by rarest-ish words, bounded work
@@ -922,7 +930,7 @@ def build(repo: str, out_dir: str | None = None,
     near: list[dict] = []
     seen_pairs = set()
     for _, group in buckets.items():
-        if len(group) > 400:
+        if len(group) > MAX_GROUP_SIZE:
             continue
         for i in range(len(group)):
             for j in range(i + 1, len(group)):
@@ -934,7 +942,7 @@ def build(repo: str, out_dir: str | None = None,
                     continue
                 inter = len(a[2] & b[2])
                 union = len(a[2] | b[2])
-                if union and inter / union >= 0.8:
+                if union and inter / union >= MIN_JACCARD_OVERLAP:
                     seen_pairs.add(key)
                     if a[1] == b[1] and a[0] == b[0]:
                         continue
@@ -1039,12 +1047,12 @@ def build(repo: str, out_dir: str | None = None,
             ["git", "-C", repo, "log", "--since=90.days", "--name-only",
              "--pretty=format:%H|%an|%ad|%s", "--date=short"],
             capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=60).stdout
+            timeout=60, check=False).stdout
     except (OSError, subprocess.SubprocessError, ValueError):  # a map without history is still a map
         log = ""
     cur = None
     for line in log.splitlines():
-        if "|" in line and len(line.split("|")) >= 4:
+        if "|" in line and len(line.split("|")) >= MIN_TABLE_COLUMNS:
             h, who, when, subj = line.split("|", 3)
             cur = {"who": who, "when": when, "subject": subj}
             for t in re.findall(r"\b([A-Z]{2,6}-\d+)\b", subj):
@@ -1273,7 +1281,7 @@ def build(repo: str, out_dir: str | None = None,
 
     # Columns, not just table names: what a data test is allowed to assert on.
     schemas = {}
-    for rel in list(steps) + [r for r in _walk(repo, ".sql")]:
+    for rel in list(steps) + list(_walk(repo, ".sql")):
         rel = os.path.relpath(rel, repo) if os.path.isabs(rel) else rel
         try:
             src = _slurp(os.path.join(repo, rel))
@@ -2115,7 +2123,7 @@ def build(repo: str, out_dir: str | None = None,
         xrefs.append({"subject": f"{_full(rel)}:{func}", "edge": "calls",
                       "object": name,
                       "file": (None if marked or len(where) != 1
-                               else _full(sorted(where)[0])),
+                               else _full(min(where))),
                       "candidates": sorted(_full(w) for w in where),
                       "line": line, "resolution": resolution})
 
@@ -2895,7 +2903,7 @@ def build(repo: str, out_dir: str | None = None,
         out = subprocess.run(
             ["git", "-C", repo, "log", "--since=365.days", "--name-only",
              "--pretty=format:%an"], capture_output=True, text=True,
-            encoding="utf-8", errors="replace", timeout=90).stdout
+            encoding="utf-8", errors="replace", timeout=90, check=False).stdout
     except (OSError, subprocess.SubprocessError, ValueError):  # a map without owners is still a map
         out = ""
     who = None
@@ -3024,7 +3032,7 @@ def build(repo: str, out_dir: str | None = None,
             contracts.setdefault("avro", []).append(rel)
         elif low.endswith(".thrift"):
             contracts.setdefault("thrift", []).append(rel)
-        elif low.endswith(".wsdl") or low.endswith(".xsd"):
+        elif low.endswith((".wsdl", ".xsd")):
             contracts.setdefault("soap", []).append(rel)
         elif "asyncapi" in low:
             contracts.setdefault("asyncapi", []).append(rel)
@@ -3238,7 +3246,7 @@ def build(repo: str, out_dir: str | None = None,
                               "--format=%(refname:short) %(creatordate:short)",
                               "refs/tags", "--count=25"],
                              capture_output=True, text=True, encoding="utf-8",
-                             errors="replace", timeout=30).stdout
+                             errors="replace", timeout=30, check=False).stdout
         releases = [l.strip() for l in out.splitlines() if l.strip()][:25]
     except Exception:  # noqa: BLE001 - the last broad handler in this file, and
         # deliberately so: a git subprocess and one strip-and-slice over its

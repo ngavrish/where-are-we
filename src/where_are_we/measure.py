@@ -177,7 +177,7 @@ _HEADERS = [
 
 
 def _print_table(rows: list[dict]) -> None:
-    display_rows = rows + [_median_row(rows)] if rows else []
+    display_rows = [*rows, _median_row(rows)] if rows else []
     widths = {h: len(h) for h in _HEADERS}
     for row in display_rows:
         for h in _HEADERS:
@@ -229,8 +229,8 @@ def ask_log_summary(path: str) -> dict:
     ordered = sorted(tokens)
     return {
         "n": len(tokens),
-        "median_tokens": int(round(statistics.median(ordered))),
-        "p95_tokens": int(round(_percentile(ordered, 0.95))),
+        "median_tokens": round(statistics.median(ordered)),
+        "p95_tokens": round(_percentile(ordered, 0.95)),
         "max_tokens": max(ordered),
         "by_tool": dict(by_tool),
     }

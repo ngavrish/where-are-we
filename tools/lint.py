@@ -12,6 +12,9 @@ BASELINE = ROOT / "tools" / "lint-baseline.json"
 MYPY_LINE = re.compile(r"^.+?:\d+: error: .*\[(?P<code>[a-z-]+)\]$")
 
 
+USAGE_EXIT_CODE = 2
+
+
 def executable(tool: str) -> str:
     located = shutil.which(tool)
     if located is None:
@@ -36,9 +39,9 @@ def mypy_counts() -> dict[str, int]:
         if matched:
             rule_key = "mypy-" + matched["code"]
             counts[rule_key] = counts.get(rule_key, 0) + 1
-        elif run.returncode == 2:
+        elif run.returncode == USAGE_EXIT_CODE:
             print(output_line)
-    if run.returncode == 2:
+    if run.returncode == USAGE_EXIT_CODE:
         sys.exit("LINT RED: mypy did not run (above)")
     return counts
 

@@ -9,6 +9,10 @@ import re
 
 from where_are_we._mapper.walk import _cached, _lines_matching, _slurp
 
+MAX_BRANCHES = 8
+MAX_LENGTH = 80
+MIN_BLOCK_LENGTH = 120
+
 
 def data_flow(ctx) -> dict:
     """Which handler touches which table, by co-occurrence in a file."""
@@ -120,7 +124,7 @@ def complexity(ctx) -> dict:
                                               ast.BoolOp, ast.ExceptHandler))
                                for x in ast.walk(node))
                 length = (getattr(node, "end_lineno", node.lineno) or node.lineno) - node.lineno
-                if branches >= 8 or length >= 80:
+                if branches >= MAX_BRANCHES or length >= MAX_LENGTH:
                     found.append(f"{os.path.basename(rel)}:{node.name} "
                                  f"({length} lines, {branches} branches)")
             return found
@@ -143,7 +147,7 @@ def clones(ctx) -> dict:
                   if l.strip() and not l.strip().startswith(("#", "//", "*"))]
         for i in range(0, max(0, len(lines_) - 8), 4):
             block = "\n".join(lines_[i:i + 8])
-            if len(block) < 120:
+            if len(block) < MIN_BLOCK_LENGTH:
                 continue
             key = str(hash(block))
             seen_blocks.setdefault(key, []).append(f"{rel}:{i}")

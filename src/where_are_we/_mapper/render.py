@@ -20,6 +20,12 @@ from where_are_we.ask import BRIEF_NAME, _blocks, fit_lines, is_row, map_heads, 
 # default: see where it is used for why the arithmetic is not close.
 VOCAB_CAP = int(os.getenv("WAWE_VOCAB", "0")) or 10 ** 9
 
+FILES_SHOWN = 20
+METHODS_SHOWN = 16
+ROUTES_SHOWN = 60
+VALUES_SHOWN = 10
+
+
 def digest(m: dict) -> str:
     """The Markdown an agent reads instead of grepping. Paths and phrases only —
     anything longer would be re-read on every turn for no gain."""
@@ -235,7 +241,7 @@ def brief(m: dict) -> str:
         lines.append("")
     def _sect(title: str, rows: list) -> None:
         if rows:
-            lines.extend(["## " + title, ""] + rows + [""])
+            lines.extend(["## " + title, "", *rows, ""])
 
     ms = _as_dict(m.get("messaging"))
     _sect("Queues, topics and subjects",
@@ -450,7 +456,7 @@ def brief(m: dict) -> str:
         lines += ["", "## What a step may call", ""]
         for path, methods in api.items():
             lines.append(f"- `{path}`: " + ", ".join(methods[:16])
-                         + (f" … +{len(methods)-16} more in the full map" if len(methods) > 16 else ""))
+                         + (f" … +{len(methods)-16} more in the full map" if len(methods) > METHODS_SHOWN else ""))
     md = _as_dict(m.get("module_docs"))
     if md:
         lines += ["", "## What each module says it is for", ""]
@@ -503,7 +509,7 @@ def brief(m: dict) -> str:
     if df:
         lines += ["", "## Test data and fixtures", "",
                   ", ".join(f"`{x}`" for x in df[:20])
-                  + (f" … +{len(df)-20}" if len(df) > 20 else "")]
+                  + (f" … +{len(df)-20}" if len(df) > FILES_SHOWN else "")]
     rp = _as_dict(m.get("reporting"))
     if rp:
         lines += ["", "## Reporting and artefacts", ""]
@@ -690,7 +696,7 @@ def brief(m: dict) -> str:
     rc = _as_list(m.get("rules_corpus"))
     if rc:
         lines += ["", f"## The rules this work is held to ({len(rc)})", "",
-                  ", ".join(rc[:60]) + (" …" if len(rc) > 60 else "")]
+                  ", ".join(rc[:60]) + (" …" if len(rc) > ROUTES_SHOWN else "")]
     us2 = _as_list(m.get("ui_strings"))
     if us2:
         lines += ["", "## Interface strings assertions can match", "",
@@ -778,7 +784,7 @@ def brief(m: dict) -> str:
         for k, v in ct.items():
             if v:
                 lines.append(f"- **{k}**: " + ", ".join(f"`{x}`" for x in v[:10])
-                             + (f" … +{len(v)-10}" if len(v) > 10 else ""))
+                             + (f" … +{len(v)-10}" if len(v) > VALUES_SHOWN else ""))
     cdet = _as_dict(m.get("contract_details"))
     if any(cdet.values()):
         lines += ["", "## What those contracts actually say", ""]
@@ -907,7 +913,7 @@ def changed_since(repo: str, out_dir: str) -> list[str]:
             # and took `--pointer` down with it.
             r = subprocess.run(["git", "-C", repo, *args], capture_output=True,
                                text=True, encoding="utf-8", errors="replace",
-                               timeout=15)
+                               timeout=15, check=False)
             return r.stdout if r.returncode == 0 else None
         except (OSError, subprocess.SubprocessError, ValueError):
             # No git on the machine, no repository here, a call that outlived
@@ -1349,7 +1355,7 @@ def cost(map_path: str, threshold: int = 0, as_json: bool = False) -> str:
     # Every file that was read, with the arithmetic a reader can check
     # against `wc -c`: the header plus every section in it, counted or not,
     # is that file's size.
-    for e, m in zip(files, measured):
+    for e, m in zip(files, measured, strict=False):
         skipped = m["sections"] - m["counted"]
         lines.append(
             f"measured: {e['file']} is {m['bytes']} bytes, "

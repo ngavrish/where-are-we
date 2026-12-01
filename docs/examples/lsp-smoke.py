@@ -23,6 +23,8 @@ import json
 import subprocess
 import sys
 
+EXPECTED_ARGV_LENGTH = 3
+
 
 def _frame(obj: dict) -> bytes:
     body = json.dumps(obj).encode()
@@ -40,7 +42,7 @@ def _unframe(data: bytes) -> list:
 
 
 def main() -> int:
-    if len(sys.argv) != 3:
+    if len(sys.argv) != EXPECTED_ARGV_LENGTH:
         print("usage: lsp-smoke.py REPO OUT", file=sys.stderr)
         return 2
     repo, out = sys.argv[1], sys.argv[2]
@@ -59,7 +61,7 @@ def main() -> int:
 
     proc = subprocess.run(
         ["where-are-we", "--out", out, "--repo", repo, "--lsp"],
-        input=stdin, capture_output=True, timeout=30)
+        input=stdin, capture_output=True, timeout=30, check=False)
     if proc.stderr:
         sys.stderr.write(proc.stderr.decode(errors="replace"))
 

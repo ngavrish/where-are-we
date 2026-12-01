@@ -74,6 +74,9 @@ REDACTED = "[redacted]"
 NAME_ARGS = 200
 
 
+FILES_NAMED = 3
+
+
 def load(map_dir: str) -> dict:
     """`framework_map.json` under `map_dir`, or `{}` when there is none.
 
@@ -109,7 +112,7 @@ def changed_files(repo: str, ref: str = "HEAD") -> tuple:
     try:
         done = subprocess.run(["git", "-C", repo, "diff", "--name-only", ref, "--"],
                               capture_output=True, text=True, encoding="utf-8",
-                              errors="replace", timeout=30)
+                              errors="replace", timeout=30, check=False)
     except (OSError, subprocess.SubprocessError) as exc:
         return [], f"git diff --name-only {ref} in {repo} did not run: {exc}"
     if done.returncode != 0:
@@ -346,7 +349,7 @@ def _steps_reached(m: dict, root: str, seen: dict) -> tuple:
     steps.sort()
 
     by_phrase: dict = {}
-    for phrase, holder, name, hop in sorted(steps, key=lambda s: (s[3],) + s[:3]):
+    for phrase, holder, name, hop in sorted(steps, key=lambda s: (s[3], *s[:3])):
         key = _normalise(phrase)[:PHRASE_HEAD]
         if key:
             by_phrase.setdefault(key, (phrase, holder, name, hop))
@@ -401,7 +404,7 @@ def _blocks_from(m: dict, root: str, wanted: list, depth: int, seen: dict,
     for row in m.get("xrefs") or ():
         if row.get("edge") != "calls":
             continue
-        for path in [row.get("file")] + list(row.get("candidates") or ()):
+        for path in [row.get("file"), *list(row.get("candidates") or ())]:
             if path:
                 called.add(str(path))
     uncalled = sorted(
@@ -552,7 +555,7 @@ def summary(result: dict, limit: int) -> str:
     "printed whole" there rather than a number nothing was measured against.
     """
     files = result["files"]
-    named = ", ".join(files) if len(files) <= 3 else _plural(len(files), "file")
+    named = ", ".join(files) if len(files) <= FILES_NAMED else _plural(len(files), "file")
     head = (f"Affected by a change to {named}: {len(result['scenarios'])} of "
             f"{result['total_scenarios']} scenarios, "
             f"{_plural(len(result['features']), 'feature file')}, "
@@ -1361,7 +1364,7 @@ def _call_suffixes(m: dict) -> set:
     for row in m.get("xrefs") or []:
         if row.get("edge") != "calls":
             continue
-        for file in [_subject_file(row)] + _edge_files(row):
+        for file in [_subject_file(row), *_edge_files(row)]:
             out.add(os.path.splitext(str(file))[1].lower())
     out.discard("")
     return out
@@ -1880,7 +1883,7 @@ def crosses_roots(m: dict) -> bool:
     for row in m.get("xrefs") or ():
         if row.get("edge") != "calls":
             continue
-        for path in [row.get("file")] + list(row.get("candidates") or ()):
+        for path in [row.get("file"), *list(row.get("candidates") or ())]:
             if path and not str(path).replace(os.sep, "/").startswith(root + "/"):
                 return True
     return False
@@ -1990,7 +1993,7 @@ def _pytest_at(m: dict, root: str) -> dict:
     return out
 
 
-def entry_points(m: dict, defs: dict = None) -> tuple:
+def entry_points(m: dict, defs: dict | None = None) -> tuple:
     """`(nodes, counts)`: every place this map says a test starts.
 
     Three kinds, because a repository has more than one runner and a
@@ -2284,7 +2287,7 @@ def unreached(m: dict, limit: int = UNREACHED_LIMIT) -> dict:
     for row in rows:
         keep = order(row)[0]
         best[row[0]] = min(best.get(row[0], keep), keep)
-    rows.sort(key=lambda row: (best[row[0]], row[0]) + order(row))
+    rows.sort(key=lambda row: (best[row[0]], row[0], *order(row)))
     return dict(base, definitions=rows[:limit], unreached=len(rows),
                 total=total, skipped=skipped)
 

@@ -14,6 +14,8 @@ sys.path.insert(0, os.path.join(ROOT, "src"))
 
 from where_are_we import mapper  # noqa: E402
 
+EXPECTED_SCENARIO_LINE = 3
+
 
 def _write(base, rel, body):
     path = os.path.join(base, rel)
@@ -40,7 +42,7 @@ def test_scenarios_carry_line_numbers(tmp_path):
     _write(repo, "a.feature", "Feature: f\n\n  Scenario: second line three\n    Given x\n")
     m = mapper.build(repo)
     (feat,) = m["features"].values()
-    assert feat["scenarios"][0]["line"] == 3
+    assert feat["scenarios"][0]["line"] == EXPECTED_SCENARIO_LINE
 
 
 def test_polyglot_runners(tmp_path):
@@ -93,8 +95,8 @@ def test_cli_skips_an_unchanged_map(tmp_path):
     _write(repo, "steps/a.py", 'from behave import step\n@step("x")\ndef f(c):\n    pass\n')
     cmd = [sys.executable, os.path.join(ROOT, "src", "where_are_we", "mapper.py"),
            "--repo", repo, "--out", out]
-    first = subprocess.run(cmd, capture_output=True, text=True)
-    second = subprocess.run(cmd, capture_output=True, text=True)
+    first = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    second = subprocess.run(cmd, capture_output=True, text=True, check=False)
     assert "framework map:" in first.stdout
     assert "unchanged since it was built" in second.stdout
 

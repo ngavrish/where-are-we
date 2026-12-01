@@ -85,6 +85,8 @@ from where_are_we.ask import (
     unreached_answer,
 )
 
+EDGE_ENDS = 2
+
 
 def _write_error(exc: OSError, fallback: str = "") -> int:
     """One line naming the file that could not be written, and exit 1.
@@ -1335,7 +1337,7 @@ def main() -> int:
             # and a flag that took one of them would need a second flag to
             # say where to.
             ends = [e.strip() for e in args.call_path.split(",") if e.strip()]
-            if len(ends) != 2:
+            if len(ends) != EDGE_ENDS:
                 print("--path takes two names, A,B: the chain runs from the "
                       "first to the second", file=sys.stderr)
                 return 2

@@ -25,6 +25,7 @@ rest of this project: the tool indexes, the caller supplies the source.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -102,10 +103,8 @@ def fetch(command: str, key: str, timeout: int = 60,
     try:
         stdout, stderr = proc.communicate(input=stdin, timeout=timeout)
     except subprocess.TimeoutExpired:
-        try:
+        with contextlib.suppress(OSError):
             os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-        except OSError:
-            pass
         proc.communicate()  # reap, now that the group is dead
         return {"key": key, "error": f"the tracker did not answer in {timeout}s"}
     if proc.returncode != 0:
@@ -127,7 +126,7 @@ def links_of(ticket: dict[str, Any], key_re: re.Pattern = KEY) -> list[str]:
     instead and keeps `group(0)`.
     """
     text = json.dumps(ticket, ensure_ascii=False)
-    return sorted(set(m.group(0) for m in key_re.finditer(text)))
+    return sorted({m.group(0) for m in key_re.finditer(text)})
 
 
 def command_for(source: str, repo: str) -> tuple[str, re.Pattern]:
@@ -166,7 +165,7 @@ def _github_owner_repo(repo: str) -> str:
     and `https://github.com/o/n`.
     """
     out = subprocess.run(["git", "-C", repo, "remote", "get-url", "origin"],
-                         capture_output=True, text=True, timeout=10)
+                         capture_output=True, text=True, timeout=10, check=False)
     url = out.stdout.strip()
     m = re.search(r"github\.com[:/]([^/]+)/([^/]+?)(?:\.git)?/?$", url)
     if not m or not GITHUB_NAME.match(m.group(1)) or not GITHUB_NAME.match(m.group(2)):

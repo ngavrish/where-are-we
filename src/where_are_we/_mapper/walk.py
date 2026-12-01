@@ -6,6 +6,7 @@ are in this repository", "what does this one say" and "has it changed since the
 last build", and the rest of the package is built on those answers.
 """
 
+import contextlib
 import hashlib
 import json
 import os
@@ -30,6 +31,10 @@ from where_are_we._mapper.state import (
 
 
 SKIP_DIRS = {".git", ".venv", "node_modules", "__pycache__", ".runs"}
+
+
+FILE_CACHE_LIMIT = 20000
+MAX_IMPORT_DEPTH = 3
 
 
 def skipped(base: str, d: str) -> bool:
@@ -61,10 +66,8 @@ def _drop_if_dead(tmp: str, stem_len: int) -> None:
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
-        try:
+        with contextlib.suppress(OSError):
             os.remove(tmp)
-        except OSError:
-            pass
     except OSError:  # alive, and owned by somebody else
         pass
 
@@ -125,10 +128,8 @@ def _stage_atomic(path: str, text: str) -> str:
 def _discard(tmps) -> None:
     """Remove staged temporaries after a write that did not finish."""
     for tmp in tmps:
-        try:
+        with contextlib.suppress(OSError):
             os.remove(tmp)
-        except OSError:
-            pass
 
 
 def _write_atomic(path: str, text: str) -> None:
@@ -819,7 +820,7 @@ def _slurp(path: str, limit: int = SLURP_LIMIT) -> str:
             body = fh.read(limit)
     except OSError:
         body = ""
-    if len(_FILE_CACHE) < 20000:
+    if len(_FILE_CACHE) < FILE_CACHE_LIMIT:
         _FILE_CACHE[key] = body
     return body
 
@@ -1062,7 +1063,7 @@ def _tracked(root: str) -> tuple:
     dirs: set = set()
     try:
         out = subprocess.run(["git", "-C", root, "ls-files", "-z"],
-                             capture_output=True, timeout=30).stdout
+                             capture_output=True, timeout=30, check=False).stdout
     except (OSError, subprocess.SubprocessError):
         out = b""
     for raw in out.split(b"\0"):
@@ -1193,7 +1194,7 @@ def fingerprint(repo: str) -> str:
     try:
         head = subprocess.run(["git", "-C", repo, "rev-parse", "HEAD"],
                               capture_output=True, text=True, encoding="utf-8",
-                              errors="replace", timeout=15).stdout.strip()
+                              errors="replace", timeout=15, check=False).stdout.strip()
     except (OSError, subprocess.SubprocessError):
         # No git on the machine, no repository here, or a call that outlived
         # its timeout. A tree still gets a map; it is stamped with its newest
@@ -1266,7 +1267,7 @@ def _looks_like_suite(repo: str) -> bool:
                 return True
             if any(f.endswith(".feature") for f in files):
                 return True
-            if depth >= 3:
+            if depth >= MAX_IMPORT_DEPTH:
                 dirs[:] = []
     except OSError:
         return False

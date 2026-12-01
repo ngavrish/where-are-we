@@ -159,6 +159,12 @@ SYNONYMS: dict = {
 _user_synonyms: dict = {}
 
 
+MIN_FIELD_TAIL = 3
+MIN_RUN_LENGTH = 2
+MIN_STEMMED_LENGTH = 5
+MIN_STEM_LENGTH = 3
+
+
 def set_synonyms(mapping: dict) -> None:
     """Replace the extra groups read from `.wawe.toml`'s `[synonyms]` table.
 
@@ -185,7 +191,7 @@ def _groups() -> list:
                 g.extend(e for e in extra if e not in g)
                 break
         else:
-            groups.append([key] + extra)
+            groups.append([key, *extra])
     return groups
 
 
@@ -200,15 +206,15 @@ def _stem(word: str) -> str:
     "-ed", a bare "-s", in that order, first one that fits.
     """
     w = word.lower()
-    if len(w) < 5:
+    if len(w) < MIN_STEMMED_LENGTH:
         return w
-    if w.endswith("ies") and len(w) - 2 >= 3:
+    if w.endswith("ies") and len(w) - 2 >= MIN_STEM_LENGTH:
         return w[:-3] + "y"
-    if (w.endswith("es") and len(w) - 2 >= 3
+    if (w.endswith("es") and len(w) - 2 >= MIN_STEM_LENGTH
             and (w[-3] in "sxz" or w[-4:-2] in ("ch", "sh"))):
         return w[:-2]
     for suf in ("ing", "ed", "s"):
-        if w.endswith(suf) and len(w) - len(suf) >= 3:
+        if w.endswith(suf) and len(w) - len(suf) >= MIN_STEM_LENGTH:
             return w[:-len(suf)]
     return w
 
@@ -331,7 +337,7 @@ def _decode(field: str) -> str:
     raw, i = bytearray(), 0
     while i < len(field):
         if field[i] == "%":
-            if len(field) - i < 3:
+            if len(field) - i < MIN_FIELD_TAIL:
                 raise ValueError(f"{field!r} ends in a half escape")
             raw.append(int(field[i + 1:i + 3], 16))
             i += 3
@@ -412,7 +418,7 @@ def _group_dirs(rows: list) -> list:
                 break
             run.append(n)
             j += 1
-        if len(run) < 2:
+        if len(run) < MIN_RUN_LENGTH:
             out.append(rows[i])
             i += 1
             continue
@@ -706,7 +712,7 @@ def map_text(map_path: str) -> str:
     keep = []
     for head, body in _blocks(extra):
         if head.startswith("## ") and head.strip() not in have:
-            keep.append("\n".join([head] + body))
+            keep.append("\n".join([head, *body]))
     return text if not keep else text.rstrip("\n") + "\n\n" + "\n\n".join(keep) + "\n"
 
 
@@ -2185,8 +2191,7 @@ def _at_files(paths, wanted: str) -> list:
     exact = [p for p in paths if p == wanted]
     if exact:
         return exact
-    suffix = [p for p in paths if p.endswith("/" + wanted)
-              or p.endswith(os.sep + wanted)]
+    suffix = [p for p in paths if p.endswith(("/" + wanted, os.sep + wanted))]
     if suffix:
         return suffix
     base = os.path.basename(wanted)
@@ -2299,7 +2304,7 @@ def at(map_path: str, target: str, limit: int = AT_BUDGET,
         return f"\n… {left} more lines{with_handle}"
 
     def block(count: int, handle: bool) -> str:
-        return "\n".join([head] + rest[:count]) + tail(count, handle)
+        return "\n".join([head, *rest[:count]]) + tail(count, handle)
 
     # How long the block would be, without building it. `at` is asked about a
     # definition, and a definition can be eleven thousand lines: joining the
@@ -2773,7 +2778,7 @@ def affected_tool_answer(map_path: str, files, depth: int = DEFAULT_DEPTH,
             break
         shown.append(row)
         room -= len(row) + 1
-    return "\n".join([head, bhead] + shown + [tail])
+    return "\n".join([head, bhead, *shown, tail])
 
 
 def selection_lines(map_path: str, files, depth: int = DEFAULT_DEPTH,
@@ -2901,8 +2906,7 @@ def _blocked_answer(head: str, blocks: tuple, lines: dict, handle_for,
                 out.append(chunk)
     text = "\n\n".join(out)
     short = [block for block, _h, _p in blocks if not rooms.get(block)]
-    return "\n\n".join([text] + _left_out(short, lines, handle_for,
-                                           limit - len(text) - 2, first))
+    return "\n\n".join([text, *_left_out(short, lines, handle_for, limit - len(text) - 2, first)])
 
 
 def _left_line(block: str, rows: list, handle_for) -> str:

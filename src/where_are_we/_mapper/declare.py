@@ -74,6 +74,10 @@ DECLARATIONS["*"] = (
 )
 
 
+MIN_NAME_LENGTH = 2
+MIN_PHRASE_LENGTH = 2
+
+
 def index_lines(path: str, body: str) -> None:
     """Keep this file's lines, redacted, for a phrase search that does not
     touch disk.
@@ -108,7 +112,7 @@ def index_lines(path: str, body: str) -> None:
 
     def _diff():
         return [[i, new] for i, (old, new)
-                in enumerate(zip(lines, _redact_lines(lines))) if old != new]
+                in enumerate(zip(lines, _redact_lines(lines), strict=False)) if old != new]
 
     for i, replacement in _cached(path, "redactions", _diff):
         if i < len(lines):
@@ -151,7 +155,7 @@ def find_text(out_dir: str, phrase: str, limit: int = 40,
     refusal that strands every hit behind it.
     """
     phrase = (phrase or "").strip()
-    if len(phrase) < 2:
+    if len(phrase) < MIN_PHRASE_LENGTH:
         return "give me something longer than a character to look for"
     try:
         with open(os.path.join(out_dir, "framework_map.json"), encoding="utf-8") as fh:
@@ -335,7 +339,7 @@ def _regex_declared_names(body: str, ext: str) -> list:
             if not found:
                 continue
             name = found.group(1).strip()
-            if len(name) >= 2 and name in text:
+            if len(name) >= MIN_NAME_LENGTH and name in text:
                 out.append((name, number))
             break
     return out
