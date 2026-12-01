@@ -719,8 +719,8 @@ def _behave_lines(result: dict) -> list:
     with, and `_name_pattern` is how one is written.
     """
     if not result["scenarios"]:
-        return ["nothing to run: no scenario in this map is reached by a "
-                "change to these files"]
+        return [("nothing to run: no scenario in this map is reached by a "
+                "change to these files")]
     by_file = _behave_names(result)
     combined = _combined(result)
     out = []
@@ -1033,18 +1033,18 @@ def path_lines(result: dict, block: str) -> list:
                    else f"{_plural(hop, 'hop')} out")
                 for rel, name, hop in result["nearest"]]
     if block == "counted":
-        rows = ["- only cross-file calls are in this graph: a call inside the "
+        rows = [("- only cross-file calls are in this graph: a call inside the "
                 "file that declares the callee is not written to `xrefs` at "
-                "all, so a hop through one is a hop this cannot walk",
-                f"- breadth first to {_plural(result['depth'], 'hop')}, the "
+                "all, so a hop through one is a hop this cannot walk"),
+                (f"- breadth first to {_plural(result['depth'], 'hop')}, the "
                 "rows out of a node sorted by callee, call-site line and "
                 "resolution and every frontier sorted, so the same question "
-                "gives the same chain on every run",
-                "- a visited set carries across hops, so a cycle is walked "
-                "once and the first chain found is the shortest",
-                "- an ambiguous edge is followed into every file that "
+                "gives the same chain on every run"),
+                ("- a visited set carries across hops, so a cycle is walked "
+                "once and the first chain found is the shortest"),
+                ("- an ambiguous edge is followed into every file that "
                 "declares the callee rather than guessed at, and the hop says "
-                "which of them the chain took"]
+                "which of them the chain took")]
         amb = sum(1 for hop in result["hops"]
                   if hop[2].get("resolution") == "ambiguous")
         if amb:
@@ -1227,16 +1227,16 @@ def range_lines(result: dict, block: str) -> list:
     if block == "text":
         return list(result["text"])
     if block == "counted":
-        rows = ["- every home comes from the map's `spans` key, in path "
-                "order, and nothing here opens a source file",
-                "- the text printed is the shortest site with a measured "
+        rows = [("- every home comes from the map's `spans` key, in path "
+                "order, and nothing here opens a source file"),
+                ("- the text printed is the shortest site with a measured "
                 "end, ties by file then start: a name declared twice is "
-                "usually a small real one and a large one shadowing it",
-                "- an end of `?` is a declaration nothing measured, and the "
-                "site's own row says whether a read cut short is ruled out",
-                "- the three anchors are the first line of the definition, "
+                "usually a small real one and a large one shadowing it"),
+                ("- an end of `?` is a declaration nothing measured, and the "
+                "site's own row says whether a read cut short is ruled out"),
+                ("- the three anchors are the first line of the definition, "
                 "the last, and the one after the last, so an insertion after "
-                "the last lands outside the definition rather than inside it"]
+                "the last lands outside the definition rather than inside it")]
         if result["redacted"]:
             rows.append("- a line holding `" + REDACTED + "` had a value "
                         "that looked like a secret written over on the way "
@@ -1292,8 +1292,8 @@ CALLABLE_KINDS = ("class", "function")
 # call reaches them. Printed in the answer's first line, so a reader knows
 # what the list is not.
 DEAD_EXCLUDED = (
-    "a dunder the language itself calls (`__init__` and every other "
-    "`__name__`)",
+    ("a dunder the language itself calls (`__init__` and every other "
+    "`__name__`)"),
     "`main`",
     "a name starting with `test`, and every case `pytest_tests` records",
     "a step function, which behave calls off a phrase in a feature file",
@@ -1544,28 +1544,28 @@ def dead_lines(result: dict, block: str) -> list:
             # No calls row at all, so there is no list above and no rule that
             # made one. What is worth saying is what the map does hold and
             # what would have to change for the question to have an answer.
-            return ["- a definition is called dead here when no `xrefs` "
+            return [("- a definition is called dead here when no `xrefs` "
                     "calls row lands on it, and this map holds no such row, "
-                    "so the question has no answer rather than the answer no",
-                    f"- the map does hold {result['declared']} function"
+                    "so the question has no answer rather than the answer no"),
+                    (f"- the map does hold {result['declared']} function"
                     f"{'' if result['declared'] == 1 else 's'} and classes, "
-                    "in every language it indexed",
-                    "- `calls` rows are written for the languages this build "
+                    "in every language it indexed"),
+                    ("- `calls` rows are written for the languages this build "
                     "resolves calls in; a tree of any other, or a map from "
-                    "before 1.5.0, has none"]
-        rows = ["- only cross-file calls are in this graph, so a definition "
+                    "before 1.5.0, has none")]
+        rows = [("- only cross-file calls are in this graph, so a definition "
                 "called from the file that declares it has no incoming row "
-                "and is above",
-                "- so is one whose callers this map's resolver could not "
+                "and is above"),
+                ("- so is one whose callers this map's resolver could not "
                 "place, which is what a call through an imported module "
                 "looks like: on a library that is most of the list, and on a "
                 "test suite, where a page object is called from step modules, "
-                "it is few",
-                f"- counted over the {result['considered']} functions and "
+                "it is few"),
+                (f"- counted over the {result['considered']} functions and "
                 "classes this map holds in the file kinds its call graph "
                 f"reaches ({result['suffixes']}); a declaration in any other "
                 "language is not judged either way, because no row could ever "
-                "land on it",
+                "land on it"),
                 # Measured rather than guessed at: the resolver looks a callee
                 # name up in the table of function declarations, and a class
                 # name is in a table of its own beside it, so `Widget()`
@@ -1574,11 +1574,11 @@ def dead_lines(result: dict, block: str) -> list:
                 # `CheckoutPage`, which a step module constructs at module
                 # level: it is the construction that is missing from the
                 # graph, not the module level.
-                "- a class is reached here only through something declared "
+                ("- a class is reached here only through something declared "
                 "inside it: the resolver places a callee by the function "
                 "declarations it indexed and holds class names in a table of "
                 "its own, so constructing a class writes no calls row and a "
-                "class only ever constructed is above"]
+                "class only ever constructed is above")]
         rows += [f"- left out: {rule}" for rule in DEAD_EXCLUDED]
         if result["guessed"]:
             rows.append(
@@ -1705,37 +1705,37 @@ def hot_lines(result: dict, block: str) -> list:
         return f"{n} commit{'' if n == 1 else 's'}"
 
     if block == "counted":
-        rows = ["- the score is the map's own `rank`, which holds the top "
+        rows = [("- the score is the map's own `rank`, which holds the top "
                 f"{result['held'] + result['skipped']} definitions of this "
-                "repository, so this ranks within those"]
+                "repository, so this ranks within those")]
         if result["capped"]:
             # Say where the number came from and what is wrong with it in
             # one breath. Naming `git_commits` as the source and then, five
             # rows later, saying the map has no such key is two rows that
             # cannot both be true.
-            rows += ["- the commits are the commit lines `git_history` keeps, "
-                     "because this map has no `git_commits` key",
-                     f"- that key caps those lines at {_CAPPED_LINES} a file, "
+            rows += [("- the commits are the commit lines `git_history` keeps, "
+                     "because this map has no `git_commits` key"),
+                     (f"- that key caps those lines at {_CAPPED_LINES} a file, "
                      f"so every count written `{_CAPPED_LINES}+` is a floor "
                      "and not a measurement; `--force` rebuilds the map with "
-                     "the real numbers"]
+                     "the real numbers")]
         else:
             rows.append("- the commits are `git_commits`, what the "
                         "most-changed-files section counted over the last "
                         "ninety days")
-        rows += [f"- counted over the definitions `rank` holds in the file "
+        rows += [(f"- counted over the definitions `rank` holds in the file "
                  f"kinds this map's call graph reaches ({result['suffixes']}); "
                  f"{_plural(result['skipped'], 'definition')} left out that "
                  "way, because a `def` quoted inside a Markdown fence is "
-                 "documentation and `dead` will not judge it either",
-                 f"- that section is the "
+                 "documentation and `dead` will not judge it either"),
+                 (f"- that section is the "
                  f"{_plural(result['churned'], 'busiest file')} and no more, "
                  "so a file outside it counts 1 however often it changed and "
-                 "this ranking is `rank`'s own order for those",
-                 "- a merge commit names no file in the log that section is "
-                 "built from and is not counted",
-                 "- ties by path, then line, then name, so two builds of one "
-                 "tree print the same order"]
+                 "this ranking is `rank`'s own order for those"),
+                 ("- a merge commit names no file in the log that section is "
+                 "built from and is not counted"),
+                 ("- ties by path, then line, then name, so two builds of one "
+                 "tree print the same order")]
         return rows
     if block != "hot":
         return []
@@ -2021,8 +2021,8 @@ def entry_points(m: dict, defs: dict = None) -> tuple:
 
 REACHES_BLOCKS = (
     ("sites", "## Declared in", 15),
-    ("scenarios", "## Scenarios that reach it, by feature file (the chain "
-                  "under the first scenario of each is a line of its own)",
+    ("scenarios", ("## Scenarios that reach it, by feature file (the chain "
+                  "under the first scenario of each is a line of its own)"),
      45),
     ("pytest", "## pytest cases that reach it", 20),
     ("routes", "## Routes (named by the file each one is served from)", 20),
@@ -2189,8 +2189,8 @@ def reaches_lines(result: dict, block: str) -> list:
 UNREACHED_BLOCKS = (
     ("definitions", "## Product definitions no test reaches", 50),
     ("counted", "## How this was counted", 25),
-    ("set_aside", "## Files the map names as suite, so nothing declared in "
-                  "them is counted above", 25),
+    ("set_aside", ("## Files the map names as suite, so nothing declared in "
+                  "them is counted above"), 25),
 )
 UNREACHED_NAMES = tuple(name for name, _head, _pct in UNREACHED_BLOCKS)
 UNREACHED_HEADS = {name: head for name, head, _pct in UNREACHED_BLOCKS}
@@ -2338,28 +2338,28 @@ def unreached_lines(result: dict, block: str) -> list:
     if block != "counted":
         return []
     entry = result["entry"]
-    out = [f"- entry points: {_plural(entry['steps'], 'step function')}, "
+    out = [(f"- entry points: {_plural(entry['steps'], 'step function')}, "
            f"{_plural(entry['pytest'], 'pytest case')}, "
            f"{_plural(entry['runners'], 'declaration')} in the files another "
            "runner holds its cases in (the map records those cases by title "
-           "rather than by function, so every declaration in them counts)",
-           "- product: every file with a declaration the map does not name "
+           "rather than by function, so every declaration in them counts)"),
+           ("- product: every file with a declaration the map does not name "
            f"as suite, {result['product_files']} of "
            f"{result['product_files'] + result['suite_files']}, and the "
            "precision of that split is the precision of the map's own suite "
-           "heuristics",
-           "- kinds counted: function and class; a const bound to an arrow "
+           "heuristics"),
+           ("- kinds counted: function and class; a const bound to an arrow "
            "function is recorded as a constant and is not one of them, "
-           "because nothing in the map says which constants are callable",
-           "- a class counts as reached when anything declared inside its "
+           "because nothing in the map says which constants are callable"),
+           ("- a class counts as reached when anything declared inside its "
            "span is, found by the dotted name `spans` writes beside a method "
-           "and by containment in the class's range",
+           "and by containment in the class's range"),
            "- not counted: a definition named "
            + " or ".join((", ".join(ENTRY_POINTS[:-1]), ENTRY_POINTS[-1]))
            + f", and any file on a test path ({result.get('skipped', 0)} "
              "left out this way)",
-           f"- ranked by the map's own rank, showing "
-           f"{len(result['definitions'])} of {result['unreached']}"]
+           (f"- ranked by the map's own rank, showing "
+           f"{len(result['definitions'])} of {result['unreached']}")]
     if not result["crosses"] and result["outside"]:
         out.append("- the call graph is extracted from the files under the "
                    "repository root and from no other root, so no edge "

@@ -1350,8 +1350,8 @@ def _skipped_line(name: str, offset: int, limit: int) -> str:
     else in this module, so the forms shorten until one fits and the name is
     the first thing given up.
     """
-    for form in (f"… {name!r} does not fit in {limit} characters; "
-                 "raise the budget to see it",
+    for form in ((f"… {name!r} does not fit in {limit} characters; "
+                 "raise the budget to see it"),
                  f"… {name!r} does not fit in {limit} characters",
                  f"… section {offset + 1} does not fit in {limit} characters",
                  f"… section {offset + 1} does not fit"):
@@ -1399,8 +1399,8 @@ def _note_forms(words: str, offset: int, unshown: bool = True,
     field = _encode(words)
     tail = f":{sfield}" if sfield else ""
     if not unshown:
-        return [f"… more of these sections than fit here; "
-                f"more:sections:{field}:{offset}{tail}"]
+        return [(f"… more of these sections than fit here; "
+                f"more:sections:{field}:{offset}{tail}")]
     return [f"{plain}, or more:sections:{field}:{offset}{tail}",
             f"… more sections: more:sections:{field}:{offset}{tail}",
             plain]

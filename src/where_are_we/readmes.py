@@ -83,8 +83,8 @@ def describe(d: str) -> str | None:
             if u:
                 usages.append((f, u[0][:140]))
 
-    lines += [f"Contents: {len(files)} files "
-              f"({', '.join(sorted({os.path.splitext(f)[1] for f in files}))}).", ""]
+    lines += [(f"Contents: {len(files)} files "
+              f"({', '.join(sorted({os.path.splitext(f)[1] for f in files}))})."), ""]
     if phrases:
         lines += [f"## Step phrases ({len(phrases)})", ""]
         for f, t in phrases[:12]:

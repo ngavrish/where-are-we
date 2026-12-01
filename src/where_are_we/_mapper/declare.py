@@ -64,13 +64,13 @@ for _alias in (".pyi",):
 # agrees on, applied to any text file: a declaration keyword, a name, and the
 # line it is on. Cheap, occasionally over-broad, and never silent.
 DECLARATIONS["*"] = (
-    r"^\s*(?:public|private|protected|internal|static|final|abstract|open|"
+    (r"^\s*(?:public|private|protected|internal|static|final|abstract|open|"
     r"export|pub|declare)?\s*"
     r"(?:function|func|def|fun|class|struct|interface|trait|enum|type|record|"
-    r"module|package|const|val|var|let)\s+([A-Za-z_$][\w$]*)",
+    r"module|package|const|val|var|let)\s+([A-Za-z_$][\w$]*)"),
     r"^([A-Z][A-Z0-9_]{2,})\s*[:=]",
-    r"^\s*(?:CREATE|create)\s+(?:TABLE|VIEW|INDEX|FUNCTION|PROCEDURE)\s+"
-    r"(?:IF NOT EXISTS\s+)?[`\"']?([A-Za-z_][\w.]*)",
+    (r"^\s*(?:CREATE|create)\s+(?:TABLE|VIEW|INDEX|FUNCTION|PROCEDURE)\s+"
+    r"(?:IF NOT EXISTS\s+)?[`\"']?([A-Za-z_][\w.]*)"),
 )
 
 

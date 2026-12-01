@@ -304,8 +304,8 @@ def propose_docs(repo: str, m: dict, apply: bool = False) -> list:
                             "product_src": _product_roots(),
                             "conventions": ["TODO: the rules a newcomer must not break."],
                         }, indent=2, ensure_ascii=False) + "\n",
-                        "lets this repository state its own vocabulary, which then "
-                        "wins over anything guessed"))
+                        ("lets this repository state its own vocabulary, which then "
+                        "wins over anything guessed")))
 
     agent_file = os.path.join(repo, "AGENTS.md")
     if not os.path.exists(agent_file):
@@ -316,14 +316,14 @@ def propose_docs(repo: str, m: dict, apply: bool = False) -> list:
                         + pointer(os.path.join(os.getenv("RUN_DIR", "."),
                                                "framework_map.md"))
                         + "<!-- where-are-we:end -->\n",
-                        "a pointer to the map, where every agent harness already "
-                        "looks — the map itself stays on disk"))
+                        ("a pointer to the map, where every agent harness already "
+                        "looks — the map itself stays on disk")))
 
     arch = os.path.join(repo, "docs", "ARCHITECTURE.md")
     if not os.path.exists(arch):
         parts = ["# Architecture", "",
-                 "Assembled from the tree by `where-are-we`. Correct it freely: "
-                 "the sections below are derived, the sentences are yours.", ""]
+                 ("Assembled from the tree by `where-are-we`. Correct it freely: "
+                 "the sections below are derived, the sentences are yours."), ""]
         if m.get("languages"):
             parts += ["## Made of", "",
                       ", ".join(f"{k} ({v})" for k, v in list(m["languages"].items())[:10]), ""]

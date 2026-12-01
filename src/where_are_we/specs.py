@@ -252,17 +252,17 @@ def digest(spec: dict[str, Any]) -> str:
     lines = [
         "# Spec map",
         "",
-        f"{len(tickets)} ticket(s) from {', '.join(spec['roots'])}, "
+        (f"{len(tickets)} ticket(s) from {', '.join(spec['roots'])}, "
         f"{spec['depth']} hop(s) out. Fetched once — read from here rather than "
-        "asking the tracker again.",
+        "asking the tracker again."),
         "",
     ]
     if spec.get("not_fetched"):
-        lines += [f"Not fetched (the walk stopped at its limit): "
-                  f"{', '.join(spec['not_fetched'][:20])}", ""]
+        lines += [(f"Not fetched (the walk stopped at its limit): "
+                  f"{', '.join(spec['not_fetched'][:20])}"), ""]
     if spec.get("invalid_roots"):
-        lines += [f"Ignored (does not look like a ticket key): "
-                  f"{', '.join(spec['invalid_roots'][:20])}", ""]
+        lines += [(f"Ignored (does not look like a ticket key): "
+                  f"{', '.join(spec['invalid_roots'][:20])}"), ""]
 
     lines += ["## Tickets", ""]
     for key, ticket in tickets.items():
@@ -288,8 +288,8 @@ def digest(spec: dict[str, Any]) -> str:
         if found:
             lines.append(f"- `{key}` → {', '.join(f'`{k}`' for k in found)}")
     lines += ["", "## The text, ticket by ticket", "",
-              "Everything the tracker returned, so a requirement can cite the "
-              "paragraph it came from instead of a memory of it.", ""]
+              ("Everything the tracker returned, so a requirement can cite the "
+              "paragraph it came from instead of a memory of it."), ""]
     for key, ticket in tickets.items():
         lines.append(f"### {key}")
         lines.append("")

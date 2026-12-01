@@ -27,9 +27,9 @@ def digest(m: dict) -> str:
     lines = [
         "# Framework map",
         "",
-        f"Built from `{m['repo']}` at the start of this run: "
+        (f"Built from `{m['repo']}` at the start of this run: "
         f"{c['step_modules']} step modules, {c['steps']} step phrases, "
-        f"{c['features']} feature files, {c['scenarios']} scenarios.",
+        f"{c['features']} feature files, {c['scenarios']} scenarios."),
         "",
     ]
     if TRUNCATED:
@@ -171,10 +171,10 @@ def brief(m: dict) -> str:
     lines = [
         "# Framework map (brief)",
         "",
-        f"{c['step_modules']} step modules / {c['steps']} step phrases, "
+        (f"{c['step_modules']} step modules / {c['steps']} step phrases, "
         f"{c['features']} feature files / {c['scenarios']} scenarios. "
         "Full map with every step phrase: `framework_map.md` in this run's "
-        "directory — grep that file instead of grepping the repository.",
+        "directory — grep that file instead of grepping the repository."),
         "",
     ]
     if TRUNCATED:
@@ -845,9 +845,9 @@ def brief(m: dict) -> str:
         cap = VOCAB_CAP
         total = sum(len(v) for v in vocab.values())
         lines += ["", f"## What you can already write with ({total})", "",
-                  "The vocabulary this suite already has. Write from these; adding a "
+                  ("The vocabulary this suite already has. Write from these; adding a "
                   "new one is a last resort, and the overlaps above say which ones "
-                  "already say the same thing.", ""]
+                  "already say the same thing."), ""]
         share = max(1, cap // max(len(vocab), 1))
         for name, items in vocab.items():
             lines.append(f"**{name}** ({len(items)})")
@@ -1009,18 +1009,18 @@ def pointer(map_path: str, brief_path: str = "", changed: list[str] | None = Non
     lines = [
         "## The framework map",
         "",
-        f"`{map_path}` ({size} KB with its brief) is a generated map of {what}. "
+        (f"`{map_path}` ({size} KB with its brief) is a generated map of {what}. "
         "It is on disk on purpose: read from it, do not carry "
-        "it. Ask it before grepping the repository — it already knows.",
+        "it. Ask it before grepping the repository — it already knows."),
         "",
         f"    where-are-we --out {os.path.dirname(map_path) or '.'} --ask \"the words you need\"",
         "",
-        "That prints only the rows that mention those words, whole, and says how much "
+        ("That prints only the rows that mention those words, whole, and says how much "
         "of each section it left out. Where it says so it ends with a handle "
         "(`more:rows:...`); `--more HANDLE`, or the `more` tool, returns that part "
         "rather than the part you have already read. "
         f"`--sections` lists what is in it. `grep` on `{map_path}` works too; "
-        "reading the whole file does not — it lands in every message after it.",
+        "reading the whole file does not — it lands in every message after it."),
         "",
         "It has these sections:",
         "",
@@ -1335,14 +1335,14 @@ def cost(map_path: str, threshold: int = 0, as_json: bool = False) -> str:
         f"{len(sections)} sections in {where}, heaviest first.",
         how,
         "",
-        f"{'bytes':>{widths[0]}}  {'tokens':>{widths[1]}}  "
-        f"{'rows':>{widths[2]}}  section",
+        (f"{'bytes':>{widths[0]}}  {'tokens':>{widths[1]}}  "
+        f"{'rows':>{widths[2]}}  section"),
     ]
     for r in shown:
         lines.append(f"{r['bytes']:>{widths[0]}}  {r['tokens']:>{widths[1]}}  "
                      f"{r['rows']:>{widths[2]}}  {r['section']}")
-    lines += ["", f"total: {total['sections']} sections, {total['bytes']} bytes, "
-                  f"{total['tokens']} tokens ({label}), {total['rows']} rows"]
+    lines += ["", (f"total: {total['sections']} sections, {total['bytes']} bytes, "
+                  f"{total['tokens']} tokens ({label}), {total['rows']} rows")]
     if hidden:
         lines.append(f"{hidden} section{'' if hidden == 1 else 's'} under "
                      f"{threshold} bytes not shown")
@@ -1399,11 +1399,11 @@ def export(map_path: str) -> str:
     lines = [
         "# where-are-we export",
         "",
-        f"`{EXPORT_SCHEMA}`. One file standing on its own: what this map "
+        (f"`{EXPORT_SCHEMA}`. One file standing on its own: what this map "
         "admits it is missing, what it indexed, what its sections are and "
         "what each of them costs, then the brief. Built from "
         f"`{map_path}`; where that file is readable, ask it instead, since it "
-        "holds every row this leaves out.",
+        "holds every row this leaves out."),
         "",
         "## Export",
         "",
@@ -1417,6 +1417,6 @@ def export(map_path: str) -> str:
     lines += ["", "**Sections**", ""]
     lines += [f"- `{r['section']}` - {r['bytes']} bytes, {r['rows']} "
               f"row{'' if r['rows'] == 1 else 's'}" for r in sections]
-    lines += ["", f"- total: {len(sections)} sections, "
-                  f"{sum(r['bytes'] for r in sections)} bytes", ""]
+    lines += ["", (f"- total: {len(sections)} sections, "
+                  f"{sum(r['bytes'] for r in sections)} bytes"), ""]
     return "\n".join(lines) + "\n" + brief_text
