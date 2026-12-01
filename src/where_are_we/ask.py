@@ -2016,7 +2016,7 @@ def _site(site: dict) -> str:
             f"{end if end is not None else '?'} ({site.get('kind') or 'name'})")
 
 
-def file_list(text: str, read_stdin=None) -> list:
+def file_list(text: "str | list[str] | tuple[str, ...] | None", read_stdin=None) -> list:  # noqa: naming
     """The files a `--files` value or an MCP `files` argument names.
 
     A comma or newline separated list, or `-` for a newline list on stdin,
