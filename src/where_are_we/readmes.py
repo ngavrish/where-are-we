@@ -34,89 +34,89 @@ def _steps(path: str) -> list[str]:
         tree = ast.parse(pathlib.Path(path).read_text(encoding="utf-8", errors="replace"))
     except (OSError, SyntaxError):
         return []
-    out = []
-    for node in ast.walk(tree):
-        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+    collected = []
+    for tree_node in ast.walk(tree):
+        if not isinstance(tree_node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
-        for dec in node.decorator_list:
+        for dec in tree_node.decorator_list:
             if isinstance(dec, ast.Call) and dec.args:
-                name = getattr(dec.func, "id", "") or getattr(dec.func, "attr", "")
-                if name.lower() in {"step", "given", "when", "then"}:
-                    a = dec.args[0]
-                    if isinstance(a, ast.Constant) and isinstance(a.value, str):
-                        out.append(a.value)
-    return out
+                symbol_name = getattr(dec.func, "id", "") or getattr(dec.func, "attr", "")
+                if symbol_name.lower() in {"step", "given", "when", "then"}:
+                    first_item = dec.args[0]
+                    if isinstance(first_item, ast.Constant) and isinstance(first_item.value, str):
+                        collected.append(first_item.value)
+    return collected
 
 
-def describe(d: str) -> str | None:
-    files = sorted(f for f in os.listdir(d)
-                   if os.path.isfile(os.path.join(d, f)) and f.endswith(CODE))
+def describe(dir_name: str) -> str | None:
+    files = sorted(file_path for file_path in os.listdir(dir_name)
+                   if os.path.isfile(os.path.join(dir_name, file_path)) and file_path.endswith(CODE))
     if not files:
         return None
-    title = os.path.basename(d) or "."
+    title = os.path.basename(dir_name) or "."
     lines = [f"# `{title}`", "",
              "<!-- Written from the contents of this directory. Replace the line",
              "     below with one sentence a newcomer needs; the rest is derived. -->",
              "", "TODO: one sentence on what this directory is for.", ""]
 
     phrases, classes, docs, usages, scenarios = [], [], [], [], []
-    for f in files:
-        p = os.path.join(d, f)
-        if f.endswith(".py"):
-            phrases += [(f, t) for t in _steps(p)]
+    for file_path in files:
+        path_item = os.path.join(dir_name, file_path)
+        if file_path.endswith(".py"):
+            phrases += [(file_path, token_text) for token_text in _steps(path_item)]
             try:
-                tree = ast.parse(pathlib.Path(p).read_text(encoding="utf-8", errors="replace"))
-                doc = ast.get_docstring(tree)
-                if doc:
-                    docs.append((f, doc.strip().splitlines()[0][:160]))
-                classes += [(f, n.name) for n in tree.body if isinstance(n, ast.ClassDef)]
+                tree = ast.parse(pathlib.Path(path_item).read_text(encoding="utf-8", errors="replace"))
+                document = ast.get_docstring(tree)
+                if document:
+                    docs.append((file_path, document.strip().splitlines()[0][:160]))
+                classes += [(file_path, number.name) for number in tree.body if isinstance(number, ast.ClassDef)]
             except (OSError, SyntaxError):
                 pass
-        elif f.endswith(".feature"):
+        elif file_path.endswith(".feature"):
             try:
-                body = pathlib.Path(p).read_text(encoding="utf-8", errors="replace")
+                body_text = pathlib.Path(path_item).read_text(encoding="utf-8", errors="replace")
             except OSError:
                 continue
-            scenarios.append((f, len(re.findall(r"^\s*Scenario(?: Outline)?:", body, re.MULTILINE))))
-        elif f.endswith(".sh"):
+            scenarios.append((file_path, len(re.findall(r"^\s*Scenario(?: Outline)?:", body_text, re.MULTILINE))))
+        elif file_path.endswith(".sh"):
             try:
-                with open(p, encoding="utf-8", errors="replace") as handle:
-                    head = handle.read(1200)
+                with open(path_item, encoding="utf-8", errors="replace") as handle:
+                    heading = handle.read(1200)
             except OSError:
                 continue
-            u = [text_line.lstrip("# ").rstrip() for text_line in head.splitlines()[:16]
+            usage_list = [text_line.lstrip("# ").rstrip() for text_line in heading.splitlines()[:16]
                  if text_line.startswith("#") and ("usage" in text_line.lower() or ".sh " in text_line)]
-            if u:
-                usages.append((f, u[0][:140]))
+            if usage_list:
+                usages.append((file_path, usage_list[0][:140]))
 
     lines += [(f"Contents: {len(files)} files "
-              f"({', '.join(sorted({os.path.splitext(f)[1] for f in files}))})."), ""]
+              f"({', '.join(sorted({os.path.splitext(file_path)[1] for file_path in files}))})."), ""]
     if phrases:
         lines += [f"## Step phrases ({len(phrases)})", ""]
-        for f, t in phrases[:12]:
-            lines.append(f"- `{f}` — {t}")
+        for file_path, token_text in phrases[:12]:
+            lines.append(f"- `{file_path}` — {token_text}")
         if len(phrases) > MAX_PHRASES:
             lines.append(f"- … {len(phrases) - 12} more")
         lines.append("")
     if scenarios:
         lines += ["## Feature files", ""]
-        for f, n in scenarios[:20]:
-            lines.append(f"- `{f}` — {n} scenarios")
+        for file_path, number in scenarios[:20]:
+            lines.append(f"- `{file_path}` — {number} scenarios")
         lines.append("")
     if classes:
         lines += ["## Classes", ""]
-        for f, c in classes[:20]:
-            lines.append(f"- `{c}` in `{f}`")
+        for file_path, candidate in classes[:20]:
+            lines.append(f"- `{candidate}` in `{file_path}`")
         lines.append("")
     if usages:
         lines += ["## Scripts", ""]
-        for f, u in usages[:20]:
-            lines.append(f"- `{f}` — {u}")
+        for file_path, usage_list in usages[:20]:
+            lines.append(f"- `{file_path}` — {usage_list}")
         lines.append("")
     if docs:
         lines += ["## Module docstrings, first line", ""]
-        for f, doc in docs[:20]:
-            lines.append(f"- `{f}` — {doc}")
+        for file_path, document in docs[:20]:
+            lines.append(f"- `{file_path}` — {document}")
         lines.append("")
     return "\n".join(lines)
 
@@ -128,39 +128,39 @@ def main(argv: list | None = None) -> int:
     Until 0.12.3 this entry point parsed no arguments at all - `--help` ran it,
     and with AGENT_REPO set it wrote files into that tree without a word.
     """
-    ap = argparse.ArgumentParser(
+    arg_parser = argparse.ArgumentParser(
         prog="wawe-readmes",
         description="Draft a README.md for every directory that lacks one, from what "
                     "the directory holds. Lists by default; writes only with --write.")
-    ap.add_argument("--repo", default=os.getenv("AGENT_REPO") or ".",
+    arg_parser.add_argument("--repo", default=os.getenv("AGENT_REPO") or ".",
                     help="the repository to walk (default: $AGENT_REPO or the current directory)")
-    ap.add_argument("--write", action="store_true",
+    arg_parser.add_argument("--write", action="store_true",
                     help="write the drafts; without it, only list what would be written")
-    ap.add_argument("--quiet", action="store_true", help="no per-file lines, only the count")
-    args = ap.parse_args(argv)
+    arg_parser.add_argument("--quiet", action="store_true", help="no per-file lines, only the count")
+    arguments = arg_parser.parse_args(argv)
 
-    repo = os.path.abspath(args.repo)
+    repo = os.path.abspath(arguments.repo)
     if not os.path.isdir(repo):
         print(f"no such directory: {repo}", file=sys.stderr)
         return 2
-    verb = "wrote" if args.write else "would write"
+    verb = "wrote" if arguments.write else "would write"
     count = 0
     for base, dirs, _ in os.walk(repo):
-        dirs[:] = [x for x in dirs if x not in SKIP]
+        dirs[:] = [element for element in dirs if element not in SKIP]
         target = os.path.join(base, "README.md")
         if os.path.exists(target):
             continue
-        text = describe(base)
-        if not text:
+        content = describe(base)
+        if not content:
             continue
-        if args.write:
-            with open(target, "w", encoding="utf-8") as fh:
-                fh.write(text)
+        if arguments.write:
+            with open(target, "w", encoding="utf-8") as handle:
+                handle.write(content)
         count += 1
-        if not args.quiet:
+        if not arguments.quiet:
             print(verb, os.path.relpath(target, repo))
-    print(f"{count} README files {'written' if args.write else 'would be written'}"
-          + ("" if args.write else " (add --write to write them)"))
+    print(f"{count} README files {'written' if arguments.write else 'would be written'}"
+          + ("" if arguments.write else " (add --write to write them)"))
     return 0
 
 

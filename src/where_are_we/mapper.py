@@ -252,18 +252,18 @@ _WALK_CACHE: dict[tuple[object, ...], list[object]]
 class _Facade(types.ModuleType):
     """This module, with `_mapper.state` readable and writable through it."""
 
-    def __getattr__(self, name):
-        if name in _STATE_NAMES:
-            return getattr(state, name)
-        if name in _CLI_NAMES:
-            return getattr(_cli(), name)
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    def __getattr__(self, symbol_name):
+        if symbol_name in _STATE_NAMES:
+            return getattr(state, symbol_name)
+        if symbol_name in _CLI_NAMES:
+            return getattr(_cli(), symbol_name)
+        raise AttributeError(f"module {__name__!r} has no attribute {symbol_name!r}")
 
-    def __setattr__(self, name, value):
-        if name in _STATE_NAMES:
-            setattr(state, name, value)
+    def __setattr__(self, entry_name, entry_value):
+        if entry_name in _STATE_NAMES:
+            setattr(state, entry_name, entry_value)
         else:
-            super().__setattr__(name, value)
+            super().__setattr__(entry_name, entry_value)
 
     def __dir__(self):
         return sorted(set(super().__dir__()) | _STATE_NAMES | _CLI_NAMES)

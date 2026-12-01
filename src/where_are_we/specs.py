@@ -77,7 +77,7 @@ LINEAR_QUERY = (
 )
 
 
-def fetch(command: str, key: str, timeout: int = 60,
+def fetch(command: str, lookup_key: str, timeout: int = 60,
           stdin: str | None = None) -> dict[str, Any] | None:
     """One ticket, through whatever the caller uses to reach its tracker.
 
@@ -92,27 +92,27 @@ def fetch(command: str, key: str, timeout: int = 60,
     a pipeline (`curl … | jq`), and `sh -c` forks for that rather than execing
     into it, so killing only the top process orphans the pipeline's children.
     """
-    full_command = command.replace("{key}", shlex.quote(key))
+    full_command = command.replace("{key}", shlex.quote(lookup_key))
     try:
         proc = subprocess.Popen(
             full_command, shell=True, start_new_session=True,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             stdin=subprocess.PIPE, text=True)
     except OSError as exc:
-        return {"key": key, "error": str(exc)}
+        return {"key": lookup_key, "error": str(exc)}
     try:
         stdout, stderr = proc.communicate(input=stdin, timeout=timeout)
     except subprocess.TimeoutExpired:
         with contextlib.suppress(OSError):
             os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
         proc.communicate()  # reap, now that the group is dead
-        return {"key": key, "error": f"the tracker did not answer in {timeout}s"}
+        return {"key": lookup_key, "error": f"the tracker did not answer in {timeout}s"}
     if proc.returncode != 0:
-        return {"key": key, "error": (stderr or stdout).strip()[:300]}
+        return {"key": lookup_key, "error": (stderr or stdout).strip()[:300]}
     try:
         return json.loads(stdout)
     except ValueError:
-        return {"key": key, "error": "the fetcher did not return JSON"}
+        return {"key": lookup_key, "error": "the fetcher did not return JSON"}
 
 
 def links_of(ticket: dict[str, Any], key_re: re.Pattern = KEY) -> list[str]:
@@ -125,8 +125,8 @@ def links_of(ticket: dict[str, Any], key_re: re.Pattern = KEY) -> list[str]:
     fetch); a group changes what `findall` returns, so this walks matches
     instead and keeps `group(0)`.
     """
-    text = json.dumps(ticket, ensure_ascii=False)
-    return sorted({m.group(0) for m in key_re.finditer(text)})
+    content = json.dumps(ticket, ensure_ascii=False)
+    return sorted({map_doc.group(0) for map_doc in key_re.finditer(content)})
 
 
 def command_for(source: str, repo: str) -> tuple[str, re.Pattern]:
@@ -153,9 +153,9 @@ def command_for(source: str, repo: str) -> tuple[str, re.Pattern]:
     raise ValueError(f"unknown spec source: {source!r} (want github or linear)")
 
 
-def linear_query(key: str) -> str:
+def linear_query(lookup_key: str) -> str:
     """The GraphQL body for one Linear issue, ready for `curl -d @-`."""
-    return LINEAR_QUERY.replace("{key}", key)
+    return LINEAR_QUERY.replace("{key}", lookup_key)
 
 
 def _github_owner_repo(repo: str) -> str:
@@ -164,14 +164,14 @@ def _github_owner_repo(repo: str) -> str:
     Handles both remote forms git actually hands out: `git@github.com:o/n.git`
     and `https://github.com/o/n`.
     """
-    out = subprocess.run(["git", "-C", repo, "remote", "get-url", "origin"],
+    collected = subprocess.run(["git", "-C", repo, "remote", "get-url", "origin"],
                          capture_output=True, text=True, timeout=10, check=False)
-    url = out.stdout.strip()
-    m = re.search(r"github\.com[:/]([^/]+)/([^/]+?)(?:\.git)?/?$", url)
-    if not m or not GITHUB_NAME.match(m.group(1)) or not GITHUB_NAME.match(m.group(2)):
+    url = collected.stdout.strip()
+    match = re.search(r"github\.com[:/]([^/]+)/([^/]+?)(?:\.git)?/?$", url)
+    if not match or not GITHUB_NAME.match(match.group(1)) or not GITHUB_NAME.match(match.group(2)):
         raise ValueError("origin is not a github remote: "
-                          f"{url or out.stderr.strip() or '(no origin set)'}")
-    return f"{m.group(1)}/{m.group(2)}"
+                          f"{url or collected.stderr.strip() or '(no origin set)'}")
+    return f"{match.group(1)}/{match.group(2)}"
 
 
 def walk(command: str, roots: list[str], depth: int = DEFAULT_DEPTH,
@@ -201,42 +201,42 @@ def walk(command: str, roots: list[str], depth: int = DEFAULT_DEPTH,
     read out of `key_re` itself, so they cannot contain a character the
     pattern does not allow.
     """
-    seen: dict[str, Any] = {}
+    visited: dict[str, Any] = {}
     edges: dict[str, list[str]] = {}
-    invalid_roots = [k for k in roots if not key_re.fullmatch(k)]
-    frontier = [(k, 0) for k in roots if key_re.fullmatch(k)]
+    invalid_roots = [entry_key for entry_key in roots if not key_re.fullmatch(entry_key)]
+    frontier = [(key_item, 0) for key_item in roots if key_re.fullmatch(key_item)]
     if invalid_roots and say:
         say(f"  ignoring root(s) that do not look like a ticket key: "
             f"{', '.join(invalid_roots)}")
     dropped: list[str] = []
 
     while frontier:
-        key, hop = frontier.pop(0)
-        if key in seen:
+        lookup_key, hop = frontier.pop(0)
+        if lookup_key in visited:
             continue
-        if len(seen) >= limit:
-            dropped.append(key)
+        if len(visited) >= limit:
+            dropped.append(lookup_key)
             continue
-        fetch_key = key
+        fetch_key = lookup_key
         if key_re.groups:
-            m = key_re.match(key)
-            if m:
-                fetch_key = m.group(1)
-        one_stdin = stdin(key) if callable(stdin) else stdin
+            match = key_re.match(lookup_key)
+            if match:
+                fetch_key = match.group(1)
+        one_stdin = stdin(lookup_key) if callable(stdin) else stdin
         ticket = fetch(command, fetch_key, stdin=one_stdin)
         if ticket is None:
             continue
         if isinstance(ticket, dict) and key_re.groups:
-            ticket["key"] = key
-        seen[key] = ticket
+            ticket["key"] = lookup_key
+        visited[lookup_key] = ticket
         if say:
-            say(f"  {key} ({len(seen)} so far)")
-        found = [k for k in links_of(ticket, key_re) if k != key]
-        edges[key] = found
+            say(f"  {lookup_key} ({len(visited)} so far)")
+        matches = [k for k in links_of(ticket, key_re) if k != lookup_key]
+        edges[lookup_key] = matches
         if hop < depth:
-            frontier += [(k, hop + 1) for k in found if k not in seen]
+            frontier += [(k, hop + 1) for k in matches if k not in visited]
 
-    return {"roots": roots, "depth": depth, "tickets": seen, "links": edges,
+    return {"roots": roots, "depth": depth, "tickets": visited, "links": edges,
             "not_fetched": sorted(set(dropped)),
             "invalid_roots": sorted(set(invalid_roots))}
 
@@ -264,11 +264,11 @@ def digest(spec: dict[str, Any]) -> str:
                   f"{', '.join(spec['invalid_roots'][:20])}"), ""]
 
     lines += ["## Tickets", ""]
-    for key, ticket in tickets.items():
+    for lookup_key, ticket in tickets.items():
         if not isinstance(ticket, dict):
             continue
         if ticket.get("error"):
-            lines.append(f"- `{key}` — could not be read: {ticket['error']}")
+            lines.append(f"- `{lookup_key}` — could not be read: {ticket['error']}")
             continue
         fields = ticket.get("fields") if isinstance(ticket.get("fields"), dict) else ticket
         summary = str(fields.get("summary") or ticket.get("summary") or "").strip()
@@ -278,19 +278,19 @@ def digest(spec: dict[str, Any]) -> str:
         kind = fields.get("issuetype")
         if isinstance(kind, dict):
             kind = kind.get("name")
-        bits = " · ".join(str(x) for x in (kind, status) if x)
-        lines.append(f"- `{key}` — {summary}" + (f" ({bits})" if bits else ""))
+        bits = " · ".join(str(element) for element in (kind, status) if element)
+        lines.append(f"- `{lookup_key}` — {summary}" + (f" ({bits})" if bits else ""))
     lines.append("")
 
     lines += ["## What links to what", ""]
-    for key, found in spec["links"].items():
-        if found:
-            lines.append(f"- `{key}` → {', '.join(f'`{k}`' for k in found)}")
+    for lookup_key, matches in spec["links"].items():
+        if matches:
+            lines.append(f"- `{lookup_key}` → {', '.join(f'`{entry_key}`' for entry_key in matches)}")
     lines += ["", "## The text, ticket by ticket", "",
               ("Everything the tracker returned, so a requirement can cite the "
               "paragraph it came from instead of a memory of it."), ""]
-    for key, ticket in tickets.items():
-        lines.append(f"### {key}")
+    for lookup_key, ticket in tickets.items():
+        lines.append(f"### {lookup_key}")
         lines.append("")
         lines.append("```json")
         lines.append(json.dumps(ticket, ensure_ascii=False, indent=2)[:20000])

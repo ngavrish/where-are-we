@@ -26,26 +26,26 @@ import sys
 EXPECTED_ARGV_LENGTH = 3
 
 
-def _frame(obj: dict) -> bytes:
-    body = json.dumps(obj).encode()
-    return b"Content-Length: %d\r\n\r\n%s" % (len(body), body)
+def _frame(json_object: dict) -> bytes:
+    body_text = json.dumps(json_object).encode()
+    return b"Content-Length: %d\r\n\r\n%s" % (len(body_text), body_text)
 
 
-def _unframe(data: bytes) -> list:
-    out = []
-    while data:
-        head, _, rest = data.partition(b"\r\n\r\n")
-        length = int(head.split(b":")[1])
-        out.append(json.loads(rest[:length]))
-        data = rest[length:]
-    return out
+def _unframe(payload: bytes) -> list:
+    collected = []
+    while payload:
+        heading, _, remainder = payload.partition(b"\r\n\r\n")
+        length = int(heading.split(b":")[1])
+        collected.append(json.loads(remainder[:length]))
+        payload = remainder[length:]
+    return collected
 
 
 def main() -> int:
     if len(sys.argv) != EXPECTED_ARGV_LENGTH:
         print("usage: lsp-smoke.py REPO OUT", file=sys.stderr)
         return 2
-    repo, out = sys.argv[1], sys.argv[2]
+    repo, collected = sys.argv[1], sys.argv[2]
 
     messages = [
         {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
@@ -57,15 +57,15 @@ def main() -> int:
         {"jsonrpc": "2.0", "id": 4, "method": "shutdown"},
         {"jsonrpc": "2.0", "method": "exit"},
     ]
-    stdin = b"".join(_frame(m) for m in messages)
+    stdin = b"".join(_frame(map_doc) for map_doc in messages)
 
     proc = subprocess.run(
-        ["where-are-we", "--out", out, "--repo", repo, "--lsp"],
+        ["where-are-we", "--out", collected, "--repo", repo, "--lsp"],
         input=stdin, capture_output=True, timeout=30, check=False)
     if proc.stderr:
         sys.stderr.write(proc.stderr.decode(errors="replace"))
 
-    replies = {r["id"]: r for r in _unframe(proc.stdout) if "id" in r}
+    replies = {outcome["id"]: outcome for outcome in _unframe(proc.stdout) if "id" in outcome}
     for ident in sorted(replies):
         print(f"reply {ident}: {json.dumps(replies[ident])}")
 
@@ -85,7 +85,7 @@ def main() -> int:
               file=sys.stderr)
         ok = False
 
-    symbols = [s["name"] for s in replies.get(3, {}).get("result") or []]
+    symbols = [string_item["name"] for string_item in replies.get(3, {}).get("result") or []]
     if symbols != ["charge"]:
         print(f"FAIL: workspace/symbol 'cha' returned {symbols!r}, "
               "expected ['charge']", file=sys.stderr)

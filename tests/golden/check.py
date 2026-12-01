@@ -38,8 +38,8 @@ DETERMINISM_ROOT_2 = "/tmp/wawe-golden-2"
 
 
 def _cases():
-    for line in (HERE / "cases.txt").read_text().splitlines():
-        fixture, words, limit = line.split("\t")
+    for text_line in (HERE / "cases.txt").read_text().splitlines():
+        fixture, words, limit = text_line.split("\t")
         yield fixture, words, int(limit)
 
 
@@ -52,7 +52,7 @@ def _rebuilt(root: str) -> dict:
     return build_fixtures.build_all(root)
 
 
-def _normalized(text: str, root: str) -> str:
+def _normalized(content: str, root: str) -> str:
     """`text` with the fixtures' own temp root replaced by a fixed marker.
 
     `## Defined here` rows carry the absolute path a name was declared at
@@ -63,7 +63,7 @@ def _normalized(text: str, root: str) -> str:
     under, and hard-coding one would make the fixtures less reusable, not
     more deterministic.
     """
-    return text.replace(root, "<root>")
+    return content.replace(root, "<root>")
 
 
 def _check_golden(root: str) -> tuple:
@@ -74,16 +74,16 @@ def _check_golden(root: str) -> tuple:
     outs = _rebuilt(root)
     problems = []
     for fixture, words, limit in _cases():
-        got = _normalized(
+        received = _normalized(
             mapper.ask(os.path.join(outs[fixture], "framework_map.md"), words, limit), root)
         slug = words.replace(" ", "_")
-        name = f"{fixture}--{slug}--{limit}.txt"
-        path = HERE / "expected" / name
+        symbol_name = f"{fixture}--{slug}--{limit}.txt"
+        path = HERE / "expected" / symbol_name
         if not path.exists():
-            problems.append(f"{name}: no expected file (run regen.py)")
+            problems.append(f"{symbol_name}: no expected file (run regen.py)")
             continue
-        if got != path.read_text():
-            problems.append(f"{name}: differs from expected (run regen.py if intended)")
+        if received != path.read_text():
+            problems.append(f"{symbol_name}: differs from expected (run regen.py if intended)")
             continue
         # ask() only bounds the ranked/matched content it assembles: reading
         # ask.py, whenever nothing scored (no section and no exact definition
@@ -93,8 +93,8 @@ def _check_golden(root: str) -> tuple:
         # where the budget leaves no room for even a section head, the
         # matched content really is capped at limit (RESERVE_TAIL and
         # RESERVE_DEFINED in ask.py exist to guarantee exactly that).
-        if len(got) > limit and not got.startswith("no match for "):
-            problems.append(f"{name}: exceeds its limit ({len(got)} > {limit})")
+        if len(received) > limit and not received.startswith("no match for "):
+            problems.append(f"{symbol_name}: exceeds its limit ({len(received)} > {limit})")
     return problems, outs
 
 
@@ -114,8 +114,8 @@ def _check_maps(outs: dict, root: str) -> list:
                 problems.append(f"maps/{fixture}/{filename}: not pinned "
                                  "(run regen.py --maps)")
                 continue
-            got = build_fixtures.normalised_map(outs[fixture], filename, root)
-            if got != pinned.read_text(encoding="utf-8"):
+            received = build_fixtures.normalised_map(outs[fixture], filename, root)
+            if received != pinned.read_text(encoding="utf-8"):
                 problems.append(f"maps/{fixture}/{filename}: differs from the pinned "
                                  "map (run regen.py --maps if intended)")
     return problems
@@ -148,15 +148,15 @@ def _check_determinism(root1: str, root2: str) -> tuple:
                          "the parse cache was not reused (check that out_dir exists "
                          "before build() is called, and that .wawe-cache.json's "
                          "schema/version matches)")
-    for name in outs1:
-        for fn in ("framework_map.json", "framework_map.md", "framework_map_brief.md"):
-            a = _normalized(open(os.path.join(outs1[name], fn), encoding="utf-8").read(), root1)
-            b = _normalized(open(os.path.join(outs2[name], fn), encoding="utf-8").read(), root2)
-            c = _normalized(open(os.path.join(outs3[name], fn), encoding="utf-8").read(), root1)
-            if a != b:
-                problems.append(f"{name}/{fn}: differs between two cold builds of one tree")
-            if a != c:
-                problems.append(f"{name}/{fn}: differs between a cold build and a warm "
+    for symbol_name in outs1:
+        for function_node in ("framework_map.json", "framework_map.md", "framework_map_brief.md"):
+            first_item = _normalized(open(os.path.join(outs1[symbol_name], function_node), encoding="utf-8").read(), root1)
+            block = _normalized(open(os.path.join(outs2[symbol_name], function_node), encoding="utf-8").read(), root2)
+            candidate = _normalized(open(os.path.join(outs3[symbol_name], function_node), encoding="utf-8").read(), root1)
+            if first_item != block:
+                problems.append(f"{symbol_name}/{function_node}: differs between two cold builds of one tree")
+            if first_item != candidate:
+                problems.append(f"{symbol_name}/{function_node}: differs between a cold build and a warm "
                                  "rebuild (parse cache present) of the same tree")
     return problems, warm_parses
 
@@ -169,8 +169,8 @@ def main() -> int:
     problems += det_problems
     if problems:
         print(f"golden: {len(problems)} problem(s):")
-        for p in problems:
-            print(f"- {p}")
+        for path_item in problems:
+            print(f"- {path_item}")
         return 1
     print(f"golden: {n_cases} cases, {len(build_fixtures.FIXTURES)} fixtures identical, "
           f"maps identical, warm parses: {warm_parses}")

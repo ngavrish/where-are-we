@@ -102,48 +102,48 @@ def _reranker():
     return _MODELS["cross"]
 
 
-def _split_sections(text: str) -> list[tuple[str, str]]:
+def _split_sections(content: str) -> list[tuple[str, str]]:
     """(heading, body) per markdown section; the preamble rides under ''."""
-    out, head, body = [], "", []
-    for line in text.splitlines():
-        if line.startswith("#") and line.lstrip("#").startswith(" "):
-            if head or body:
-                out.append((head, "\n".join(body)))
-            head, body = line.strip(), []
+    collected, heading, body_text = [], "", []
+    for text_line in content.splitlines():
+        if text_line.startswith("#") and text_line.lstrip("#").startswith(" "):
+            if heading or body_text:
+                collected.append((heading, "\n".join(body_text)))
+            heading, body_text = text_line.strip(), []
         else:
-            body.append(line)
-    out.append((head, "\n".join(body)))
-    return [(h, b) for h, b in out if (h + b).strip()]
+            body_text.append(text_line)
+    collected.append((heading, "\n".join(body_text)))
+    return [(heading_text, block) for heading_text, block in collected if (heading_text + block).strip()]
 
 
-def _chunks_of(name: str, path: str, piece: int = 2400) -> list[dict]:
+def _chunks_of(symbol_name: str, path: str, piece: int = 2400) -> list[dict]:
     """One source file into chunks: markdown by section, anything else whole,
     and any body over `piece` characters split on blank lines."""
     try:
-        with open(path, encoding="utf-8", errors="replace") as fh:
-            text = fh.read()
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            content = handle.read()
     except OSError:
         return []
-    sections = (_split_sections(text) if path.endswith((".md", ".mdc"))
-                else [("", text)])
-    out = []
-    for head, body in sections:
-        parts, buf = [], ""
-        for para in body.split("\n\n"):
-            if buf and len(buf) + len(para) > piece:
-                parts.append(buf)
-                buf = para
+    sections = (_split_sections(content) if path.endswith((".md", ".mdc"))
+                else [("", content)])
+    collected = []
+    for heading, body_text in sections:
+        pieces, buffer_text = [], ""
+        for para in body_text.split("\n\n"):
+            if buffer_text and len(buffer_text) + len(para) > piece:
+                pieces.append(buffer_text)
+                buffer_text = para
             else:
-                buf = (buf + "\n\n" + para) if buf else para
-        if buf.strip():
-            parts.append(buf)
-        for i, part in enumerate(parts):
-            title = head or os.path.basename(path)
-            if len(parts) > 1:
-                title = f"{title} ({i + 1}/{len(parts)})"
-            out.append({"source": name, "path": path, "title": title,
-                        "text": part.strip()})
-    return out
+                buffer_text = (buffer_text + "\n\n" + para) if buffer_text else para
+        if buffer_text.strip():
+            pieces.append(buffer_text)
+        for index, segment in enumerate(pieces):
+            title = heading or os.path.basename(path)
+            if len(pieces) > 1:
+                title = f"{title} ({index + 1}/{len(pieces)})"
+            collected.append({"source": symbol_name, "path": path, "title": title,
+                        "text": segment.strip()})
+    return collected
 
 
 # What a corpus may hold. Docs, and source: a product tree handed over as a
@@ -159,26 +159,26 @@ _CORPUS_SKIP_DIRS = {"node_modules", ".git", "dist", "build", "__pycache__",
                      ".venv", "coverage"}
 
 
-def _walk(name: str, root: str) -> list[dict]:
+def _walk(symbol_name: str, root: str) -> list[dict]:
     """A corpus argument is a file or a directory of doc and source files."""
     if os.path.isfile(root):
-        return _chunks_of(name, root)
-    out = []
+        return _chunks_of(symbol_name, root)
+    collected = []
     for base, dirs, files in os.walk(root):
-        dirs[:] = [d for d in dirs if d not in _CORPUS_SKIP_DIRS]
-        for f in sorted(files):
-            path = os.path.join(base, f)
-            if not f.endswith(_CORPUS_EXTS):
+        dirs[:] = [dir_name for dir_name in dirs if dir_name not in _CORPUS_SKIP_DIRS]
+        for file_path in sorted(files):
+            path = os.path.join(base, file_path)
+            if not file_path.endswith(_CORPUS_EXTS):
                 continue
             try:
                 if os.path.getsize(path) > _CORPUS_FILE_CAP:
                     continue
             except OSError:
                 continue
-            out.append(path)
+            collected.append(path)
     chunks = []
-    for path in sorted(out):
-        chunks.extend(_chunks_of(name, path))
+    for path in sorted(collected):
+        chunks.extend(_chunks_of(symbol_name, path))
     return chunks
 
 
@@ -192,23 +192,23 @@ def build_index(out_dir: str, corpora: list[tuple[str, str]]) -> str:
     if not available():
         return "semantic index skipped: fastembed is not installed"
     chunks = []
-    for name, root in corpora:
-        chunks.extend(_walk(name, root))
+    for symbol_name, root in corpora:
+        chunks.extend(_walk(symbol_name, root))
     if not chunks:
         return "semantic index skipped: nothing to embed"
     fingerprint = hashlib.sha256(
-        json.dumps([(c["source"], c["title"], c["text"]) for c in chunks],
+        json.dumps([(char_item["source"], char_item["title"], char_item["text"]) for char_item in chunks],
                    ensure_ascii=False).encode()).hexdigest()
     meta_path = os.path.join(out_dir, INDEX_CHUNKS)
     try:
-        with open(meta_path, encoding="utf-8") as fh:
-            if (json.load(fh) or {}).get("fingerprint") == fingerprint:
+        with open(meta_path, encoding="utf-8") as handle:
+            if (json.load(handle) or {}).get("fingerprint") == fingerprint:
                 return f"semantic index current ({len(chunks)} chunks)"
     except (OSError, ValueError):
         pass
     import numpy as np
     os.makedirs(out_dir, exist_ok=True)
-    texts = [f"{c['title']}\n{c['text']}" for c in chunks]
+    texts = [f"{candidate['title']}\n{candidate['text']}" for candidate in chunks]
     matrix = _embed_cached(texts)
     matrix /= (np.linalg.norm(matrix, axis=1, keepdims=True) + 1e-9)
     # Both replaced rather than written in place, and the matrix first, so a
@@ -220,8 +220,8 @@ def build_index(out_dir: str, corpora: list[tuple[str, str]]) -> str:
     matrix_path = os.path.join(out_dir, INDEX_MATRIX)
     tmp_matrix = f"{matrix_path}.{os.getpid()}.tmp"
     try:
-        with open(tmp_matrix, "wb") as fh:
-            np.save(fh, matrix)
+        with open(tmp_matrix, "wb") as handle:
+            np.save(handle, matrix)
         os.replace(tmp_matrix, matrix_path)
     except OSError:
         with contextlib.suppress(OSError):
@@ -259,8 +259,8 @@ def _embed_cached(texts: list):
 
 def _embed_with_cache(cache_path: str, texts: list):
     import numpy as np
-    keys = [hashlib.sha256((_BI_MODEL + "\x00" + t).encode()).hexdigest()
-            for t in texts]
+    keys = [hashlib.sha256((_BI_MODEL + "\x00" + token_text).encode()).hexdigest()
+            for token_text in texts]
     con = sqlite3.connect(cache_path, timeout=30)
     try:
         # WAL lets a reader through while this connection holds the write
@@ -270,26 +270,26 @@ def _embed_with_cache(cache_path: str, texts: list):
         con.execute("CREATE TABLE IF NOT EXISTS vec "
                     "(key TEXT PRIMARY KEY, dim INTEGER, blob BLOB)")
         have = {}
-        for i in range(0, len(keys), 500):
-            batch = keys[i:i + 500]
-            for key, dim, blob in con.execute(
+        for index in range(0, len(keys), 500):
+            batch = keys[index:index + 500]
+            for lookup_key, dim, blob in con.execute(
                     "SELECT key, dim, blob FROM vec "
                     "WHERE key IN (SELECT value FROM json_each(?))",
                     (json.dumps(batch),)):
-                have[key] = np.frombuffer(blob, dtype="float32", count=dim)
-        missing = [i for i, k in enumerate(keys) if k not in have]
+                have[lookup_key] = np.frombuffer(blob, dtype="float32", count=dim)
+        missing = [index for index, key_item in enumerate(keys) if key_item not in have]
         if missing:
-            fresh = list(_embedder().embed([texts[i] for i in missing]))
-            rows = []
-            for i, vec in zip(missing, fresh, strict=False):
-                arr = np.asarray(vec, dtype="float32")
-                have[keys[i]] = arr
-                rows.append((keys[i], len(arr), arr.tobytes()))
-            con.executemany("INSERT OR REPLACE INTO vec VALUES (?,?,?)", rows)
+            fresh = list(_embedder().embed([texts[index] for index in missing]))
+            map_rows = []
+            for index, vec in zip(missing, fresh, strict=False):
+                array_items = np.asarray(vec, dtype="float32")
+                have[keys[index]] = array_items
+                map_rows.append((keys[index], len(array_items), array_items.tobytes()))
+            con.executemany("INSERT OR REPLACE INTO vec VALUES (?,?,?)", map_rows)
             con.commit()
     finally:
         con.close()
-    return np.stack([np.array(have[k], dtype="float32") for k in keys])
+    return np.stack([np.array(have[entry_key], dtype="float32") for entry_key in keys])
 
 
 def search(out_dir: str, query: str, k: int = 6,
@@ -304,8 +304,8 @@ def search(out_dir: str, query: str, k: int = 6,
     try:
         import numpy as np
         matrix = np.load(os.path.join(out_dir, INDEX_MATRIX))
-        with open(os.path.join(out_dir, INDEX_CHUNKS), encoding="utf-8") as fh:
-            chunks = (json.load(fh) or {}).get("chunks") or []
+        with open(os.path.join(out_dir, INDEX_CHUNKS), encoding="utf-8") as handle:
+            chunks = (json.load(handle) or {}).get("chunks") or []
     except (OSError, ValueError, EOFError) as exc:
         # A build rewriting the index mid-read (or a zero-byte file, which
         # is exactly the state `np.save`'s own `open(..., "wb")` creates
@@ -318,19 +318,19 @@ def search(out_dir: str, query: str, k: int = 6,
         return []
     if len(chunks) != len(matrix):
         return []
-    q = np.array(list(_embedder().embed([query])), dtype="float32")[0]
-    q /= (np.linalg.norm(q) + 1e-9)
-    sims = matrix @ q
+    query_text = np.array(list(_embedder().embed([query])), dtype="float32")[0]
+    query_text /= (np.linalg.norm(query_text) + 1e-9)
+    sims = matrix @ query_text
     wide = min(len(chunks), max(k * 5, 30))
     order = np.argsort(-sims)[:wide]
-    picked = [dict(chunks[i], score=float(sims[i])) for i in order]
+    picked = [dict(chunks[index], score=float(sims[index])) for index in order]
     if rerank and len(picked) > k:
         with contextlib.suppress(OSError, ImportError, RuntimeError, ValueError):
-            texts = [f"{c['title']}\n{c['text']}"[:2000] for c in picked]
+            texts = [f"{candidate['title']}\n{candidate['text']}"[:2000] for candidate in picked]
             scores = list(_reranker().rerank(query, texts))
-            for c, s in zip(picked, scores, strict=False):
-                c["score"] = float(s)
-            picked.sort(key=lambda c: -c["score"])
+            for candidate, string_item in zip(picked, scores, strict=False):
+                candidate["score"] = float(string_item)
+            picked.sort(key=lambda candidate: -candidate["score"])
     return picked[:k]
 
 
@@ -340,24 +340,24 @@ def cluster(texts: list[str], threshold: float = 0.82) -> list[list[int]]:
     become a handful of groups a session can read whole.
     """
     if not available() or not texts:
-        return [[i] for i in range(len(texts))]
+        return [[index] for index in range(len(texts))]
     import numpy as np
-    m = np.array(list(_embedder().embed(texts)), dtype="float32")
-    m /= (np.linalg.norm(m, axis=1, keepdims=True) + 1e-9)
+    map_doc = np.array(list(_embedder().embed(texts)), dtype="float32")
+    map_doc /= (np.linalg.norm(map_doc, axis=1, keepdims=True) + 1e-9)
     groups: list[list[int]] = []
     centroids: list = []
-    for i in range(len(texts)):
+    for index in range(len(texts)):
         best, best_sim = -1, threshold
-        for g, c in enumerate(centroids):
-            sim = float(m[i] @ c)
+        for group, candidate in enumerate(centroids):
+            sim = float(map_doc[index] @ candidate)
             if sim >= best_sim:
-                best, best_sim = g, sim
+                best, best_sim = group, sim
         if best < 0:
-            groups.append([i])
-            centroids.append(m[i].copy())
+            groups.append([index])
+            centroids.append(map_doc[index].copy())
         else:
-            groups[best].append(i)
-            n = len(groups[best])
-            centroids[best] = (centroids[best] * (n - 1) + m[i]) / n
+            groups[best].append(index)
+            number = len(groups[best])
+            centroids[best] = (centroids[best] * (number - 1) + map_doc[index]) / number
             centroids[best] /= (np.linalg.norm(centroids[best]) + 1e-9)
     return groups

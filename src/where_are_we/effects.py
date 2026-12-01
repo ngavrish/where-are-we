@@ -172,8 +172,8 @@ UNKNOWN = "unknown"
 
 def worst(classes) -> str:
     """The highest class in `classes`, or `read` for nothing at all."""
-    found = [c for c in classes if c in ORDER]
-    return max(found, key=ORDER.index) if found else ORDER[0]
+    matches = [candidate for candidate in classes if candidate in ORDER]
+    return max(matches, key=ORDER.index) if matches else ORDER[0]
 
 
 def option_strings(parser) -> list[str]:
@@ -182,7 +182,7 @@ def option_strings(parser) -> list[str]:
     argparse keeps its actions in `_actions` and offers no public accessor;
     this is the same list `--help` is rendered from.
     """
-    return sorted({o for a in parser._actions for o in a.option_strings})
+    return sorted({option for first_item in parser._actions for option in first_item.option_strings})
 
 
 def flags_in(argv, known) -> list[str]:
@@ -194,20 +194,20 @@ def flags_in(argv, known) -> list[str]:
     can say so rather than quietly calling it a read.
     """
     known = list(known)
-    out = []
+    collected = []
     for arg in argv:
         if arg == "--":
             break
         if not arg.startswith("-") or arg == "-":
             continue
-        name = arg.split("=", 1)[0]
-        if name not in known and name.startswith("--"):
-            hits = [k for k in known if k.startswith(name)]
+        symbol_name = arg.split("=", 1)[0]
+        if symbol_name not in known and symbol_name.startswith("--"):
+            hits = [entry_key for entry_key in known if entry_key.startswith(symbol_name)]
             if len(hits) == 1:
-                name = hits[0]
-        if name not in out:
-            out.append(name)
-    return out
+                symbol_name = hits[0]
+        if symbol_name not in collected:
+            collected.append(symbol_name)
+    return collected
 
 
 def classify(argv, known=None) -> tuple[str, list[tuple[str, str]]]:
@@ -220,10 +220,10 @@ def classify(argv, known=None) -> tuple[str, list[tuple[str, str]]]:
     sees a name it has to decide about rather than a silent `read`.
     """
     flags = flags_in(argv, known if known is not None else sorted(EFFECTS))
-    reasons = [(f, EFFECTS.get(f, UNKNOWN)) for f in flags]
-    if not any(f in NO_MAP_BUILD for f in flags):
+    reasons = [(file_path, EFFECTS.get(file_path, UNKNOWN)) for file_path in flags]
+    if not any(file_entry in NO_MAP_BUILD for file_entry in flags):
         reasons.append((BUILD, "writes-map-dir"))
-    return worst(c for _f, c in reasons), reasons
+    return worst(candidate for _f, candidate in reasons), reasons
 
 
 def table() -> dict:
@@ -241,7 +241,7 @@ def as_json() -> str:
 def as_text() -> str:
     """The manifest as lines: the schema, the order, then one flag per line
     with its class, sorted."""
-    width = max(len(f) for f in EFFECTS)
+    width = max(len(file_path) for file_path in EFFECTS)
     lines = [SCHEMA, " < ".join(ORDER), ""]
     lines += [f"{flag:<{width}}  {cls}" for flag, cls in sorted(EFFECTS.items())]
     lines.append("")

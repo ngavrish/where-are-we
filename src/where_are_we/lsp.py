@@ -49,25 +49,25 @@ def _uri_to_path(uri: str) -> str:
     return unquote(urlparse(uri).path)
 
 
-def _identifier_at(line: str, character: int) -> str:
-    for m in _IDENT.finditer(line):
-        if m.start() <= character < m.end():
-            return m.group(0)
+def _identifier_at(text_line: str, character: int) -> str:
+    for map_doc in _IDENT.finditer(text_line):
+        if map_doc.start() <= character < map_doc.end():
+            return map_doc.group(0)
     return ""
 
 
 def _split_where(where: str):
     """Split 'path:line' into (path, line). A path can hold colons of its
     own, so this splits on the last one, where the line number lives."""
-    path, sep, line = where.rpartition(":")
-    if not sep or not line.isdigit():
+    path, sep, text_line = where.rpartition(":")
+    if not sep or not text_line.isdigit():
         return None
-    return path, int(line)
+    return path, int(text_line)
 
 
-def _location(path: str, line: int, repo: str) -> dict:
+def _location(path: str, text_line: int, repo: str) -> dict:
     abspath = os.path.abspath(os.path.join(repo, path))
-    pos = {"line": max(line - 1, 0), "character": 0}
+    pos = {"line": max(text_line - 1, 0), "character": 0}
     # `Path.as_uri()` percent-encodes a space or a non-ASCII character; the
     # old "file://" + abspath concatenation left them raw, a URI no editor
     # could open.
@@ -75,82 +75,82 @@ def _location(path: str, line: int, repo: str) -> dict:
     return {"uri": uri, "range": {"start": pos, "end": pos}}
 
 
-def _definition(mapper_mod, map_path: str, repo: str, params: dict) -> list:
-    text_doc = params.get("textDocument") or {}
-    position = params.get("position") or {}
+def _definition(mapper_mod, map_path: str, repo: str, request_params: dict) -> list:
+    text_doc = request_params.get("textDocument") or {}
+    position = request_params.get("position") or {}
     path = _uri_to_path(text_doc.get("uri", ""))
     try:
-        with open(path, encoding="utf-8", errors="replace") as fh:
-            lines = fh.read().splitlines()
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            lines = handle.read().splitlines()
     except OSError:
         return []
     line_no = position.get("line", 0)
     if not (0 <= line_no < len(lines)):
         return []
-    name = _identifier_at(lines[line_no], position.get("character", 0))
-    if not name:
+    character = _identifier_at(lines[line_no], position.get("character", 0))
+    if not character:
         return []
-    hits = mapper_mod.definitions_for(map_path, [name.lower()])
+    hits = mapper_mod.definitions_for(map_path, [character.lower()])
     locations = []
-    for hit in hits:
-        found = _HIT.match(hit)
-        if not found:
+    for matched in hits:
+        matches = _HIT.match(matched)
+        if not matches:
             continue
-        split = _split_where(found.group("where"))
+        split = _split_where(matches.group("where"))
         if split:
             locations.append(_location(split[0], split[1], repo))
     return locations
 
 
-def _workspace_symbols(json_path: str, repo: str, params: dict) -> list:
-    query = str(params.get("query") or "").lower()
+def _workspace_symbols(json_path: str, repo: str, request_params: dict) -> list:
+    query = str(request_params.get("query") or "").lower()
     try:
-        with open(json_path, encoding="utf-8") as fh:
-            defs = (json.load(fh) or {}).get("definitions") or {}
+        with open(json_path, encoding="utf-8") as handle:
+            defs = (json.load(handle) or {}).get("definitions") or {}
     except (OSError, ValueError):
         return []
-    names = sorted(n for n in defs if query in n.lower())
-    out = []
-    for name in names[:100]:
-        split = _split_where(defs[name])
+    names = sorted(number for number in defs if query in number.lower())
+    collected = []
+    for symbol_name in names[:100]:
+        split = _split_where(defs[symbol_name])
         if not split:
             continue
-        out.append({"name": name, "kind": 12,
+        collected.append({"name": symbol_name, "kind": 12,
                     "location": _location(split[0], split[1], repo)})
-    return out
+    return collected
 
 
 def _read_message(stream) -> dict | None:
     """One Content-Length framed message, or None at end of stream."""
     headers: dict = {}
     while True:
-        line = stream.readline()
-        if not line:
+        text_line = stream.readline()
+        if not text_line:
             return None  # stdin closed mid-headers: nothing more is coming
-        line = line.rstrip(b"\r\n")
-        if line == b"":
+        text_line = text_line.rstrip(b"\r\n")
+        if text_line == b"":
             break
-        key, sep, value = line.partition(b":")
+        lookup_key, sep, entry_value = text_line.partition(b":")
         if sep:
-            headers[key.strip().lower()] = value.strip()
+            headers[lookup_key.strip().lower()] = entry_value.strip()
     try:
         length = int(headers.get(b"content-length", b"0"))
     except ValueError:
         return None
     if length <= 0:
         return None
-    body = stream.read(length)
-    if len(body) < length:
+    body_text = stream.read(length)
+    if len(body_text) < length:
         return None  # truncated: stdin closed mid-body
     try:
-        return json.loads(body.decode("utf-8"))
+        return json.loads(body_text.decode("utf-8"))
     except ValueError:
         return None
 
 
-def _write_message(obj: dict) -> None:
-    body = json.dumps(obj).encode("utf-8")
-    sys.stdout.buffer.write(b"Content-Length: %d\r\n\r\n%s" % (len(body), body))
+def _write_message(json_object: dict) -> None:
+    body_text = json.dumps(json_object).encode("utf-8")
+    sys.stdout.buffer.write(b"Content-Length: %d\r\n\r\n%s" % (len(body_text), body_text))
     sys.stdout.buffer.flush()
 
 
@@ -174,11 +174,11 @@ def _dispatch(mapper, map_path: str, json_path: str, repo: str,
     if method in ("textDocument/definition", "workspace/symbol") and not isinstance(params, dict):
         raise _BadParams("params must be an object")
     if method == "textDocument/definition":
-        result = _definition(mapper, map_path, repo, params)
-        _write_message({"jsonrpc": "2.0", "id": ident, "result": result})
+        outcome = _definition(mapper, map_path, repo, params)
+        _write_message({"jsonrpc": "2.0", "id": ident, "result": outcome})
     elif method == "workspace/symbol":
-        result = _workspace_symbols(json_path, repo, params)
-        _write_message({"jsonrpc": "2.0", "id": ident, "result": result})
+        outcome = _workspace_symbols(json_path, repo, params)
+        _write_message({"jsonrpc": "2.0", "id": ident, "result": outcome})
     elif method == "shutdown":
         _write_message({"jsonrpc": "2.0", "id": ident, "result": None})
     elif method == "exit":
@@ -215,12 +215,12 @@ def serve(out_dir: str, repo: str) -> int:
                 continue  # not a JSON-RPC object; nothing sane to reply to
             method = message.get("method")
             ident = message.get("id")
-            params = message.get("params")
-            if params is None:
-                params = {}
+            params_section = message.get("params")
+            if params_section is None:
+                params_section = {}
             try:
                 if _dispatch(mapper, map_path, json_path, repo, method,
-                             ident=ident, params=params):
+                             ident=ident, params=params_section):
                     return 0
             except _BadParams as exc:
                 _reply_error(_ERR_INVALID_PARAMS, str(exc), ident)

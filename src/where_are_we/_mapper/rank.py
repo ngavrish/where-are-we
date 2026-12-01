@@ -91,11 +91,11 @@ def relative(path: str, root: str) -> str:
     the file at that path under the repository, and never types the checkout
     directory in front of it.
     """
-    out = path.replace(os.sep, "/")
+    collected = path.replace(os.sep, "/")
     stem = (root or "").replace(os.sep, "/").rstrip("/")
-    if stem and out.startswith(stem + "/"):
-        out = out[len(stem) + 1:]
-    return out
+    if stem and collected.startswith(stem + "/"):
+        collected = collected[len(stem) + 1:]
+    return collected
 
 
 def matches(path: str, root: str, wanted) -> bool:
@@ -124,15 +124,15 @@ def matches(path: str, root: str, wanted) -> bool:
     return False
 
 
-def multiplier(name: str, declarers: int, asked) -> float:
+def multiplier(symbol_name: str, declarers: int, asked) -> float:
     """Aider's four multipliers for one identifier, multiplied together."""
     mul = 1.0
-    if name.lower() in asked:
+    if symbol_name.lower() in asked:
         mul *= 10.0
-    if len(name) >= LONG_NAME and ("_" in name or "-" in name
-                                   or _CASE_CHANGE.search(name)):
+    if len(symbol_name) >= LONG_NAME and ("_" in symbol_name or "-" in symbol_name
+                                   or _CASE_CHANGE.search(symbol_name)):
         mul *= 10.0
-    if name.startswith("_"):
+    if symbol_name.startswith("_"):
         mul *= 0.1
     if declarers > COMMON_DECLARERS:
         mul *= 0.1
@@ -153,23 +153,23 @@ def _definers(spans: dict) -> tuple:
     homes: dict = {}
     line_at: dict = {}
     declared: dict = {}
-    for name in sorted(spans):
-        if not IDENT.fullmatch(name):
+    for symbol_name in sorted(spans):
+        if not IDENT.fullmatch(symbol_name):
             continue
         files = []
-        for site in spans[name] or ():
+        for site in spans[symbol_name] or ():
             path = site.get("file")
             if not path:
                 continue
             if path not in files:
                 files.append(path)
-            key = (path, name)
+            lookup_key = (path, symbol_name)
             start = site.get("start") or 0
-            if key not in line_at or start < line_at[key]:
-                line_at[key] = start
-            declared.setdefault(key, set()).add(start)
+            if lookup_key not in line_at or start < line_at[lookup_key]:
+                line_at[lookup_key] = start
+            declared.setdefault(lookup_key, set()).add(start)
         if files:
-            homes[name] = sorted(files)
+            homes[symbol_name] = sorted(files)
     return homes, line_at, declared
 
 
@@ -201,24 +201,24 @@ def _references(lines: dict, wanted: set, declared: dict) -> dict:
     lines those are, per file and per name, and skipping them is what stops
     `def charge(` from reading as a call.
     """
-    out: dict = {}
+    collected: dict = {}
     for path in sorted(lines):
         counts: dict = {}
-        for lineno, line in enumerate(lines[path] or (), 1):
-            for hit in IDENT.finditer(line):
-                token = hit.group()
+        for lineno, text_line in enumerate(lines[path] or (), 1):
+            for matched in IDENT.finditer(text_line):
+                token = matched.group()
                 if token not in wanted:
                     continue
-                before = line[hit.start() - 1] if hit.start() else ""
-                after = line[hit.end()] if hit.end() < len(line) else ""
+                before = text_line[matched.start() - 1] if matched.start() else ""
+                after = text_line[matched.end()] if matched.end() < len(text_line) else ""
                 if before != "." and after not in _USE_AFTER:
                     continue
                 if lineno in (declared.get((path, token)) or ()):
                     continue
                 counts[token] = counts.get(token, 0) + 1
         if counts:
-            out[path] = counts
-    return out
+            collected[path] = counts
+    return collected
 
 
 def _edges(homes: dict, refs: dict, asked) -> tuple:
@@ -230,22 +230,22 @@ def _edges(homes: dict, refs: dict, asked) -> tuple:
     would say that a file matters because it uses what it declares.
     """
     nodes = set()
-    out: dict = {}
-    for src in sorted(refs):
-        counts = refs[src]
-        for name in sorted(counts):
-            files = homes.get(name) or ()
-            mul = multiplier(name, len(files), asked)
-            weight = mul * math.sqrt(counts[name])
+    collected: dict = {}
+    for source_text in sorted(refs):
+        counts = refs[source_text]
+        for symbol_name in sorted(counts):
+            files = homes.get(symbol_name) or ()
+            mul = multiplier(symbol_name, len(files), asked)
+            weight = mul * math.sqrt(counts[symbol_name])
             if weight <= 0.0:
                 continue
             for dst in files:
-                if dst == src:
+                if dst == source_text:
                     continue
-                out.setdefault(src, []).append((dst, name, weight))
-                nodes.add(src)
+                collected.setdefault(source_text, []).append((dst, symbol_name, weight))
+                nodes.add(source_text)
                 nodes.add(dst)
-    return sorted(nodes), out
+    return sorted(nodes), collected
 
 
 def page_rank(nodes: list, out_edges: dict, personal: dict) -> dict:
@@ -260,11 +260,11 @@ def page_rank(nodes: list, out_edges: dict, personal: dict) -> dict:
     """
     rank = dict(personal)
     for _ in range(ITERATIONS):
-        nxt = dict.fromkeys(nodes, 0.0)
+        following = dict.fromkeys(nodes, 0.0)
         dangling = 0.0
-        for src in nodes:
-            edges = out_edges.get(src)
-            share = rank[src]
+        for source_text in nodes:
+            edges = out_edges.get(source_text)
+            share = rank[source_text]
             if not edges:
                 dangling += share
                 continue
@@ -275,24 +275,24 @@ def page_rank(nodes: list, out_edges: dict, personal: dict) -> dict:
                 dangling += share
                 continue
             for dst, _name, weight in edges:
-                nxt[dst] += DAMPING * share * (weight / total)
+                following[dst] += DAMPING * share * (weight / total)
         leak = (1.0 - DAMPING) + DAMPING * dangling
-        for node in nodes:
-            nxt[node] += leak * personal[node]
-        rank = nxt
+        for tree_node in nodes:
+            following[tree_node] += leak * personal[tree_node]
+        rank = following
     return rank
 
 
 def _personal(nodes: list, root: str, files) -> dict:
     """The personalisation vector: the named files heavy, the rest uniform."""
-    weights = {node: (PERSONAL_BOOST if matches(node, root, files) else 1.0)
-               for node in nodes}
+    weights = {tree_node: (PERSONAL_BOOST if matches(tree_node, root, files) else 1.0)
+               for tree_node in nodes}
     total = 0.0
-    for node in nodes:
-        total += weights[node]
+    for tree_node in nodes:
+        total += weights[tree_node]
     if total <= 0.0:
         return dict.fromkeys(nodes, 0.0)
-    return {node: weights[node] / total for node in nodes}
+    return {tree_node: weights[tree_node] / total for tree_node in nodes}
 
 
 def rows(map_obj: dict, files=(), words=(), limit: int = TOP) -> list:
@@ -312,7 +312,7 @@ def rows(map_obj: dict, files=(), words=(), limit: int = TOP) -> list:
     spans = map_obj.get("spans") or {}
     lines = source.bodies(map_obj)
     root = map_obj.get("repo") or ""
-    asked = {w.lower() for w in (words or ()) if w}
+    asked = {word.lower() for word in (words or ()) if word}
     homes, line_at, declared = _definers(spans)
     if not homes:
         return []
@@ -321,8 +321,8 @@ def rows(map_obj: dict, files=(), words=(), limit: int = TOP) -> list:
     scores: dict = {}
     if nodes:
         ranked = page_rank(nodes, out_edges, _personal(nodes, root, files))
-        for src in nodes:
-            edges = out_edges.get(src)
+        for source_text in nodes:
+            edges = out_edges.get(source_text)
             if not edges:
                 continue
             total = 0.0
@@ -330,23 +330,23 @@ def rows(map_obj: dict, files=(), words=(), limit: int = TOP) -> list:
                 total += weight
             if total <= 0.0:
                 continue
-            share = ranked[src]
-            for dst, name, weight in edges:
-                key = (dst, name)
-                scores[key] = scores.get(key, 0.0) + share * (weight / total)
+            share = ranked[source_text]
+            for dst, symbol_name, weight in edges:
+                lookup_key = (dst, symbol_name)
+                scores[lookup_key] = scores.get(lookup_key, 0.0) + share * (weight / total)
     # Every declaration site, including the ones nothing points at: a
     # definition with no incoming edge scores zero rather than going missing,
     # so "this file is called by nothing" is an answer this list can give.
-    out = [{"name": name, "file": path,
-            "line": line_at.get((path, name), 0),
-            "score": round(scores.get((path, name), 0.0), DIGITS)}
-           for name in sorted(homes)
-           for path in homes[name]]
-    out.sort(key=lambda row: (-row["score"], row["file"], row["name"]))
+    collected = [{"name": symbol_name, "file": path,
+            "line": line_at.get((path, symbol_name), 0),
+            "score": round(scores.get((path, symbol_name), 0.0), DIGITS)}
+           for symbol_name in sorted(homes)
+           for path in homes[symbol_name]]
+    collected.sort(key=lambda map_row: (-map_row["score"], map_row["file"], map_row["name"]))
     # A limit is a ceiling or it is absent. Anything at or below zero is
     # absent: `out[:limit]` on a negative number is a slice from the end, so
     # `--limit -3` used to answer with every definition in the map but the
     # last three, which is not a smaller answer and is not what anyone asked
     # for. The command line refuses it before it reaches here; a library
     # caller gets the whole list.
-    return out[:limit] if limit and limit > 0 else out
+    return collected[:limit] if limit and limit > 0 else collected

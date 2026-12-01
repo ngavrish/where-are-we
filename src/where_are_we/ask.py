@@ -184,16 +184,16 @@ def _groups() -> list:
     """Every synonym group: the built-in ones above, plus `.wawe.toml`'s
     `[synonyms]` merged in, one project's word added to the group its key
     already belongs to, or as a new group of its own when no group has it."""
-    groups = [list(g) for g in SYNONYMS.values()]
+    groups = [list(group) for group in SYNONYMS.values()]
     for raw_key, raw_extra in _user_synonyms.items():
-        key = str(raw_key).lower()
-        extra = [str(e).lower() for e in raw_extra]
-        for g in groups:
-            if key in g:
-                g.extend(e for e in extra if e not in g)
+        lookup_key = str(raw_key).lower()
+        extra = [str(error).lower() for error in raw_extra]
+        for group in groups:
+            if lookup_key in group:
+                group.extend(element for element in extra if element not in group)
                 break
         else:
-            groups.append([key, *extra])
+            groups.append([lookup_key, *extra])
     return groups
 
 
@@ -207,18 +207,18 @@ def _stem(word: str) -> str:
     silent "e" ("invoices" becomes "invoice", not "invoic"). Then "-ing",
     "-ed", a bare "-s", in that order, first one that fits.
     """
-    w = word.lower()
-    if len(w) < MIN_STEMMED_LENGTH:
-        return w
-    if w.endswith("ies") and len(w) - 2 >= MIN_STEM_LENGTH:
-        return w[:-3] + "y"
-    if (w.endswith("es") and len(w) - 2 >= MIN_STEM_LENGTH
-            and (w[-3] in "sxz" or w[-4:-2] in ("ch", "sh"))):
-        return w[:-2]
+    word_text = word.lower()
+    if len(word_text) < MIN_STEMMED_LENGTH:
+        return word_text
+    if word_text.endswith("ies") and len(word_text) - 2 >= MIN_STEM_LENGTH:
+        return word_text[:-3] + "y"
+    if (word_text.endswith("es") and len(word_text) - 2 >= MIN_STEM_LENGTH
+            and (word_text[-3] in "sxz" or word_text[-4:-2] in ("ch", "sh"))):
+        return word_text[:-2]
     for suf in ("ing", "ed", "s"):
-        if w.endswith(suf) and len(w) - len(suf) >= MIN_STEM_LENGTH:
-            return w[:-len(suf)]
-    return w
+        if word_text.endswith(suf) and len(word_text) - len(suf) >= MIN_STEM_LENGTH:
+            return word_text[:-len(suf)]
+    return word_text
 
 
 def _expand(terms: list) -> list:
@@ -229,26 +229,26 @@ def _expand(terms: list) -> list:
     what was asked from what this turned up besides it, by set difference.
     """
     groups = _groups()
-    out = list(terms)
-    seen = set(out)
+    collected = list(terms)
+    visited = set(collected)
 
     def add(word):
-        if word not in seen:
-            out.append(word)
-            seen.add(word)
+        if word not in visited:
+            collected.append(word)
+            visited.add(word)
 
-    for t in terms:
-        stem = _stem(t)
-        if stem != t:
+    for token_text in terms:
+        stem = _stem(token_text)
+        if stem != token_text:
             add(stem)
-        for g in groups:
-            if t in g or stem in g:
-                for member in g:
+        for group in groups:
+            if token_text in group or stem in group:
+                for member in group:
                     add(member)
-    return out
+    return collected
 
 
-def _slug(text: str) -> str:
+def _slug(content: str) -> str:
     """`text` as a handle field: lower case, `[a-z0-9_]` kept, every other run
     of characters one `-`.
 
@@ -258,7 +258,7 @@ def _slug(text: str) -> str:
     id. `:` cannot survive this, which is what lets the payload use it as its
     field separator.
     """
-    return _SLUG_BAD.sub("-", (text or "").lower()).strip("-") or "-"
+    return _SLUG_BAD.sub("-", (content or "").lower()).strip("-") or "-"
 
 
 SLUG_HEAD_MAX = 24  # how long a section slug may be before its hash suffix. A
@@ -279,15 +279,15 @@ def _cut_slug(slug: str, cap: int) -> str:
     if len(slug) <= cap:
         return slug
     pieces = slug.split("-")
-    out = pieces[0][:cap]
+    collected = pieces[0][:cap]
     for piece in pieces[1:]:
-        if len(out) + 1 + len(piece) > cap:
+        if len(collected) + 1 + len(piece) > cap:
             break
-        out += "-" + piece
-    return out
+        collected += "-" + piece
+    return collected
 
 
-def _head_slug(head: str) -> str:
+def _head_slug(heading: str) -> str:
     """A section heading as a handle field: its slug, cut, then four hex
     digits of the whole heading.
 
@@ -299,9 +299,9 @@ def _head_slug(head: str) -> str:
     here; blake2s rather than `hash()` because it has to be the same number in
     the next process.
     """
-    text = head.lstrip("#").strip()
-    digest = hashlib.blake2s(text.encode("utf-8"), digest_size=2).hexdigest()
-    return f"{_cut_slug(_slug(text), SLUG_HEAD_MAX)}-{digest}"
+    content = heading.lstrip("#").strip()
+    digest = hashlib.blake2s(content.encode("utf-8"), digest_size=2).hexdigest()
+    return f"{_cut_slug(_slug(content), SLUG_HEAD_MAX)}-{digest}"
 
 
 # Everything a handle field may carry as itself. Everything else is
@@ -311,7 +311,7 @@ _FIELD_SAFE = frozenset(
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_")
 
 
-def _encode(text: str) -> str:
+def _encode(content: str) -> str:
     """The question, exactly, as one handle field.
 
     Percent-encoded UTF-8, like a URL: `pre-commit` is `pre%2Dcommit` and
@@ -322,11 +322,11 @@ def _encode(text: str) -> str:
     were not the rows that answer left out. A word in a script this cannot
     spell in ASCII slugged to nothing at all.
     """
-    out = []
-    for byte in (text or "").encode("utf-8"):
+    collected = []
+    for byte in (content or "").encode("utf-8"):
         char = chr(byte)
-        out.append(char if char in _FIELD_SAFE else f"%{byte:02X}")
-    return "".join(out) or "%20"
+        collected.append(char if char in _FIELD_SAFE else f"%{byte:02X}")
+    return "".join(collected) or "%20"
 
 
 def _decode(field: str) -> str:
@@ -336,17 +336,17 @@ def _decode(field: str) -> str:
     bytes that are not UTF-8. `more()` turns that into a stale handle rather
     than asking the map a question nobody typed.
     """
-    raw, i = bytearray(), 0
-    while i < len(field):
-        if field[i] == "%":
-            if len(field) - i < MIN_FIELD_TAIL:
+    raw_text, index = bytearray(), 0
+    while index < len(field):
+        if field[index] == "%":
+            if len(field) - index < MIN_FIELD_TAIL:
                 raise ValueError(f"{field!r} ends in a half escape")
-            raw.append(int(field[i + 1:i + 3], 16))
-            i += 3
+            raw_text.append(int(field[index + 1:index + 3], 16))
+            index += 3
         else:
-            raw.append(ord(field[i]))
-            i += 1
-    return raw.decode("utf-8")
+            raw_text.append(ord(field[index]))
+            index += 1
+    return raw_text.decode("utf-8")
 
 
 def fit_indices(lines: list, budget: int, cost=len, sep: int = 1) -> list:
@@ -359,12 +359,12 @@ def fit_indices(lines: list, budget: int, cost=len, sep: int = 1) -> list:
     say that when two of them read the same.
     """
     kept, used = [], 0
-    for i, line in enumerate(lines):
-        c = cost(line)
-        if used + c + sep > budget:
+    for index, text_line in enumerate(lines):
+        candidate = cost(text_line)
+        if used + candidate + sep > budget:
             continue
-        kept.append(i)
-        used += c + sep
+        kept.append(index)
+        used += candidate + sep
     return kept
 
 
@@ -376,7 +376,7 @@ def fit_lines(lines: list, budget: int, cost=len, sep: int = 1) -> tuple:
     many were dropped.
     """
     kept = fit_indices(lines, budget, cost, sep)
-    return [lines[i] for i in kept], len(lines) - len(kept)
+    return [lines[index] for index in kept], len(lines) - len(kept)
 
 
 def _first_gap(total: int, kept: list) -> int:
@@ -390,13 +390,13 @@ def _first_gap(total: int, kept: list) -> int:
     handle can ever reach.
     """
     have = set(kept)
-    for i in range(total):
-        if i not in have:
-            return i
+    for index in range(total):
+        if index not in have:
+            return index
     return total
 
 
-def _group_dirs(rows: list) -> list:
+def _group_dirs(map_rows: list) -> list:
     """Consecutive rows under one directory, printed under it once.
 
     `features/checkout/payment.feature`, `features/checkout/refund.feature`
@@ -404,30 +404,30 @@ def _group_dirs(rows: list) -> list:
     spends a third of its room on the same prefix. Rendering only — the map on
     disk keeps full paths, and so does everything that parses it.
     """
-    out, i = [], 0
-    while i < len(rows):
-        m = _ROW_PATH.match(rows[i])
-        if not m:
-            out.append(rows[i])
-            i += 1
+    collected, index = [], 0
+    while index < len(map_rows):
+        match = _ROW_PATH.match(map_rows[index])
+        if not match:
+            collected.append(map_rows[index])
+            index += 1
             continue
-        d = m.group(1)
-        run = [m]
-        j = i + 1
-        while j < len(rows):
-            n = _ROW_PATH.match(rows[j])
-            if not n or n.group(1) != d:
+        dir_name = match.group(1)
+        run = [match]
+        inner_index = index + 1
+        while inner_index < len(map_rows):
+            number = _ROW_PATH.match(map_rows[inner_index])
+            if not number or number.group(1) != dir_name:
                 break
-            run.append(n)
-            j += 1
+            run.append(number)
+            inner_index += 1
         if len(run) < MIN_RUN_LENGTH:
-            out.append(rows[i])
-            i += 1
+            collected.append(map_rows[index])
+            index += 1
             continue
-        out.append(f"- `{d}`")
-        out += [f"  - `{r.group(2)}`{r.group(3)}" for r in run]
-        i = j
-    return out
+        collected.append(f"- `{dir_name}`")
+        collected += [f"  - `{outcome.group(2)}`{outcome.group(3)}" for outcome in run]
+        index = inner_index
+    return collected
 
 
 # A rendered row's path tokens. Rows are written several ways: a backticked
@@ -440,7 +440,7 @@ _ROW_SPLIT = re.compile(r"[^A-Za-z0-9_@.+/:~-]+")
 _LINE_SUFFIX = re.compile(r":\d+(?:-(?:\d+|\?))?$")
 
 
-def _row_paths(row: str) -> list:
+def _row_paths(map_row: str) -> list:
     """Every path-shaped token in one rendered row, without what follows it.
 
     A row names a file three ways: on its own, as a backticked relative path;
@@ -449,13 +449,13 @@ def _row_paths(row: str) -> list:
     write a key. The part before the colon is the file in all three, so it is
     what comes back.
     """
-    out = []
-    for piece in _ROW_SPLIT.split(row):
+    collected = []
+    for piece in _ROW_SPLIT.split(map_row):
         token = _LINE_SUFFIX.sub("", piece).rstrip(".,;:")
         for form in (token, token.split(":", 1)[0]):
-            if form and form not in out and ("/" in form or "." in form):
-                out.append(form)
-    return out
+            if form and form not in collected and ("/" in form or "." in form):
+                collected.append(form)
+    return collected
 
 
 def _scope(map_path: str, files) -> dict | None:
@@ -476,10 +476,10 @@ def _scope(map_path: str, files) -> dict | None:
     path = os.path.join(os.path.dirname(map_path) or ".", "framework_map.json")
     root, homes = "", {}
     try:
-        with open(path, encoding="utf-8") as fh:
-            data = json.load(fh) or {}
-        root = data.get("repo") or ""
-        for full in source.paths(data):
+        with open(path, encoding="utf-8") as handle:
+            payload = json.load(handle) or {}
+        root = payload.get("repo") or ""
+        for full in source.paths(payload):
             rel = _rank_graph.relative(full, root)
             homes.setdefault(rel.rsplit("/", 1)[-1], []).append(rel)
     except (OSError, ValueError):
@@ -512,14 +512,14 @@ def _scope_from_field(map_path: str, field: str) -> dict | None:
     the map is on disk, and `_scope` resolves the one against the other the
     same way it did for the answer that printed it.
     """
-    files = [part for part in _decode(field).split(",") if part]
+    files = [piece for piece in _decode(field).split(",") if piece]
     return _scope(map_path, files)
 
 
-def _in_scope(row: str, scope: dict) -> bool:
+def _in_scope(map_row: str, scope: dict) -> bool:
     """Whether one rendered row is about a file the reader named."""
     root, homes, wanted = scope["root"], scope["homes"], scope["files"]
-    for token in _row_paths(row):
+    for token in _row_paths(map_row):
         if _rank_graph.matches(token, root, wanted):
             return True
         if "/" in token:
@@ -534,7 +534,7 @@ def _in_scope(row: str, scope: dict) -> bool:
     return False
 
 
-def _files_first(rows: list, scope: dict | None) -> list:
+def _files_first(map_rows: list, scope: dict | None) -> list:
     """`rows` with the ones naming a file the reader asked for in front.
 
     A stable partition, not a sort: inside each half the order is the order
@@ -545,11 +545,11 @@ def _files_first(rows: list, scope: dict | None) -> list:
     section itself holds.
     """
     if not scope:
-        return rows
-    first, rest = [], []
-    for row in rows:
-        (first if _in_scope(row, scope) else rest).append(row)
-    return first + rest
+        return map_rows
+    first, remainder = [], []
+    for map_row in map_rows:
+        (first if _in_scope(map_row, scope) else remainder).append(map_row)
+    return first + remainder
 
 
 def _defined_here(exact: list, room: int, words: str = "",
@@ -567,18 +567,18 @@ def _defined_here(exact: list, room: int, words: str = "",
     from 50 to 1000 — a ceiling that only held after the block that runs
     first.
     """
-    head = "## Defined here\n"
+    heading = "## Defined here\n"
     slug = _encode(words) if words else ""
 
-    def tail_for(dropped: int, got: int, *, handles: bool) -> str:
+    def tail_for(dropped: int, received: int, *, handles: bool) -> str:
         if not dropped:
             return ""
         scoped = f":{sfield}" if sfield else ""
-        suffix = f" (more:defs:{slug}:{got}{scoped})" if handles and slug else ""
+        suffix = f" (more:defs:{slug}:{received}{scoped})" if handles and slug else ""
         return f"… {dropped} more definitions{suffix}"
 
     block, reached, body_lines, tail = _fit_chunk(
-        head, exact, room, RESERVE_DEFINED, tail_for, base=base)
+        heading, exact, room, RESERVE_DEFINED, tail_for, base=base)
     # A head with nothing under it is not a block. The two callers of
     # `_fit_chunk` that print sections keep theirs, because a section head is
     # itself an answer; this block's head says only that definitions exist,
@@ -624,43 +624,43 @@ def _rank(blocks, terms, half=None):
     """
     half = half or ()
     docs = []
-    for head, body in blocks:
+    for heading, body_text in blocks:
         words = re.findall(r"[a-z][a-z_]{1,}",
-                           (head + "\n" + "\n".join(body)).lower())
-        docs.append((head, body, collections.Counter(words), len(words)))
-    n = len(docs)
-    if not n:
+                           (heading + "\n" + "\n".join(body_text)).lower())
+        docs.append((heading, body_text, collections.Counter(words), len(words)))
+    number = len(docs)
+    if not number:
         return []
-    seen = collections.Counter()
-    for _, _, tf, _ in docs:
-        seen.update(tf.keys())
-    avgdl = sum(dl for _, _, _, dl in docs) / n or 1.0
-    out = []
-    for head, body, tf, dl in docs:
+    visited = collections.Counter()
+    for _, _, term_freq, _ in docs:
+        visited.update(term_freq.keys())
+    avgdl = sum(doc_length for _, _, _, doc_length in docs) / number or 1.0
+    collected = []
+    for heading, body_text, term_freq, doc_length in docs:
         score = 0.0
-        for t in terms:
-            f = tf.get(t, 0)
-            if not f:
+        for token_text in terms:
+            file_path = term_freq.get(token_text, 0)
+            if not file_path:
                 # Still counted when it is only a substring — "forecast"
                 # inside "forecasting" is a hit a reader means, and tokenising
                 # alone would lose it. Given the weight of one occurrence, no
                 # more.
-                if t in head.lower() or any(t in ln.lower() for ln in body):
-                    f = 1
+                if token_text in heading.lower() or any(token_text in line_number.lower() for line_number in body_text):
+                    file_path = 1
                 else:
                     continue
-            idf = math.log(1 + (n - seen[t] + 0.5) / (seen[t] + 0.5))
-            weight = 0.5 if t in half else 1.0
-            score += weight * idf * (f * (_BM25_K1 + 1)) / (
-                f + _BM25_K1 * (1 - _BM25_B + _BM25_B * dl / avgdl))
+            idf = math.log(1 + (number - visited[token_text] + 0.5) / (visited[token_text] + 0.5))
+            weight = 0.5 if token_text in half else 1.0
+            score += weight * idf * (file_path * (_BM25_K1 + 1)) / (
+                file_path + _BM25_K1 * (1 - _BM25_B + _BM25_B * doc_length / avgdl))
         if score <= 0:
             continue
         # A heading that matches still says the section is about this rather
         # than that the word passed through it. Kept, as a multiplier now
         # rather than a flat five, so it cannot outweigh the ranking itself.
-        if any(t in head.lower() for t in terms):
+        if any(token_text in heading.lower() for token_text in terms):
             score *= 1.6
-        out.append((score, head, body))
+        collected.append((score, heading, body_text))
     # Rounded for the sort only, not for the score itself: two sections whose
     # difference is noise rather than signal (found live on "invoice
     # checkout" - a summary line naming this run's own build path tokenises
@@ -668,21 +668,21 @@ def _rank(blocks, terms, half=None):
     # normalisation by a few parts in ten thousand) would otherwise change
     # places from one run to the next on the same tree. Sort is stable, so a
     # real tie falls back to `docs`' own order, itself fixed by the map text.
-    out.sort(key=lambda x: -round(x[0], 2))
-    return out
+    collected.sort(key=lambda element: -round(element[0], 2))
+    return collected
 
 
-def _blocks(text: str) -> list:
+def _blocks(content: str) -> list:
     """The map's `#`/`##` sections as `(head, body_lines)` pairs."""
-    blocks, head, body = [], "", []
-    for line in text.splitlines():
-        if line.startswith("#") and line.lstrip("#").startswith(" "):
-            if head or body:
-                blocks.append((head, body))
-            head, body = line, []
+    blocks, heading, body_text = [], "", []
+    for text_line in content.splitlines():
+        if text_line.startswith("#") and text_line.lstrip("#").startswith(" "):
+            if heading or body_text:
+                blocks.append((heading, body_text))
+            heading, body_text = text_line, []
         else:
-            body.append(line)
-    blocks.append((head, body))
+            body_text.append(text_line)
+    blocks.append((heading, body_text))
     return blocks
 
 BRIEF_NAME = "framework_map_brief.md"
@@ -699,36 +699,36 @@ def map_text(map_path: str) -> str:
     `ask` that read only the map answered nothing about the code. Reading both
     costs nothing: the brief is a few dozen KB on disk, read once per question.
     """
-    with open(map_path, encoding="utf-8") as fh:
-        text = fh.read()
+    with open(map_path, encoding="utf-8") as handle:
+        content = handle.read()
     brief = os.path.join(os.path.dirname(map_path) or ".", BRIEF_NAME)
     try:
-        with open(brief, encoding="utf-8") as fh:
-            extra = fh.read()
+        with open(brief, encoding="utf-8") as handle:
+            extra = handle.read()
     except OSError:
-        return text
-    have = {h.strip() for h, _ in _blocks(text) if h.startswith("## ")}
+        return content
+    have = {heading_text.strip() for heading_text, _ in _blocks(content) if heading_text.startswith("## ")}
     keep = []
-    for head, body in _blocks(extra):
-        if head.startswith("## ") and head.strip() not in have:
-            keep.append("\n".join([head, *body]))
-    return text if not keep else text.rstrip("\n") + "\n\n" + "\n\n".join(keep) + "\n"
+    for heading, body_text in _blocks(extra):
+        if heading.startswith("## ") and heading.strip() not in have:
+            keep.append("\n".join([heading, *body_text]))
+    return content if not keep else content.rstrip("\n") + "\n\n" + "\n\n".join(keep) + "\n"
 
 
 def map_heads(map_path: str) -> list:
     """The `## ` headings of the map and its brief, in order, without repeats."""
-    return [h.strip() for h, _ in _blocks(map_text(map_path)) if h.startswith("## ")]
+    return [heading.strip() for heading, _ in _blocks(map_text(map_path)) if heading.startswith("## ")]
 
 
 
-def _split_rows(body: list, terms: list) -> tuple:
+def _split_rows(body_text: list, terms: list) -> tuple:
     """This section's rows that mention a term, and how many did not. A bare
     bold subhead — structure, not a row — is neither shown nor counted."""
-    matching, other = _rows_by_match(body, terms)
+    matching, other = _rows_by_match(body_text, terms)
     return matching, len(other)
 
 
-def is_row(line: str) -> bool:
+def is_row(text_line: str) -> bool:
     """Whether one line under a heading is a row a reader asked for.
 
     A blank line is spacing and a bold line is a subhead, so neither counts.
@@ -737,20 +737,20 @@ def is_row(line: str) -> bool:
     the two have to mean the same thing by a row or the second is describing
     a file nobody reads.
     """
-    return bool(line.strip()) and not line.startswith("**")
+    return bool(text_line.strip()) and not text_line.startswith("**")
 
 
-def _rows_by_match(body: list, terms: list) -> tuple:
+def _rows_by_match(body_text: list, terms: list) -> tuple:
     """The same split as `_split_rows`, with the rows that did not match kept
     rather than counted: `more:unmatched:` has to print them."""
     matching, other = [], []
-    for line in body:
-        if not is_row(line):
+    for text_line in body_text:
+        if not is_row(text_line):
             continue
-        if any(t in line.lower() for t in terms):
-            matching.append(line)
+        if any(token_text in text_line.lower() for token_text in terms):
+            matching.append(text_line)
         else:
-            other.append(line)
+            other.append(text_line)
     return matching, other
 
 
@@ -793,23 +793,23 @@ def _tail_line(dropped: int, unmatched: int, sec: str, words: str,
     character the one this printed before scopes existed.
     """
     tail = f":{sfield}" if sfield else ""
-    parts = []
+    pieces = []
     if dropped:
         noun = ("more matching rows" if kind == "rows"
                 else "more rows that do not mention these words")
-        h = f" (more:{kind}:{sec}:{words}:{offset}{tail})" if sec and words else ""
-        parts.append(f"… {dropped} {noun}{h}")
+        heading = f" (more:{kind}:{sec}:{words}:{offset}{tail})" if sec and words else ""
+        pieces.append(f"… {dropped} {noun}{heading}")
     if unmatched:
-        h = (f" (more:unmatched:{sec}:{words}:0{tail})"
+        heading = (f" (more:unmatched:{sec}:{words}:0{tail})"
              if sec and words and not dropped else "")
-        parts.append(f"{unmatched} rows in this section do not mention "
-                     f"these words{h}")
-    if not parts:
+        pieces.append(f"{unmatched} rows in this section do not mention "
+                     f"these words{heading}")
+    if not pieces:
         return ""
-    return "; ".join(parts) if dropped else "… " + parts[0]
+    return "; ".join(pieces) if dropped else "… " + pieces[0]
 
 
-def _rows_chunk(head: str, rows: list, unmatched: int, room: int,
+def _rows_chunk(heading: str, map_rows: list, unmatched: int, room: int,
                 sec: str = "", *, words: str = "", base: int = 0,
                 kind: str = "rows", sfield: str = "") -> tuple:
     """`head` plus as many of `rows` as fit in `room`, grouped by directory,
@@ -840,27 +840,27 @@ def _rows_chunk(head: str, rows: list, unmatched: int, room: int,
     fit and prints a directory head (``- `steps/` ``) that is not a row, so a
     handle counting output lines would skip one row per link of a chain.
     """
-    def tail_for(dropped: int, got: int, *, handles: bool) -> str:
+    def tail_for(dropped: int, received: int, *, handles: bool) -> str:
         # `sfield` rides in the closure, not through `_fit_chunk`: the fitter
         # is shared with `context`, which has no scope, and a tail builder is
         # exactly where the two callers are allowed to differ.
         return _tail_line(dropped, unmatched, sec if handles else "",
-                          words if handles else "", got, kind=kind,
+                          words if handles else "", received, kind=kind,
                           sfield=sfield if handles else "")
 
-    chunk, reached, lines, tail = _fit_chunk(head, rows, room, RESERVE_TAIL,
+    chunk, reached, lines, tail = _fit_chunk(heading, map_rows, room, RESERVE_TAIL,
                                              tail_for, render=_group_dirs, base=base)
     if not lines:
         # This section's head alone would overrun; skip it, not every section
         # after it.
         return "", False, base, True
-    handed = reached >= base + len(rows) or f"more:{kind}:" in tail
+    handed = reached >= base + len(map_rows) or f"more:{kind}:" in tail
     if lines == 1 and not tail:
         return "", True, reached, handed
     return chunk, True, reached, handed
 
 
-def _fit_chunk(head: str, rows: list, room: int, reserve: int, tail_for,
+def _fit_chunk(heading: str, map_rows: list, room: int, reserve: int, tail_for,
                *, render=None, base: int = 0) -> tuple:
     """`head` plus as many of `rows` as fit in `room`, and the tail that says
     what was left out.
@@ -889,18 +889,18 @@ def _fit_chunk(head: str, rows: list, room: int, reserve: int, tail_for,
     defect that shape invites.
     """
     budget = room - reserve
-    if budget <= len(head):
+    if budget <= len(heading):
         return "", base, 0, ""
 
     def build(give: int, *, handles: bool) -> tuple:
-        idx = fit_indices(rows, budget - len(head) - give)
-        got = base + _first_gap(len(rows), idx)
-        kept = [rows[i] for i in idx]
-        body = [head] + (render(kept) if render else kept)
-        line = tail_for(len(rows) - len(idx), got, handles=handles)
-        return "\n".join(body + ([line] if line else [])), got, len(body), line
+        idx = fit_indices(map_rows, budget - len(heading) - give)
+        received = base + _first_gap(len(map_rows), idx)
+        kept = [map_rows[index] for index in idx]
+        body_text = [heading] + (render(kept) if render else kept)
+        text_line = tail_for(len(map_rows) - len(idx), received, handles=handles)
+        return "\n".join(body_text + ([text_line] if text_line else [])), received, len(body_text), text_line
 
-    give, most = 0, budget - len(head)
+    give, most = 0, budget - len(heading)
     chunk, reached, lines, tail = build(0, handles=True)
     for _ in range(4):
         if len(chunk) <= room:
@@ -924,7 +924,7 @@ def _fit_chunk(head: str, rows: list, room: int, reserve: int, tail_for,
     return chunk, reached, lines, tail
 
 
-def _section_answer(head: str, body: list, terms: list, room: int,
+def _section_answer(heading: str, body_text: list, terms: list, room: int,
                     words: str = "", *, scope: dict | None = None) -> tuple:
     """One section's answer: matching rows, grouped by directory, with a tail
     saying what didn't fit or didn't match.
@@ -945,16 +945,16 @@ def _section_answer(head: str, body: list, terms: list, room: int,
     shows at a budget can change with it; which rows the section has does not,
     and neither does the tail's arithmetic.
     """
-    matching, unmatched = _split_rows(body, terms)
+    matching, unmatched = _split_rows(body_text, terms)
     matching = _files_first(matching, scope)
     chunk, attempted, _reached, handed = _rows_chunk(
-        head, matching, unmatched, room,
-        _head_slug(head) if words else "", words=_encode(words) if words else "",
+        heading, matching, unmatched, room,
+        _head_slug(heading) if words else "", words=_encode(words) if words else "",
         kind="rows", sfield=_scope_field(scope))
     return chunk, attempted, handed
 
 
-def callers(map_json_path: str, name: str) -> list:
+def callers(map_json_path: str, symbol_name: str) -> list:
     """Every `<file>:<func>` whose call graph entry mentions `name`.
 
     Reads the two call graphs already written to the map: `call_graph_files`
@@ -968,14 +968,14 @@ def callers(map_json_path: str, name: str) -> list:
     is stripped first, so `callers(m, "charge(")` reads the same as
     `callers(m, "charge")`.
     """
-    m = _call_graphs(map_json_path)
-    return sorted(_calling_keys(m, _bare(name)))
+    map_doc = _call_graphs(map_json_path)
+    return sorted(_calling_keys(map_doc, _bare(symbol_name)))
 
 
-def _bare(name: str) -> str:
+def _bare(symbol_name: str) -> str:
     """A name as the call graphs spell it: `charge(` and `charge` are one."""
-    name = (name or "").strip()
-    return name.removesuffix("(")
+    symbol_name = (symbol_name or "").strip()
+    return symbol_name.removesuffix("(")
 
 
 def _call_graphs(map_json_path: str) -> dict:
@@ -985,13 +985,13 @@ def _call_graphs(map_json_path: str) -> dict:
     open and parse the file for itself.
     """
     try:
-        with open(map_json_path, encoding="utf-8") as fh:
-            return json.load(fh) or {}
+        with open(map_json_path, encoding="utf-8") as handle:
+            return json.load(handle) or {}
     except (OSError, ValueError):
         return {}
 
 
-def _calling_keys(m: dict, target: str) -> set:
+def _calling_keys(map_doc: dict, target: str) -> set:
     """Every `<file>:<func>` key whose call graph entry names `target`.
 
     Both graphs, matched the way each stores its callees: `call_graph_files`
@@ -1003,19 +1003,19 @@ def _calling_keys(m: dict, target: str) -> set:
     lists. Case-sensitive and exact, because these are identifiers as written,
     not prose.
     """
-    out = set()
-    for key, calls in (m.get("call_graph_files") or {}).items():
-        for c in calls:
-            if c.split(" (", 1)[0] == target:
-                out.add(key)
+    collected = set()
+    for lookup_key, calls in (map_doc.get("call_graph_files") or {}).items():
+        for candidate in calls:
+            if candidate.split(" (", 1)[0] == target:
+                collected.add(lookup_key)
                 break
-    for key, calls in (m.get("call_graph") or {}).items():
+    for lookup_key, calls in (map_doc.get("call_graph") or {}).items():
         if target in calls:
-            out.add(key)
-    return out
+            collected.add(lookup_key)
+    return collected
 
 
-def _keys_named(m: dict, target: str) -> list:
+def _keys_named(map_doc: dict, target: str) -> list:
     """The graph keys that define `target`: `<file>:<func>` with that func.
 
     A caller graph is walked by name, because a callee is recorded by name.
@@ -1023,15 +1023,15 @@ def _keys_named(m: dict, target: str) -> list:
     callers of all of them; these keys are what `impact` names when it says
     so.
     """
-    out = set()
+    collected = set()
     for graph in ("call_graph_files", "call_graph"):
-        for key in (m.get(graph) or {}):
-            if key.rsplit(":", 1)[-1] == target:
-                out.add(key)
-    return sorted(out)
+        for lookup_key in (map_doc.get(graph) or {}):
+            if lookup_key.rsplit(":", 1)[-1] == target:
+                collected.add(lookup_key)
+    return sorted(collected)
 
 
-def callees(map_json_path: str, name: str) -> list:
+def callees(map_json_path: str, symbol_name: str) -> list:
     """What the functions named `name` call: the other direction of `callers`.
 
     Reads the same two graphs. `call_graph_files` already carries the file a
@@ -1044,27 +1044,27 @@ def callees(map_json_path: str, name: str) -> list:
     graphs themselves: a call to a function defined in the same file is not
     in them.
     """
-    m = _call_graphs(map_json_path)
-    target = _bare(name)
-    out = set()
+    map_doc = _call_graphs(map_json_path)
+    target = _bare(symbol_name)
+    collected = set()
     for graph in ("call_graph_files", "call_graph"):
-        for key, calls in (m.get(graph) or {}).items():
-            if key.rsplit(":", 1)[-1] == target:
-                out.update(calls)
+        for lookup_key, calls in (map_doc.get(graph) or {}).items():
+            if lookup_key.rsplit(":", 1)[-1] == target:
+                collected.update(calls)
     # A behave step function is in both graphs, so one callee could come back
     # twice: `click_1` from the step graph and `click_1 (checkout.py)` from
     # the cross-file one. The bare spelling is the same fact with the file
     # missing, so it goes when the qualified one is there.
-    qualified = {c.split(" (", 1)[0] for c in out if " (" in c}
-    return sorted(c for c in out if " (" in c or c not in qualified)
+    qualified = {candidate.split(" (", 1)[0] for candidate in collected if " (" in candidate}
+    return sorted(char_item for char_item in collected if " (" in char_item or char_item not in qualified)
 
 
-def callees_line(map_json_path: str, name: str) -> str:
+def callees_line(map_json_path: str, symbol_name: str) -> str:
     """`callees` as one line, so the CLI and the MCP tool answer the same."""
-    hits = callees(map_json_path, name)
+    hits = callees(map_json_path, symbol_name)
     if not hits:
-        return f"{name} calls nothing in the map"
-    return f"{name}: " + ", ".join(hits)
+        return f"{symbol_name} calls nothing in the map"
+    return f"{symbol_name}: " + ", ".join(hits)
 
 
 IMPACT_CAP = 200  # entries one `impact` answer prints, counting the keys a
@@ -1123,7 +1123,7 @@ def _impact_caveat(target: str, depth: int, *, how: bool = False) -> str:
                "rule that placed each of its edges." if how else ""))
 
 
-def _resolutions(m: dict) -> dict:
+def _resolutions(map_doc: dict) -> dict:
     """`{(graph key, callee name): {resolution}}` from the map's `xrefs`.
 
     The graph keys `impact` walks are `<basename>:<func>` and an `xrefs`
@@ -1135,18 +1135,18 @@ def _resolutions(m: dict) -> dict:
     before 1.5.0, and empty where it holds only declarations: either way
     there is no call edge here to name a rule for.
     """
-    rows = m.get("xrefs")
-    if not rows:
+    xrefs = map_doc.get("xrefs")
+    if not xrefs:
         return {}
-    out: dict = {}
-    for row in rows:
-        if row.get("edge") != "calls":
+    collected: dict = {}
+    for map_row in xrefs:
+        if map_row.get("edge") != "calls":
             continue
-        rel, _, func = str(row.get("subject") or "").rpartition(":")
-        key = f"{os.path.basename(rel)}:{func}"
-        out.setdefault((key, row.get("object")), set()).add(
-            row.get("resolution"))
-    return out
+        rel, _, func = str(map_row.get("subject") or "").rpartition(":")
+        lookup_key = f"{os.path.basename(rel)}:{func}"
+        collected.setdefault((lookup_key, map_row.get("object")), set()).add(
+            map_row.get("resolution"))
+    return collected
 
 
 # What a hop through the behave step graph says about itself. That graph
@@ -1156,7 +1156,7 @@ def _resolutions(m: dict) -> dict:
 STEP_GRAPH_HOW = "step_graph"
 
 
-def impact(map_json_path: str, name: str, depth: int = 3) -> str:
+def impact(map_json_path: str, symbol_name: str, depth: int = 3) -> str:
     """The blast radius of `name`: who reaches it, grouped by hop distance.
 
     Hop 1 is exactly what `callers` returns. Hop 2 is who calls those, and
@@ -1183,80 +1183,80 @@ def impact(map_json_path: str, name: str, depth: int = 3) -> str:
     take it from a user (the command line refuses it, the MCP server replies
     -32602); the check here is the library's own.
     """
-    target = _bare(name)
+    target = _bare(symbol_name)
     if not isinstance(depth, int) or isinstance(depth, bool) \
             or depth < 1 or depth > IMPACT_MAX_DEPTH:
         return f"depth must be a whole number from 1 to {IMPACT_MAX_DEPTH}, not {depth!r}"
     if not target:
         return "impact needs a name to walk back from"
-    m = _call_graphs(map_json_path)
+    map_doc = _call_graphs(map_json_path)
     # The rule behind each edge, and the hops it explains. A map with no
     # `xrefs` key says nothing about any edge, and this answer then reads
     # exactly as 1.4.x wrote it.
-    how_by_edge = _resolutions(m)
+    how_by_edge = _resolutions(map_doc)
     how_by_hop: list = []
-    has_rows = bool(m.get("xrefs"))
+    has_rows = bool(map_doc.get("xrefs"))
     caveat = _impact_caveat(target, depth, how=has_rows)
 
     hops, notes, gave = [], [], {}
-    seen_keys = set(_keys_named(m, target))
+    seen_keys = set(_keys_named(map_doc, target))
     seen_names = {target}
     frontier = [target]
     for _hop in range(depth):
         if not frontier:
             break
-        found, by_name = set(), {}
-        for n in frontier:
-            keys = _keys_named(m, n)
-            if len(keys) > 1 and n not in [a[0] for a in notes]:
-                notes.append((n, keys))
-            by_name[n] = _calling_keys(m, n)
-            found |= by_name[n]
-        fresh = sorted(found - seen_keys)
+        matches, by_name = set(), {}
+        for number in frontier:
+            keys = _keys_named(map_doc, number)
+            if len(keys) > 1 and number not in [first_item[0] for first_item in notes]:
+                notes.append((number, keys))
+            by_name[number] = _calling_keys(map_doc, number)
+            matches |= by_name[number]
+        fresh = sorted(matches - seen_keys)
         if not fresh:
             break
-        for n, keys in by_name.items():
+        for number, keys in by_name.items():
             # What this name actually put into the answer, so a note is
             # printed only about a name whose callers a reader can see.
-            gave.setdefault(n, set()).update(keys & set(fresh))
+            gave.setdefault(number, set()).update(keys & set(fresh))
         seen_keys.update(fresh)
         hops.append(fresh)
         # How each of these keys got here: the resolution of the edge from it
         # to the name it was found under, and both of them where one key
         # reaches two names of this hop.
         this_hop: dict = {}
-        for n, keys in by_name.items():
-            for key in keys & set(fresh):
-                this_hop.setdefault(key, set()).update(
-                    how_by_edge.get((key, n)) or {STEP_GRAPH_HOW})
+        for number, keys in by_name.items():
+            for lookup_key in keys & set(fresh):
+                this_hop.setdefault(lookup_key, set()).update(
+                    how_by_edge.get((lookup_key, number)) or {STEP_GRAPH_HOW})
         how_by_hop.append(this_hop)
         frontier = []
-        for key in fresh:
-            n = key.rsplit(":", 1)[-1]
-            if n not in seen_names:
-                seen_names.add(n)
-                frontier.append(n)
+        for lookup_key in fresh:
+            number = lookup_key.rsplit(":", 1)[-1]
+            if number not in seen_names:
+                seen_names.add(number)
+                frontier.append(number)
 
     if not hops:
         return caveat + f"\nnothing in the map calls {target}"
 
     lines, left, room, printed = [caveat], [], IMPACT_CAP, set()
-    for i, hop in enumerate(hops, 1):
+    for index, hop in enumerate(hops, 1):
         shown = hop[:room] if room > 0 else []
         room -= len(shown)
         printed.update(shown)
         if shown:
-            lines.append(f"depth {i}: " + ", ".join(shown))
+            lines.append(f"depth {index}: " + ", ".join(shown))
             if has_rows:
-                how = how_by_hop[i - 1]
+                how = how_by_hop[index - 1]
                 lines.append("how: " + ", ".join(
-                    f"{key} {'/'.join(sorted(how.get(key) or {STEP_GRAPH_HOW}))}"
-                    for key in shown))
+                    f"{lookup_key} {'/'.join(sorted(how.get(lookup_key) or {STEP_GRAPH_HOW}))}"
+                    for lookup_key in shown))
         if len(shown) < len(hop):
-            left.append(f"{len(hop) - len(shown)} more at depth {i}")
+            left.append(f"{len(hop) - len(shown)} more at depth {index}")
     unshown_notes = 0
-    for n, keys in notes:
-        if not (gave.get(n) or set()) & printed:
+    for number, keys in notes:
+        if not (gave.get(number) or set()) & printed:
             continue  # this name contributed nothing the reader can see
         cost = min(len(keys), NOTE_KEYS)
         if cost > room:
@@ -1266,7 +1266,7 @@ def impact(map_json_path: str, name: str, depth: int = 3) -> str:
         named = ", ".join(keys[:NOTE_KEYS])
         if len(keys) > NOTE_KEYS:
             named += f", … and {len(keys) - NOTE_KEYS} more"
-        lines.append(f"note: {len(keys)} files define `{n}` ({named}); "
+        lines.append(f"note: {len(keys)} files define `{number}` ({named}); "
                      "callers of any of them are counted.")
     if unshown_notes:
         left.append(f"{unshown_notes} note{'s' if unshown_notes > 1 else ''} "
@@ -1284,22 +1284,22 @@ def _callers_block(map_path: str, words: str, room: int) -> str:
     """
     json_path = os.path.join(os.path.dirname(map_path) or ".",
                               "framework_map.json")
-    terms, seen = [], set()
-    for w in re.split(r"[\s,]+", words):
-        if len(w) > 1 and w not in seen:
-            seen.add(w)
-            terms.append(w)
-    out = []
-    for t in terms:
-        hits = callers(json_path, t)
+    terms, visited = [], set()
+    for word in re.split(r"[\s,]+", words):
+        if len(word) > 1 and word not in visited:
+            visited.add(word)
+            terms.append(word)
+    collected = []
+    for token_text in terms:
+        hits = callers(json_path, token_text)
         if not hits:
             continue
-        block = f"## Called by `{t}`\n" + "\n".join(f"- {h}" for h in hits)
+        block = f"## Called by `{token_text}`\n" + "\n".join(f"- {heading}" for heading in hits)
         if len(block) + 2 > room:
             continue
-        out.append(block)
+        collected.append(block)
         room -= len(block) + 2
-    return "\n\n".join(out)
+    return "\n\n".join(collected)
 
 
 def _also_matched(def_block: str, section_chunks: list, terms: list, candidates: list) -> str:
@@ -1314,37 +1314,37 @@ def _also_matched(def_block: str, section_chunks: list, terms: list, candidates:
     """
     if not candidates:
         return ""
-    extra, seen = [], set()
+    extra, visited = [], set()
 
     def credit(low):
-        for c in candidates:
-            if c not in seen and c in low:
-                extra.append(c)
-                seen.add(c)
+        for candidate in candidates:
+            if candidate not in visited and candidate in low:
+                extra.append(candidate)
+                visited.add(candidate)
 
     if def_block:
-        for line in def_block.splitlines()[1:]:
-            if line.startswith("…"):
+        for text_line in def_block.splitlines()[1:]:
+            if text_line.startswith("…"):
                 continue
-            m = _DEF_ROW.match(line)
-            if not m:
+            match = _DEF_ROW.match(text_line)
+            if not match:
                 continue
-            name_low = m.group(1).lower()
-            if all(t in name_low for t in terms) or any(t == name_low for t in terms):
+            name_low = match.group(1).lower()
+            if all(item_text in name_low for item_text in terms) or any(text_item == name_low for text_item in terms):
                 continue
             credit(name_low)
     for chunk in section_chunks:
-        for line in chunk.splitlines()[1:]:
-            if line.startswith("…"):
+        for text_line in chunk.splitlines()[1:]:
+            if text_line.startswith("…"):
                 continue
-            low = line.lower()
-            if any(t in low for t in terms):
+            low = text_line.lower()
+            if any(token_text in low for token_text in terms):
                 continue
             credit(low)
     return f"(also matched: {', '.join(extra)})\n\n" if extra else ""
 
 
-def _skipped_line(name: str, offset: int, limit: int) -> str:
+def _skipped_line(symbol_name: str, offset: int, limit: int) -> str:
     """The line that says a section was stepped over, in the longest form
     that fits `limit`.
 
@@ -1355,9 +1355,9 @@ def _skipped_line(name: str, offset: int, limit: int) -> str:
     else in this module, so the forms shorten until one fits and the name is
     the first thing given up.
     """
-    for form in ((f"… {name!r} does not fit in {limit} characters; "
+    for form in ((f"… {symbol_name!r} does not fit in {limit} characters; "
                  "raise the budget to see it"),
-                 f"… {name!r} does not fit in {limit} characters",
+                 f"… {symbol_name!r} does not fit in {limit} characters",
                  f"… section {offset + 1} does not fit in {limit} characters",
                  f"… section {offset + 1} does not fit"):
         if len(form) <= limit:
@@ -1448,29 +1448,29 @@ def _assemble(map_path: str, terms: list, expanded: list, candidates: list,
     pointer to the sections nobody saw is worth more than the row it costs,
     and the row it costs is one the tail's own handle can fetch back.
     """
-    out, section_chunks = [], []
+    collected, section_chunks = [], []
     start = room
     room -= hold
     def_block = _definitions_block(map_path, terms, room, candidates, words,
                                    scope=scope)
     if def_block:
-        out.append(def_block)
+        collected.append(def_block)
         room -= len(def_block) + 2
-    seen = 0
+    visited = 0
     first_unshown = len(scored)
-    for i, (_hits, h, b) in enumerate(scored):
-        chunk, attempted, handed = _section_answer(h, b, expanded, room, words,
+    for index, (_hits, heading, block_text) in enumerate(scored):
+        chunk, attempted, handed = _section_answer(heading, block_text, expanded, room, words,
                                                    scope=scope)
         if attempted:
-            seen += 1
+            visited += 1
         # Where a `more:sections:` handle resumes: the first section this
         # answer could not show, or could not show all of and could not print
         # a handle for. The second kind is printed here as well as pointed at,
         # so a chained walk sees it twice rather than not at all.
         if (not attempted or not handed) and first_unshown == len(scored):
-            first_unshown = i
+            first_unshown = index
         if chunk:
-            out.append(chunk)
+            collected.append(chunk)
             section_chunks.append(chunk)
             room -= len(chunk) + 2
     # `hold` was set aside for the note and the blank line before it, and
@@ -1484,16 +1484,16 @@ def _assemble(map_path: str, terms: list, expanded: list, candidates: list,
         # without the handle for what it cut, and only if the note itself
         # fits: a note that says "more" when there is no more, or that pushes
         # the answer past its limit, is the defect this guards.
-        note = _more_note(room, words, first_unshown, unshown=seen < len(scored),
+        note = _more_note(room, words, first_unshown, unshown=visited < len(scored),
                           sfield=_scope_field(scope))
         if note:
-            out.append(note)
+            collected.append(note)
             room -= len(note) + 2
     cblock = _callers_block(map_path, words, room)
     if cblock:
-        out.append(cblock)
-    return (out, def_block, section_chunks, first_unshown < len(scored), note,
-            seen < len(scored))
+        collected.append(cblock)
+    return (collected, def_block, section_chunks, first_unshown < len(scored), note,
+            visited < len(scored))
 
 
 def ask(map_path: str, words: str, limit: int = 12000, files=()) -> str:
@@ -1517,11 +1517,11 @@ def ask(map_path: str, words: str, limit: int = 12000, files=()) -> str:
     `files` and none of them moved when this was added.
     """
     try:
-        text = map_text(map_path)
+        content = map_text(map_path)
     except OSError as exc:
         return f"no map at {map_path}: {exc}"
 
-    terms = [w.lower() for w in re.split(r"[\s,]+", words) if len(w) > 1]
+    terms = [word.lower() for word in re.split(r"[\s,]+", words) if len(word) > 1]
     if not terms:
         return "ask what?"
     expanded = _expand(terms)
@@ -1530,7 +1530,7 @@ def ask(map_path: str, words: str, limit: int = 12000, files=()) -> str:
     # the largest an "also matched" line could possibly be, reserved from
     # `room` up front so that line never pushes an answer past `limit`.
     # `limit` is a ceiling for everyone who calls `ask()`, this note included.
-    candidates = list(dict.fromkeys(t for t in expanded if t not in terms))
+    candidates = list(dict.fromkeys(token_text for token_text in expanded if token_text not in terms))
     note_room = len(f"(also matched: {', '.join(candidates)})") + 2 if candidates else 0
     # What the named files are, resolved once against the map beside this
     # one. A question asked without `--files` opens no second file and takes
@@ -1542,7 +1542,7 @@ def ask(map_path: str, words: str, limit: int = 12000, files=()) -> str:
     # in the map text for the pointer's section list and for a human
     # reading the brief directly) is dropped here before ranking. Left in,
     # a question that matches both would answer with the same rows twice.
-    blocks = [(h, b) for h, b in _blocks(text) if h.strip() != "## Defined here"]
+    blocks = [(heading, block_text) for heading, block_text in _blocks(content) if heading.strip() != "## Defined here"]
     scored = _rank(blocks, expanded, half)
     if not scored:
         block = _definitions_block(map_path, terms, limit - note_room,
@@ -1560,12 +1560,12 @@ def ask(map_path: str, words: str, limit: int = 12000, files=()) -> str:
         looked = ""
         try:
             with open(os.path.join(os.path.dirname(map_path) or ".",
-                                   "framework_map.json"), encoding="utf-8") as fh:
-                counts = (json.load(fh) or {}).get("indexed") or {}
+                                   "framework_map.json"), encoding="utf-8") as handle:
+                counts = (json.load(handle) or {}).get("indexed") or {}
             if counts:
                 looked = (" indexed: "
-                          + ", ".join(f"{where} {n} files"
-                                      for where, n in sorted(counts.items())))
+                          + ", ".join(f"{where} {number} files"
+                                      for where, number in sorted(counts.items())))
         except (OSError, ValueError):
             pass
         # Facts, not counsel. This is a script — a walk, some patterns, a JSON
@@ -1574,10 +1574,10 @@ def ask(map_path: str, words: str, limit: int = 12000, files=()) -> str:
         # searched and what was found; the conclusion is the reader's.
         return f"no match for {words!r}.{looked}"
 
-    scored.sort(key=lambda x: -round(x[0], 2))  # same rounding as _rank's own sort, so this no-op re-sort cannot undo it
+    scored.sort(key=lambda element: -round(element[0], 2))  # same rounding as _rank's own sort, so this no-op re-sort cannot undo it
     room = limit - note_room
-    args = (map_path, terms, expanded, candidates, words)
-    built = _assemble(*args, scored=scored, room=room, hold=0, scope=scope)
+    arguments = (map_path, terms, expanded, candidates, words)
+    built = _assemble(*arguments, scored=scored, room=room, hold=0, scope=scope)
     if built[3] and "more:sections:" not in built[4]:
         # A section went unshown and the note that says so did not fit, or fit
         # only in the form that cannot say where to look. Buy it back with
@@ -1597,7 +1597,7 @@ def ask(map_path: str, words: str, limit: int = 12000, files=()) -> str:
             if built[4] and ("more:sections:" in built[4]
                              or "more:sections:" not in form):
                 break
-            retry = _assemble(*args, scored=scored, room=room, hold=len(form) + 2, scope=scope)
+            retry = _assemble(*arguments, scored=scored, room=room, hold=len(form) + 2, scope=scope)
             if not retry[4] or ("more:sections:" in form
                                 and "more:sections:" not in retry[4]):
                 continue
@@ -1605,8 +1605,8 @@ def ask(map_path: str, words: str, limit: int = 12000, files=()) -> str:
                     and (retry[1] or not built[1])):
                 built = retry
                 break
-    out, def_block, section_chunks = built[0], built[1], built[2]
-    answer = "\n\n".join(out)
+    collected, def_block, section_chunks = built[0], built[1], built[2]
+    answer = "\n\n".join(collected)
     return _also_matched(def_block, section_chunks, terms, candidates) + answer
 
 
@@ -1629,21 +1629,21 @@ def _handle_words(field: str) -> tuple:
     printed it.
     """
     words = _decode(field)
-    terms = [w.lower() for w in re.split(r"[\s,]+", words) if len(w) > 1]
+    terms = [word.lower() for word in re.split(r"[\s,]+", words) if len(word) > 1]
     if not terms:
         return words, [], [], []
     expanded = _expand(terms)
-    candidates = [t for t in expanded if t not in terms]
+    candidates = [token_text for token_text in expanded if token_text not in terms]
     return words, terms, expanded, candidates
 
 
 def _ranked(map_path: str, expanded: list, terms: list) -> list:
     """The map's sections that mention these words, best first: `ask()`'s own
     ranking, recomputed from the file on disk."""
-    text = map_text(map_path)
-    blocks = [(h, b) for h, b in _blocks(text) if h.strip() != "## Defined here"]
+    content = map_text(map_path)
+    blocks = [(heading, block_text) for heading, block_text in _blocks(content) if heading.strip() != "## Defined here"]
     scored = _rank(blocks, expanded, set(expanded) - set(terms))
-    scored.sort(key=lambda x: -round(x[0], 2))
+    scored.sort(key=lambda element: -round(element[0], 2))
     return scored
 
 
@@ -1677,9 +1677,9 @@ def more(map_path: str, handle: str, limit: int = 4000) -> str:
     handle = (handle or "").strip()
     if not handle.startswith(HANDLE_PREFIX):
         return _stale(f"{handle!r} is not a handle; they start with 'more:'")
-    parts = handle[len(HANDLE_PREFIX):].split(":")
-    kind = parts[0] if parts else ""
-    fields = parts[1:]
+    pieces = handle[len(HANDLE_PREFIX):].split(":")
+    kind = pieces[0] if pieces else ""
+    fields = pieces[1:]
     widths = {"rows": 3, "unmatched": 3, "defs": 2, "sections": 2, "find": 2,
               "at": 2, "ctx": 3, "aff": 4}
     # The graph answers say how wide their own handles are, so an answer
@@ -1745,8 +1745,8 @@ def more(map_path: str, handle: str, limit: int = 4000) -> str:
             return _stale(f"the {block} block for {named!r} is {len(lines)} "
                           f"line{'' if len(lines) == 1 else 's'} long, and "
                           f"this handle asks for line {offset + 1} of it")
-        def ctx_handle(got: int) -> str:
-            return f"more:ctx:{block}:{fields[1]}:{got}"
+        def ctx_handle(received: int) -> str:
+            return f"more:ctx:{block}:{fields[1]}:{received}"
 
         chunk, reached = _context_chunk(CONTEXT_HEADS[block], lines[offset:],
                                         limit, block, fields[1], base=offset)
@@ -1765,30 +1765,30 @@ def more(map_path: str, handle: str, limit: int = 4000) -> str:
             return _stale(f"{block!r} is not an affected block; they are "
                           + ", ".join(AFFECTED_NAMES + AFFECTED_FORMATS))
         try:
-            named = [f for f in _decode(fields[1]).split(",") if f]
+            named = [file_path for file_path in _decode(fields[1]).split(",") if file_path]
         except ValueError as exc:
             return _stale(f"{fields[1]!r} is not a file list this wrote: {exc}")
         try:
             walked = int(fields[2])
         except ValueError:
             return _stale(f"{fields[2]!r} is not a depth")
-        result = affected(load_map(os.path.dirname(map_path) or "."), named,
+        outcome = affected(load_map(os.path.dirname(map_path) or "."), named,
                           walked)
-        lines = block_lines(result, block)
+        lines = block_lines(outcome, block)
         if offset >= len(lines):
             return _stale(f"the {block} block for {', '.join(named)} is "
                           f"{len(lines)} line{'' if len(lines) == 1 else 's'} "
                           f"long, and this handle asks for line {offset + 1} "
                           "of it")
-        head = (format_head(result, block) if block in AFFECTED_FORMATS
+        heading = (format_head(outcome, block) if block in AFFECTED_FORMATS
                 else AFFECTED_HEADS[block])
-        def aff_handle(got: int) -> str:
-            return f"more:aff:{block}:{fields[1]}:{walked}:{got}"
+        def aff_handle(obtained: int) -> str:
+            return f"more:aff:{block}:{fields[1]}:{walked}:{obtained}"
 
-        chunk, reached = _block_chunk(head, lines[offset:], limit, aff_handle,
+        chunk, reached = _block_chunk(heading, lines[offset:], limit, aff_handle,
                                       offset)
         if reached == offset:
-            return _cut_row(head, lines[offset], limit, aff_handle, offset,
+            return _cut_row(heading, lines[offset], limit, aff_handle, offset,
                             total=len(lines)) or chunk
         return chunk
 
@@ -1816,19 +1816,19 @@ def more(map_path: str, handle: str, limit: int = 4000) -> str:
         return _stale(f"{words!r} holds no word to ask about")
 
     if kind == "defs":
-        rows = _files_first(definitions_for(map_path, terms, candidates, cap=0),
+        map_rows = _files_first(definitions_for(map_path, terms, candidates, cap=0),
                             scope)
-        if offset >= len(rows):
-            return _stale(f"{len(rows)} names in this map hold {words!r}, "
+        if offset >= len(map_rows):
+            return _stale(f"{len(map_rows)} names in this map hold {words!r}, "
                           f"and this handle asks for number {offset + 1}")
-        block, reached = _defined_here(rows[offset:], limit, words, offset,
+        block, reached = _defined_here(map_rows[offset:], limit, words, offset,
                                        sfield)
         if reached == offset:
             scoped = f":{sfield}" if sfield else ""
             return _cut_row(
-                "## Defined here", rows[offset], limit,
+                "## Defined here", map_rows[offset], limit,
                 lambda got: f"more:defs:{_encode(words)}:{got}{scoped}",
-                offset, total=len(rows)) or block
+                offset, total=len(map_rows)) or block
         return block
 
     try:
@@ -1852,17 +1852,17 @@ def more(map_path: str, handle: str, limit: int = 4000) -> str:
         hold = len(f"… more sections match; ask for something narrower, or "
                    f"more:sections:{_encode(words)}:{len(scored)}"
                    f"{':' + sfield if sfield else ''}") + 2
-        out, room, reached = [], limit - hold, offset
-        for i, (_hits, h, b) in enumerate(scored[offset:], offset):
-            chunk, attempted, handed = _section_answer(h, b, expanded, room,
+        collected, room, reached = [], limit - hold, offset
+        for index, (_hits, heading_text, block_text) in enumerate(scored[offset:], offset):
+            chunk, attempted, handed = _section_answer(heading_text, block_text, expanded, room,
                                                        words, scope=scope)
             if not attempted:
                 break
-            if chunk and not handed and i > offset:
+            if chunk and not handed and index > offset:
                 break  # leave this whole section to the next call, with room
-            reached = i + 1
+            reached = index + 1
             if chunk:
-                out.append(chunk)
+                collected.append(chunk)
                 room -= len(chunk) + 2
         if reached == offset:
             # A section whose head alone overruns. The unit this chain
@@ -1870,9 +1870,9 @@ def more(map_path: str, handle: str, limit: int = 4000) -> str:
             # cut to fit; what matters is the same, that the chain advances,
             # so this names the section it stepped over and hands on a handle
             # past it. Refusing here put every section after it out of reach.
-            name = scored[offset][1].lstrip("#").strip()
-            line = _skipped_line(name, offset, limit)
-            if not line:
+            symbol_name = scored[offset][1].lstrip("#").strip()
+            text_line = _skipped_line(symbol_name, offset, limit)
+            if not text_line:
                 # Below about thirty characters there is no sentence to say
                 # this in. `_block_chunk` returns nothing in the same corner
                 # rather than overrunning to explain itself.
@@ -1885,39 +1885,39 @@ def more(map_path: str, handle: str, limit: int = 4000) -> str:
             # the normal path below has as `reached < len(scored)`; without
             # it the last section printed a handle for an offset one past
             # the end, and following it was refused.
-            note = (_more_note(limit - len(line) - 1, words, offset + 1, unshown=True,
+            note = (_more_note(limit - len(text_line) - 1, words, offset + 1, unshown=True,
                                sfield=sfield)
                     if offset + 1 < len(scored) else "")
-            return "\n".join([line] + ([note.strip()] if note else []))
+            return "\n".join([text_line] + ([note.strip()] if note else []))
         room += hold
         if reached < len(scored):
             note = _more_note(room, words, reached, unshown=True, sfield=sfield)
             if note:
-                out.append(note)
-        return "\n\n".join(out) or (
+                collected.append(note)
+        return "\n\n".join(collected) or (
             f"sections {offset + 1} to {reached} of {len(scored)} hold no row "
             f"that mentions {words!r}")
 
-    for _hits, h, b in scored:
-        if _head_slug(h) != fields[0]:
+    for _hits, heading_text, block_text in scored:
+        if _head_slug(heading_text) != fields[0]:
             continue
-        matching, other = _rows_by_match(b, expanded)
-        rows = _files_first(matching if kind == "rows" else other, scope)
+        matching, other = _rows_by_match(block_text, expanded)
+        map_rows = _files_first(matching if kind == "rows" else other, scope)
         what = "matching rows" if kind == "rows" else "rows that do not mention it"
-        if offset >= len(rows):
-            return _stale(f"{h.lstrip('#').strip()!r} has {len(rows)} "
+        if offset >= len(map_rows):
+            return _stale(f"{heading_text.lstrip('#').strip()!r} has {len(map_rows)} "
                           f"{what} for {words!r}, and this handle asks for "
                           f"number {offset + 1}")
         chunk, _attempted, reached, _handed = _rows_chunk(
-            h, rows[offset:], 0, limit, fields[0], words=_encode(words), base=offset, kind=kind,
+            heading_text, map_rows[offset:], 0, limit, fields[0], words=_encode(words), base=offset, kind=kind,
             sfield=sfield)
         if reached == offset:
             scoped = f":{sfield}" if sfield else ""
             return _cut_row(
-                h, rows[offset], limit,
-                lambda got, scoped=scoped: (f"more:{kind}:{fields[0]}:{_encode(words)}:"
-                             f"{got}{scoped}"),
-                offset, total=len(rows)) or chunk
+                heading_text, map_rows[offset], limit,
+                lambda fetched, scoped=scoped: (f"more:{kind}:{fields[0]}:{_encode(words)}:"
+                             f"{fetched}{scoped}"),
+                offset, total=len(map_rows)) or chunk
         return chunk
     return _stale(f"no section called {fields[0]!r} mentions {words!r}")
 
@@ -1937,7 +1937,7 @@ def log_answer(out_dir: str, tool: str, words: str, answer: str, room: int) -> N
     """
     if not LOG_ANSWERS:
         return
-    row = {
+    map_row = {
         "ts": datetime.now(UTC).isoformat(timespec="seconds"),
         "tool": tool,
         "words": words,
@@ -1946,8 +1946,8 @@ def log_answer(out_dir: str, tool: str, words: str, answer: str, room: int) -> N
         "room": room,
     }
     try:
-        with open(os.path.join(out_dir, LOG_NAME), "a", encoding="utf-8") as fh:
-            fh.write(json.dumps(row) + "\n")
+        with open(os.path.join(out_dir, LOG_NAME), "a", encoding="utf-8") as handle:
+            handle.write(json.dumps(map_row) + "\n")
     except OSError:
         pass
 
@@ -1985,21 +1985,21 @@ def definitions_for(map_path: str, terms: list[str],
     """
     path = os.path.join(os.path.dirname(map_path) or ".", "framework_map.json")
     try:
-        with open(path, encoding="utf-8") as fh:
-            defs = (json.load(fh) or {}).get("definitions") or {}
+        with open(path, encoding="utf-8") as handle:
+            defs = (json.load(handle) or {}).get("definitions") or {}
     except (OSError, ValueError):
         return []
     extra = extra or []
     literal, expansion = [], []
-    for name, where in defs.items():
-        row = f"- `{name}` — {where}"
-        found = _name_matches(name, terms, extra)
-        if found == "literal":
-            literal.append(row)
-        elif found == "expansion":
-            expansion.append(row)
-    rows = sorted(literal) + sorted(expansion)
-    return rows[:cap] if cap else rows
+    for symbol_name, where in defs.items():
+        map_row = f"- `{symbol_name}` — {where}"
+        matches = _name_matches(symbol_name, terms, extra)
+        if matches == "literal":
+            literal.append(map_row)
+        elif matches == "expansion":
+            expansion.append(map_row)
+    map_rows = sorted(literal) + sorted(expansion)
+    return map_rows[:cap] if cap else map_rows
 
 
 # The name this was called before it was admitted to be public, kept so a
@@ -2008,17 +2008,17 @@ def definitions_for(map_path: str, terms: list[str],
 _definitions_for = definitions_for
 
 
-def _name_matches(name: str, terms: list, extra: list) -> str:
+def _name_matches(symbol_name: str, terms: list, extra: list) -> str:
     """`"literal"`, `"expansion"` or `""` for one name against a question.
 
     The rule `definitions_for` has always used, named so `spans_for` answers
     the same question about the same names: the two differ in what they print
     about a name, never in which names they print.
     """
-    low = name.lower()
-    if terms and (all(t in low for t in terms) or any(t == low for t in terms)):
+    low = symbol_name.lower()
+    if terms and (all(item_text in low for item_text in terms) or any(text_item == low for text_item in terms)):
         return "literal"
-    if any(t in low for t in extra):
+    if any(token_text in low for token_text in extra):
         return "expansion"
     return ""
 
@@ -2036,7 +2036,7 @@ def _site(site: dict) -> str:
             f"{end if end is not None else '?'} ({site.get('kind') or 'name'})")
 
 
-def file_list(value: "str | list[str] | tuple[str, ...] | None", read_stdin=None) -> list:
+def file_list(entry_value: "str | list[str] | tuple[str, ...] | None", read_stdin=None) -> list:
     """The files a `--files` value or an MCP `files` argument names.
 
     A comma or newline separated list, or `-` for a newline list on stdin,
@@ -2045,21 +2045,21 @@ def file_list(value: "str | list[str] | tuple[str, ...] | None", read_stdin=None
     the order is kept: it is a set, and printing it back in the order it was
     given is what makes an error message recognisable.
     """
-    if value is None:
+    if entry_value is None:
         return []
-    if isinstance(value, (list, tuple)):
-        given = [str(x) for x in value]
-    elif value.strip() == "-":
+    if isinstance(entry_value, (list, tuple)):
+        given = [str(element) for element in entry_value]
+    elif entry_value.strip() == "-":
         given = (read_stdin() if read_stdin else "").splitlines()
     else:
-        given = [value]
-    out = []
+        given = [entry_value]
+    collected = []
     for chunk in given:
         for raw_part in re.split(r"[,\n]", chunk):
-            part = raw_part.strip()
-            if part and part not in out:
-                out.append(part)
-    return out
+            piece = raw_part.strip()
+            if piece and piece not in collected:
+                collected.append(piece)
+    return collected
 
 
 def unknown_files(map_path: str, files) -> list:
@@ -2101,18 +2101,18 @@ def rank_lines(map_path: str, files=(), words=(), limit: int = RANK_LIMIT) -> st
     """
     if isinstance(words, str):
         words = [words]
-    words = [w for part in (words or ()) for w in re.split(r"[\s,]+", str(part)) if w]
+    words = [word for piece in (words or ()) for word in re.split(r"[\s,]+", str(piece)) if word]
     path = os.path.join(os.path.dirname(map_path) or ".", "framework_map.json")
     try:
-        with open(path, encoding="utf-8") as fh:
-            data = json.load(fh) or {}
+        with open(path, encoding="utf-8") as handle:
+            payload = json.load(handle) or {}
     except (OSError, ValueError) as exc:
         return f"no map at {path}: {exc}"
-    rows = _rank_graph.rows(data, files=files, words=words, limit=limit)
-    if not rows:
+    map_rows = _rank_graph.rows(payload, files=files, words=words, limit=limit)
+    if not map_rows:
         return "nothing to rank: the map declares no name any file references"
-    return "\n".join(f"{row['score']:.9f} {row['name']} "
-                     f"{row['file']}:{row['line']}" for row in rows)
+    return "\n".join(f"{map_row['score']:.9f} {map_row['name']} "
+                     f"{map_row['file']}:{map_row['line']}" for map_row in map_rows)
 
 
 def spans_for(map_path: str, terms: list[str], extra: list[str] | None = None,
@@ -2131,24 +2131,24 @@ def spans_for(map_path: str, terms: list[str], extra: list[str] | None = None,
     """
     path = os.path.join(os.path.dirname(map_path) or ".", "framework_map.json")
     try:
-        with open(path, encoding="utf-8") as fh:
-            doc = json.load(fh) or {}
+        with open(path, encoding="utf-8") as handle:
+            document = json.load(handle) or {}
     except (OSError, ValueError):
         return []
-    spans = doc.get("spans")
+    spans = document.get("spans")
     if not spans:
         return definitions_for(map_path, terms, extra, cap)
     extra = extra or []
     literal, expansion = [], []
-    for name, sites in spans.items():
-        row = f"{name}: " + ", ".join(_site(s) for s in sites)
-        found = _name_matches(name, terms, extra)
-        if found == "literal":
-            literal.append(row)
-        elif found == "expansion":
-            expansion.append(row)
-    rows = sorted(literal) + sorted(expansion)
-    return rows[:cap] if cap else rows
+    for symbol_name, sites in spans.items():
+        map_row = f"{symbol_name}: " + ", ".join(_site(string_item) for string_item in sites)
+        matches = _name_matches(symbol_name, terms, extra)
+        if matches == "literal":
+            literal.append(map_row)
+        elif matches == "expansion":
+            expansion.append(map_row)
+    map_rows = sorted(literal) + sorted(expansion)
+    return map_rows[:cap] if cap else map_rows
 
 
 # What `--at` and the MCP `at` tool print at, in characters: the same budget
@@ -2158,18 +2158,18 @@ AT_BUDGET = 12000
 
 def _at_target(target: str) -> tuple:
     """`(file, line)` from `FILE:LINE`, or `(None, complaint)`."""
-    text = (target or "").strip()
-    file, sep, number = text.rpartition(":")
+    content = (target or "").strip()
+    file, sep, number = content.rpartition(":")
     if not sep or not file:
-        return None, (f"{text!r} is not a place: give me FILE:LINE, the file "
+        return None, (f"{content!r} is not a place: give me FILE:LINE, the file "
                       "and line a stack trace names")
     try:
-        line = int(number)
+        text_line = int(number)
     except ValueError:
         return None, f"{number!r} is not a line number"
-    if line < 1:
+    if text_line < 1:
         return None, "a line number starts at 1"
-    return (file, line), ""
+    return (file, text_line), ""
 
 
 def _at_files(paths, wanted: str) -> list:
@@ -2187,14 +2187,14 @@ def _at_files(paths, wanted: str) -> list:
     rest, rather than picking one silently.
     """
     paths = sorted(paths)
-    exact = [p for p in paths if p == wanted]
+    exact = [path_item for path_item in paths if path_item == wanted]
     if exact:
         return exact
-    suffix = [p for p in paths if p.endswith(("/" + wanted, os.sep + wanted))]
+    suffix = [piece for piece in paths if piece.endswith(("/" + wanted, os.sep + wanted))]
     if suffix:
         return suffix
     base = os.path.basename(wanted)
-    return [p for p in paths if os.path.basename(p) == base]
+    return [path_text for path_text in paths if os.path.basename(path_text) == base]
 
 
 def at(map_path: str, target: str, limit: int = AT_BUDGET,
@@ -2220,54 +2220,54 @@ def at(map_path: str, target: str, limit: int = AT_BUDGET,
     where, complaint = _at_target(target)
     if where is None:
         return complaint
-    wanted, line = where
+    wanted, text_line = where
     path = os.path.join(os.path.dirname(map_path) or ".", "framework_map.json")
     try:
-        with open(path, encoding="utf-8") as fh:
-            doc = json.load(fh) or {}
+        with open(path, encoding="utf-8") as file_handle:
+            document = json.load(file_handle) or {}
     except (OSError, ValueError) as exc:
         return f"no map at {path}: {exc}"
     # `"spans" not in doc`, not `not spans`: a 1.5.0 map of a tree that
     # declares nothing holds an empty index, and telling its reader the map is
     # from an older release would send them to rebuild something that is
     # already current.
-    if "spans" not in doc:
+    if "spans" not in document:
         return ("this map has no spans index: it was built by a version "
                 "before 1.5.0, which recorded one line per name and no end. "
                 "Rebuild with --force: a build skips a tree that has not "
                 "moved, so an upgrade alone does not add the key")
-    spans = doc.get("spans") or {}
-    indexed = source.paths(doc)
-    files = _at_files(set(indexed) | {s["file"] for rows in spans.values()
-                                      for s in rows}, wanted)
+    spans = document.get("spans") or {}
+    indexed = source.paths(document)
+    files = _at_files(set(indexed) | {text_s["file"] for row_items in spans.values()
+                                      for text_s in row_items}, wanted)
     if not files:
         return (f"no file in this map is called {wanted!r}; "
                 f"{len(indexed)} files were indexed")
     here = [(site["file"], site["start"], site.get("end"),
-             site.get("kind") or "name", name)
-            for name, rows in spans.items()
-            for site in rows
+             site.get("kind") or "name", symbol_name)
+            for symbol_name, map_rows in spans.items()
+            for site in map_rows
             if site.get("file") in files]
     if not here:
-        return (f"no definition encloses {wanted}:{line} "
+        return (f"no definition encloses {wanted}:{text_line} "
                 f"(nothing in this map is declared in {', '.join(files)})")
     # Innermost first: the deepest declaration that still contains the line,
     # then the tightest of those, then by name, so the answer to one question
     # is one definition and the same one every time.
-    holding = sorted((s for s in here
-                      if s[2] is not None and s[1] <= line <= s[2]),
+    holding = sorted((section for section in here
+                      if section[2] is not None and section[1] <= text_line <= section[2]),
                      key=lambda s: (-s[1], s[2], s[4], s[0]))
     if not holding:
-        near = sorted(here, key=lambda s: (abs(s[1] - line), s[1] > line,
+        near = sorted(here, key=lambda s: (abs(s[1] - text_line), s[1] > text_line,
                                             s[0], s[1], s[4]))[:3]
-        answer = (f"no definition encloses {wanted}:{line} (nearest: "
-                  + ", ".join(f"{s[4]} " + _site({"file": s[0], "start": s[1],
-                                                  "end": s[2], "kind": s[3]})
-                              for s in near) + ")")
+        answer = (f"no definition encloses {wanted}:{text_line} (nearest: "
+                  + ", ".join(f"{string_item[4]} " + _site({"file": string_item[0], "start": string_item[1],
+                                                  "end": string_item[2], "kind": string_item[3]})
+                              for string_item in near) + ")")
         # A declaration that starts above the line and ends nobody knows where
         # may well be the one the line is in. Saying only "nothing encloses it"
         # would report a bound of this index as a fact about the code.
-        if any(s[2] is None and s[1] <= line for s in here):
+        if any(s[2] is None and s[1] <= text_line for s in here):
             answer += ("; an end of ? is a declaration this map could not "
                        "measure, so one of them may be the one you are in")
         return answer
@@ -2276,22 +2276,22 @@ def at(map_path: str, target: str, limit: int = AT_BUDGET,
     # picked one silently would be the map choosing, which is the thing it
     # says out loud everywhere else.
     also = sorted({s[0] for s in holding})
-    file, start, end, kind, name = next(s for s in holding if s[0] == also[0])
-    body = source.body(doc, file)[start - 1:end]
-    if not body:
-        return (f"{file}:{start}-{end} {name} ({kind}), and there is no text "
+    file, start, end, kind, symbol_name = next(s for s in holding if s[0] == also[0])
+    body_text = source.body(document, file)[start - 1:end]
+    if not body_text:
+        return (f"{file}:{start}-{end} {symbol_name} ({kind}), and there is no text "
                 "to read for that file")
-    head = f"{file}:{start}-{end} {name} ({kind})"
+    heading = f"{file}:{start}-{end} {symbol_name} ({kind})"
     if len(also) > 1:
-        head += (f" ({wanted} also matches "
-                 + ", ".join(f for f in also if f != file)
+        heading += (f" ({wanted} also matches "
+                 + ", ".join(file_path for file_path in also if file_path != file)
                  + "; this is the first in path order)")
-    if offset >= len(body):
-        return _stale(f"{name} is {len(body)} lines long, and this handle asks "
+    if offset >= len(body_text):
+        return _stale(f"{symbol_name} is {len(body_text)} lines long, and this handle asks "
                       f"for line {offset + 1} of it")
 
-    rest = body[offset:]
-    most = len(rest)
+    remainder = body_text[offset:]
+    most = len(remainder)
     field = _encode(target)
 
     def tail(count: int, *, handle: bool) -> str:
@@ -2302,7 +2302,7 @@ def at(map_path: str, target: str, limit: int = AT_BUDGET,
         return f"\n… {left} more lines{with_handle}"
 
     def block(count: int, *, handle: bool) -> str:
-        return "\n".join([head, *rest[:count]]) + tail(count, handle=handle)
+        return "\n".join([heading, *remainder[:count]]) + tail(count, handle=handle)
 
     # How long the block would be, without building it. `at` is asked about a
     # definition, and a definition can be eleven thousand lines: joining the
@@ -2310,10 +2310,10 @@ def at(map_path: str, target: str, limit: int = AT_BUDGET,
     # 0.06 for every other lookup this tool answers. The lengths are a running
     # sum, the count is found by bisection over it, and the text is joined
     # once, at the end.
-    grown = list(accumulate((len(row) + 1 for row in rest), initial=0))
+    grown = list(accumulate((len(map_row) + 1 for map_row in remainder), initial=0))
 
     def size(count: int, *, handle: bool) -> int:
-        return len(head) + grown[count] + len(tail(count, handle=handle))
+        return len(heading) + grown[count] + len(tail(count, handle=handle))
 
     for handle in (True, False):
         # A handle only where at least one line came back: a tail pointing at
@@ -2334,7 +2334,7 @@ def at(map_path: str, target: str, limit: int = AT_BUDGET,
             low -= 1
         if size(low, handle=handle) <= limit:
             return block(low, handle=handle)
-    return head
+    return heading
 
 
 # What `--context` and the MCP `context` tool print at, in characters: the
@@ -2379,7 +2379,7 @@ CONTEXT_BLOCKS = (
     ("impact", "## Impact", 20),
 )
 CONTEXT_NAMES = tuple(block for block, _head, _pct in CONTEXT_BLOCKS)
-CONTEXT_HEADS = {block: head for block, head, _pct in CONTEXT_BLOCKS}
+CONTEXT_HEADS = {block: heading for block, heading, _pct in CONTEXT_BLOCKS}
 
 # A directory head `_group_dirs` wrote (``- `steps/` ``) and the rows it owns.
 _GROUPED_HEAD = re.compile(r"^- `([^`]*/)`$")
@@ -2400,22 +2400,22 @@ def _ungroup_dirs(lines: list) -> list:
     Measured on the suite fixture at 1500 characters: seventeen names lost a
     row exactly this way, and none of them after this.
     """
-    out, directory = [], None
-    for line in lines:
-        head = _GROUPED_HEAD.match(line)
-        if head:
-            directory = head.group(1)
+    collected, directory = [], None
+    for text_line in lines:
+        heading = _GROUPED_HEAD.match(text_line)
+        if heading:
+            directory = heading.group(1)
             continue
-        row = _GROUPED_ROW.match(line) if directory else None
-        if row:
-            out.append(f"- `{directory}{row.group(1)}`{row.group(2)}")
+        map_row = _GROUPED_ROW.match(text_line) if directory else None
+        if map_row:
+            collected.append(f"- `{directory}{map_row.group(1)}`{map_row.group(2)}")
             continue
         directory = None
-        out.append(line)
-    return out
+        collected.append(text_line)
+    return collected
 
 
-def _context_lines(map_path: str, block: str, name: str, limit: int) -> list:
+def _context_lines(map_path: str, block: str, symbol_name: str, limit: int) -> list:
     """One block's whole answer, as lines, before it is cut to its share.
 
     Each block is what the tool of that name returns for this name, and
@@ -2436,30 +2436,30 @@ def _context_lines(map_path: str, block: str, name: str, limit: int) -> list:
     json_path = os.path.join(os.path.dirname(map_path) or ".",
                              "framework_map.json")
     if block == "spans":
-        rows = spans_for(map_path, [name.lower()], cap=0)
+        map_rows = spans_for(map_path, [symbol_name.lower()], cap=0)
         # A map built before 1.5.0 has no `spans` key, and `spans_for` answers
         # it out of `definitions`, whose rows are bullets already. Prefixing
         # those a second time opened every row of the block with two bullets
         # and a space, which is the first thing a reader sees in the window
         # between installing this release and the first `--force` rebuild.
-        return [r if r.startswith("- ") else f"- {r}" for r in rows] or \
-            [f"no declaration of {name!r} in the map"]
+        return [outcome if outcome.startswith("- ") else f"- {outcome}" for outcome in map_rows] or \
+            [f"no declaration of {symbol_name!r} in the map"]
     if block == "ask":
         # Without its blank lines, and with the directory grouping undone. A
         # blank line is not a row, and this block is cut by whole rows: left
         # in, they cost nothing to fit and so always fit, and a block small
         # enough to hold two of them and nothing else came back as two blank
         # lines under a head.
-        return _ungroup_dirs([line for line
-                              in ask(map_path, name, limit).splitlines()
-                              if line.strip()])
+        return _ungroup_dirs([text_line for text_line
+                              in ask(map_path, symbol_name, limit).splitlines()
+                              if text_line.strip()])
     if block == "callers":
-        hits = callers(json_path, name)
-        return [f"- {h}" for h in hits] or [f"nothing in the map calls {name}"]
+        hits = callers(json_path, symbol_name)
+        return [f"- {heading}" for heading in hits] or [f"nothing in the map calls {symbol_name}"]
     if block == "callees":
-        hits = callees(json_path, name)
-        return [f"- {h}" for h in hits] or [f"{name} calls nothing in the map"]
-    return impact(json_path, name, CONTEXT_DEPTH).splitlines()
+        hits = callees(json_path, symbol_name)
+        return [f"- {heading_text}" for heading_text in hits] or [f"{symbol_name} calls nothing in the map"]
+    return impact(json_path, symbol_name, CONTEXT_DEPTH).splitlines()
 
 
 # What a row too long for the budget is marked with when it is cut, and the
@@ -2469,7 +2469,7 @@ def _context_lines(map_path: str, block: str, name: str, limit: int) -> list:
 ROW_CUT = "… (row cut to fit; {} of {} characters)"
 
 
-def _cut_row(head: str, row: str, room: int, handle_at, offset: int,
+def _cut_row(heading: str, map_row: str, room: int, handle_at, offset: int,
              *, total: int) -> str:
     """The one row at `offset`, cut to `room`, with the marker and a handle
     past it.
@@ -2510,24 +2510,24 @@ def _cut_row(head: str, row: str, room: int, handle_at, offset: int,
     tails.append("")
     for tail in tails:
         for head_too in (True, False):
-            above = f"{head}\n" if head_too and head else ""
+            above = f"{heading}\n" if head_too and heading else ""
             below = f"\n{tail}" if tail else ""
-            mark = ROW_CUT.format(len(row), len(row))
+            mark = ROW_CUT.format(len(map_row), len(map_row))
             fits = room - len(above) - len(below) - len(mark)
             if fits >= 1:
-                cut = row[:fits]
-                return above + cut + ROW_CUT.format(len(cut), len(row)) + below
+                cut = map_row[:fits]
+                return above + cut + ROW_CUT.format(len(cut), len(map_row)) + below
     return ""
 
 
-def _context_chunk(head: str, lines: list, room: int, block: str,
+def _context_chunk(heading: str, lines: list, room: int, block: str,
                    field: str, *, base: int) -> tuple:
     """One `context` block, cut to `room`, with its `more:ctx:` handle."""
-    return _block_chunk(head, lines, room,
-                        lambda got: f"more:ctx:{block}:{field}:{got}", base)
+    return _block_chunk(heading, lines, room,
+                        lambda received: f"more:ctx:{block}:{field}:{received}", base)
 
 
-def _block_chunk(head: str, lines: list, room: int, handle_at, base: int) -> tuple:
+def _block_chunk(heading: str, lines: list, room: int, handle_at, base: int) -> tuple:
     """`head` plus as many of `lines` as fit in `room`, with the tail that
     says how many are left and the handle that fetches them.
 
@@ -2549,12 +2549,12 @@ def _block_chunk(head: str, lines: list, room: int, handle_at, base: int) -> tup
     and `affected` a `more:aff:`. Everything else about the cut, the tail and
     the floor below is the same for both, so both are the same code.
     """
-    def tail_for(left: int, got: int, *, handles: bool) -> str:
+    def tail_for(left: int, received: int, *, handles: bool) -> str:
         if not left:
             return ""
         plural = "" if left == 1 else "s"
         if handles:
-            return f"… {left} more line{plural} ({handle_at(got)})"
+            return f"… {left} more line{plural} ({handle_at(received)})"
         # No room for the handle beside the count. Say that, rather than
         # print a count of lines with nothing that fetches them: a reader
         # told there is more and not told how to get it has been handed a
@@ -2568,13 +2568,13 @@ def _block_chunk(head: str, lines: list, room: int, handle_at, base: int) -> tup
         # over the three fixtures at seven budgets print this line.
         return f"… {left} more line{plural}; no room for a handle"
 
-    chunk, reached, _lines, _tail = _fit_chunk(head, lines, room,
+    chunk, reached, _lines, _tail = _fit_chunk(heading, lines, room,
                                                RESERVE_CONTEXT, tail_for,
                                                render=None, base=base)
     return chunk, reached
 
 
-def _context_need(head: str, lines: list) -> int:
+def _context_need(heading: str, lines: list) -> int:
     """The room one block needs to print all of itself.
 
     Its head, its lines with the newline each one costs, and the tail's
@@ -2583,10 +2583,10 @@ def _context_need(head: str, lines: list) -> int:
     to keep every line, so a block given this much is never cut and a block
     given less always is.
     """
-    return RESERVE_CONTEXT + len(head) + sum(len(line) + 1 for line in lines)
+    return RESERVE_CONTEXT + len(heading) + sum(len(text_line) + 1 for text_line in lines)
 
 
-def _block_floor(head: str, lines: list, handle: str) -> int:
+def _block_floor(heading: str, lines: list, handle: str) -> int:
     """The smallest room a block can be given and still be worth printing:
     its head, and a tail carrying the handle that fetches the whole of it.
 
@@ -2598,7 +2598,7 @@ def _block_floor(head: str, lines: list, handle: str) -> int:
     """
     tail = (f"… {len(lines)} more line{'' if len(lines) == 1 else 's'} "
             f"({handle})")
-    return max(len(head) + RESERVE_CONTEXT + 1, len(head) + 1 + len(tail))
+    return max(len(heading) + RESERVE_CONTEXT + 1, len(heading) + 1 + len(tail))
 
 
 def _context_rooms(room: int, lines: dict, field: str) -> dict:
@@ -2650,12 +2650,12 @@ def _block_rooms(room: int, blocks: tuple, lines: dict, handle_for) -> dict:
     in, so the same question at the same budget is always allocated the same
     way.
     """
-    need = {block: _context_need(head, lines[block])
-            for block, head, _pct in blocks}
+    need = {block: _context_need(heading, lines[block])
+            for block, heading, _pct in blocks}
     given, spare = {}, room
-    for block, head, pct in blocks:
+    for block, heading, pct in blocks:
         want = min(need[block], max((room * pct) // 100,
-                                    _block_floor(head, lines[block],
+                                    _block_floor(heading, lines[block],
                                                  handle_for(block))))
         given[block] = want if want <= spare else 0
         spare -= given[block]
@@ -2670,7 +2670,7 @@ def _block_rooms(room: int, blocks: tuple, lines: dict, handle_for) -> dict:
     return given
 
 
-def context(map_path: str, name: str, limit: int = CONTEXT_BUDGET) -> str:
+def context(map_path: str, symbol_name: str, limit: int = CONTEXT_BUDGET) -> str:
     """Everything the map holds about one name, in one answer.
 
     Five calls: `defines` for every home with its span, `ask` for the
@@ -2694,10 +2694,10 @@ def context(map_path: str, name: str, limit: int = CONTEXT_BUDGET) -> str:
     This is the five answers, not a summary of them, and a reader comparing
     it against the single call has to find the single call's own text in it.
     """
-    name = _bare(name)
-    if not name:
+    symbol_name = _bare(symbol_name)
+    if not symbol_name:
         return "context needs a name"
-    field = _encode(name)
+    field = _encode(symbol_name)
     shares = "/".join(str(pct) for _b, _h, pct in CONTEXT_BLOCKS)
     # Every character of this line is a character no block gets. At 12000 it
     # is one percent of the answer and at the MCP server's 1500 floor it is
@@ -2706,10 +2706,10 @@ def context(map_path: str, name: str, limit: int = CONTEXT_BUDGET) -> str:
     # floors rather than caps is what `floor` says; the README and the skill
     # file explain the pass-on rule, and a reader who wants it there does not
     # need it in every answer.
-    head = (f"Context for `{name}`: declared, map rows, callers, callees, "
+    heading = (f"Context for `{symbol_name}`: declared, map rows, callers, callees, "
             f"impact to depth {CONTEXT_DEPTH}. {limit} characters, floor "
             f"shares {shares} percent.")
-    if len(head) > limit:
+    if len(heading) > limit:
         # `limit` is a ceiling, as it is for `ask()`, and this line is the
         # smallest thing this tool has to say. Under it there is no answer,
         # not a first line that overruns.
@@ -2717,10 +2717,10 @@ def context(map_path: str, name: str, limit: int = CONTEXT_BUDGET) -> str:
     # Every block pays for the blank line above it, so what the blocks divide
     # is what is left after the first line and those separators, and the
     # answer is inside `limit` however it divides.
-    room = limit - len(head) - 2 * len(CONTEXT_BLOCKS)
-    out = [head]
+    room = limit - len(heading) - 2 * len(CONTEXT_BLOCKS)
+    collected = [heading]
     if room > 0:
-        lines = {block: _context_lines(map_path, block, name, limit)
+        lines = {block: _context_lines(map_path, block, symbol_name, limit)
                  for block in CONTEXT_NAMES}
         rooms = _context_rooms(room, lines, field)
         for block, bhead, _pct in CONTEXT_BLOCKS:
@@ -2729,8 +2729,8 @@ def context(map_path: str, name: str, limit: int = CONTEXT_BUDGET) -> str:
             chunk, _reached = _context_chunk(bhead, lines[block],
                                              rooms[block], block, field, base=0)
             if chunk:
-                out.append(chunk)
-    return "\n\n".join(out)
+                collected.append(chunk)
+    return "\n\n".join(collected)
 
 
 # How many selectors an oversized tool reply names before it stops and says
@@ -2758,25 +2758,25 @@ def affected_tool_answer(map_path: str, files, depth: int = DEFAULT_DEPTH,
     answer = affected_answer(map_path, files, depth, fmt, limit)
     if not fmt or len(answer) <= limit:
         return answer
-    named = [f for f in files if f]
-    result = affected(load_map(os.path.dirname(map_path) or "."), named, depth)
-    rows = selectors(result, fmt)
+    named = [file_path for file_path in files if file_path]
+    outcome = affected(load_map(os.path.dirname(map_path) or "."), named, depth)
+    map_rows = selectors(outcome, fmt)
     # The first line says the ceiling again, because this reply has one; the
     # whole answer said "printed whole" and this one is not.
-    head, bhead = summary(result, limit), format_head(result, fmt)
-    tail = (f"selection too large for a tool reply: {len(rows)} selectors; "
+    heading, bhead = summary(outcome, limit), format_head(outcome, fmt)
+    tail = (f"selection too large for a tool reply: {len(map_rows)} selectors; "
             f"run where-are-we --affected {','.join(named)} "
             f"--affected-format {fmt} --affected-out FILE")
     # A prefix, not a best fit: these are "the first N", and the last line
     # says how many there are in all. One selector of a large suite can be a
     # kilobyte on its own, so the count of them that fit is not fixed.
-    room, shown = limit - len(head) - len(bhead) - len(tail) - 3, []
-    for row in rows[:MCP_SELECTORS]:
-        if len(row) + 1 > room:
+    room, shown = limit - len(heading) - len(bhead) - len(tail) - 3, []
+    for map_row in map_rows[:MCP_SELECTORS]:
+        if len(map_row) + 1 > room:
             break
-        shown.append(row)
-        room -= len(row) + 1
-    return "\n".join([head, bhead, *shown, tail])
+        shown.append(map_row)
+        room -= len(map_row) + 1
+    return "\n".join([heading, bhead, *shown, tail])
 
 
 def selection_lines(map_path: str, files, depth: int = DEFAULT_DEPTH,
@@ -2792,12 +2792,12 @@ def selection_lines(map_path: str, files, depth: int = DEFAULT_DEPTH,
     nothing. The sentence saying so in words belongs to the answer a person
     reads, and written here it would be an argument behave fails on.
     """
-    named = [f for f in files if f]
+    named = [file_path for file_path in files if file_path]
     if not named or fmt not in AFFECTED_FORMATS:
         return ""
-    result = affected(load_map(os.path.dirname(map_path) or "."), named, depth)
-    rows = selectors(result, fmt)
-    return "\n".join(rows) + "\n" if rows else ""
+    outcome = affected(load_map(os.path.dirname(map_path) or "."), named, depth)
+    map_rows = selectors(outcome, fmt)
+    return "\n".join(map_rows) + "\n" if map_rows else ""
 
 
 # What one `affected` answer may take, in characters. The same ceiling
@@ -2839,38 +2839,38 @@ def affected_answer(map_path: str, files, depth: int = DEFAULT_DEPTH,
     selection wrong rather than short. The room for those lines is taken out
     of the blocks' own share before they are allocated.
     """
-    named = [f for f in files if f]
+    named = [file_path for file_path in files if file_path]
     if not named:
         return "affected needs the files a change touched"
     if fmt and fmt not in AFFECTED_FORMATS:
         return (f"{fmt!r} is not a format; they are "
                 + ", ".join(AFFECTED_FORMATS))
-    result = affected(load_map(os.path.dirname(map_path) or "."), named, depth)
+    outcome = affected(load_map(os.path.dirname(map_path) or "."), named, depth)
 
     if fmt:
         # Before the ceiling, because this answer has none.
-        return "\n\n".join([summary(result, 0), format_head(result, fmt)
-                            + "\n" + "\n".join(block_lines(result, fmt))])
+        return "\n\n".join([summary(outcome, 0), format_head(outcome, fmt)
+                            + "\n" + "\n".join(block_lines(outcome, fmt))])
 
-    head = summary(result, limit)
-    if len(head) > limit:
+    heading = summary(outcome, limit)
+    if len(heading) > limit:
         # `limit` is a ceiling here as it is for `ask()` and `context`, and
         # this line is the smallest thing this tool has to say. Under it
         # there is no answer, not a first line that overruns.
         return ""
     field = _encode(",".join(named))
-    walked = result["depth"]
+    walked = outcome["depth"]
 
     def handle_for(block: str):
-        return lambda got: f"more:aff:{block}:{field}:{walked}:{got}"
+        return lambda received: f"more:aff:{block}:{field}:{walked}:{received}"
 
-    lines = {block: block_lines(result, block) for block in AFFECTED_NAMES}
-    blocks = tuple(entry for entry in AFFECTED_BLOCKS if lines[entry[0]])
-    return _blocked_answer(head, blocks, lines, handle_for, limit,
+    lines = {block: block_lines(outcome, block) for block in AFFECTED_NAMES}
+    blocks = tuple(map_entry for map_entry in AFFECTED_BLOCKS if lines[map_entry[0]])
+    return _blocked_answer(heading, blocks, lines, handle_for, limit,
                            first="unreachable")
 
 
-def _blocked_answer(head: str, blocks: tuple, lines: dict, handle_for,
+def _blocked_answer(heading: str, blocks: tuple, lines: dict, handle_for,
                     limit: int, *, first: str = "") -> str:
     """A first line and a set of blocks, cut to `limit` and never past it.
 
@@ -2887,11 +2887,11 @@ def _blocked_answer(head: str, blocks: tuple, lines: dict, handle_for,
     "raise the budget" line is given up last, which is the block that says
     the answer is partial where an answer has one.
     """
-    out = [head]
+    collected = [heading]
     # Every block pays for the blank line above it, so what the blocks divide
     # is what is left after the first line and those separators, and the
     # answer is inside `limit` however it divides.
-    room = limit - len(head) - 2 * len(blocks)
+    room = limit - len(heading) - 2 * len(blocks)
     rooms: dict = {}
     if blocks and room > 0:
         rooms = _rooms_with_left_out(room, blocks, lines, handle_for)
@@ -2901,17 +2901,17 @@ def _blocked_answer(head: str, blocks: tuple, lines: dict, handle_for,
             chunk, _reached = _block_chunk(bhead, lines[block], rooms[block],
                                            handle_for(block), 0)
             if chunk:
-                out.append(chunk)
-    text = "\n\n".join(out)
+                collected.append(chunk)
+    content = "\n\n".join(collected)
     short = [block for block, _h, _p in blocks if not rooms.get(block)]
-    return "\n\n".join([text, *_left_out(short, lines, handle_for, limit - len(text) - 2, first)])
+    return "\n\n".join([content, *_left_out(short, lines, handle_for, limit - len(content) - 2, first)])
 
 
-def _left_line(block: str, rows: list, handle_for) -> str:
+def _left_line(block: str, map_rows: list, handle_for) -> str:
     """The one line a block nobody had room for gets: how many rows it holds
     and the handle that fetches them."""
-    n = len(rows)
-    return (f"… {n} row{'' if n == 1 else 's'} in {block}; raise the budget "
+    number = len(map_rows)
+    return (f"… {number} row{'' if number == 1 else 's'} in {block}; raise the budget "
             f"({handle_for(block)(0)})")
 
 
@@ -2936,17 +2936,17 @@ def _left_out(short: list, lines: dict, handle_for, room: int,
     than print the ones it can hold, and the first line still carries every
     count.
     """
-    kept, order = [], sorted(short, key=lambda b: b != first)
+    kept, order = [], sorted(short, key=lambda block_text: block_text != first)
     for block in order:
-        line = _left_line(block, lines[block], handle_for)
-        cost = len(line) + (1 if kept else 0)
+        text_line = _left_line(block, lines[block], handle_for)
+        cost = len(text_line) + (1 if kept else 0)
         if cost > room:
             continue
         kept.append(block)
         room -= cost
-    out = [_left_line(block, lines[block], handle_for)
+    collected = [_left_line(block, lines[block], handle_for)
            for block in short if block in kept]
-    return ["\n".join(out)] if out else []
+    return ["\n".join(collected)] if collected else []
 
 
 def _rooms_with_left_out(room: int, blocks: tuple, lines: dict,
@@ -2959,13 +2959,13 @@ def _rooms_with_left_out(room: int, blocks: tuple, lines: dict,
     settles quickly, because giving a block less can only ever leave more
     blocks out, and the loop stops as soon as the same set comes back twice.
     """
-    given = _block_rooms(room, blocks, lines, lambda b: handle_for(b)(0))
+    given = _block_rooms(room, blocks, lines, lambda byte_block: handle_for(byte_block)(0))
     for _ in range(3):
         short = tuple(b for b, _h, _p in blocks if not given[b])
         if not short:
             break
-        cost = sum(len(_left_line(b, lines[b], handle_for)) + 1
-                   for b in short) + 1
+        cost = sum(len(_left_line(block_text, lines[block_text], handle_for)) + 1
+                   for block_text in short) + 1
         fresh = _block_rooms(max(room - cost, 0), blocks, lines,
                              lambda b: handle_for(b)(0))
         again = tuple(b for b, _h, _p in blocks if not fresh[b])
@@ -2983,7 +2983,7 @@ REACHES_BUDGET = 12000
 UNREACHED_BUDGET = 12000
 
 
-def reaches_answer(map_path: str, name: str,
+def reaches_answer(map_path: str, symbol_name: str,
                    limit: int = REACHES_BUDGET) -> str:
     """Which scenarios and routes reach one name, from the graph in the map.
 
@@ -2993,25 +2993,25 @@ def reaches_answer(map_path: str, name: str,
     are in it, the walk is run again over the map on disk, and nothing is
     stored between the two calls.
     """
-    named = (name or "").strip()
+    named = (symbol_name or "").strip()
     if not named:
         return "reaches needs a name"
-    result = reaches(load_map(os.path.dirname(map_path) or "."), named)
-    head = reaches_summary(result, limit)
-    if len(head) > limit:
+    outcome = reaches(load_map(os.path.dirname(map_path) or "."), named)
+    heading = reaches_summary(outcome, limit)
+    if len(heading) > limit:
         # `limit` is a ceiling here as it is everywhere else in this module,
         # and this line is the smallest thing the answer has to say.
         return ""
     field = _encode(named)
 
     def handle_for(block: str):
-        return lambda got: f"more:rch:{block}:{field}:{got}"
+        return lambda received: f"more:rch:{block}:{field}:{received}"
 
-    lines = {block: reaches_lines(result, block) for block in REACHES_NAMES}
-    return _graph_answer(head, REACHES_BLOCKS, lines, handle_for, limit)
+    lines = {block: reaches_lines(outcome, block) for block in REACHES_NAMES}
+    return _graph_answer(heading, REACHES_BLOCKS, lines, handle_for, limit)
 
 
-def unreached_answer(map_path: str, rows: int = UNREACHED_LIMIT,
+def unreached_answer(map_path: str, map_rows: int = UNREACHED_LIMIT,
                      limit: int = UNREACHED_BUDGET) -> str:
     """The product this map's steps never reach, ranked, from the same walk.
 
@@ -3021,18 +3021,18 @@ def unreached_answer(map_path: str, rows: int = UNREACHED_LIMIT,
     and a caller with a small budget lowers `limit` and follows the
     `more:unr:<block>:<rows>:<offset>` handle the tail carries.
     """
-    m = load_map(os.path.dirname(map_path) or ".")
-    result = unreached(m, rows)
-    head = unreached_summary(result)
-    if len(head) > limit:
+    map_doc = load_map(os.path.dirname(map_path) or ".")
+    outcome = unreached(map_doc, map_rows)
+    heading = unreached_summary(outcome)
+    if len(heading) > limit:
         return ""
-    walked = result["limit"]
+    walked = outcome["limit"]
 
     def handle_for(block: str):
-        return lambda got: f"more:unr:{block}:{walked}:{got}"
+        return lambda received: f"more:unr:{block}:{walked}:{received}"
 
-    lines = {block: unreached_lines(result, block) for block in UNREACHED_NAMES}
-    return _graph_answer(head, UNREACHED_BLOCKS, lines, handle_for, limit)
+    lines = {block: unreached_lines(outcome, block) for block in UNREACHED_NAMES}
+    return _graph_answer(heading, UNREACHED_BLOCKS, lines, handle_for, limit)
 
 
 # What one `path` answer may take, in characters.
@@ -3044,7 +3044,7 @@ def unreached_answer(map_path: str, rows: int = UNREACHED_LIMIT,
 GRAPH_BUDGET = 12000
 
 
-def _graph_answer(head: str, blocks: tuple, lines: dict, handle_for,
+def _graph_answer(heading: str, blocks: tuple, lines: dict, handle_for,
                   limit: int) -> str:
     """One graph answer, cut, or nothing at all when its first line overruns.
 
@@ -3052,21 +3052,21 @@ def _graph_answer(head: str, blocks: tuple, lines: dict, handle_for,
     first line is the smallest thing these tools have to say. Under it there
     is no answer, not a first line that overruns.
     """
-    if len(head) > limit:
+    if len(heading) > limit:
         return ""
-    kept = tuple(entry for entry in blocks if lines[entry[0]])
-    return _blocked_answer(head, kept, lines, handle_for, limit)
+    kept = tuple(map_entry for map_entry in blocks if lines[map_entry[0]])
+    return _blocked_answer(heading, kept, lines, handle_for, limit)
 
 
-def _with_heads(result: dict, blocks: tuple, head_for) -> tuple:
+def _with_heads(outcome: dict, blocks: tuple, head_for) -> tuple:
     """`(name, head, percentage)` per block, with each head composed from the
     result: a `range` head names the site it is about and a `path` head the
     hop its rows stopped at, so the head is not a constant the way
     `affected`'s are."""
-    return tuple((name, head_for(result, name), pct) for name, pct in blocks)
+    return tuple((symbol_name, head_for(outcome, symbol_name), pct) for symbol_name, pct in blocks)
 
 
-def path_answer(map_path: str, a: str, b: str, depth: int = DEFAULT_DEPTH,
+def path_answer(map_path: str, first_item: str, block_text: str, depth: int = DEFAULT_DEPTH,
                 limit: int = GRAPH_BUDGET) -> str:
     """The shortest call chain from `a` to `b`, from the graph in the map.
 
@@ -3079,20 +3079,20 @@ def path_answer(map_path: str, a: str, b: str, depth: int = DEFAULT_DEPTH,
     the last hop it managed, so "no path" says how far it got rather than
     only that it failed.
     """
-    result = path(load_map(os.path.dirname(map_path) or "."), a, b, depth)
-    head = path_summary(result, limit)
-    fields = (_encode(a), _encode(b), result["depth"])
+    outcome = path(load_map(os.path.dirname(map_path) or "."), first_item, block_text, depth)
+    heading = path_summary(outcome, limit)
+    fields = (_encode(first_item), _encode(block_text), outcome["depth"])
 
     def handle_for(block: str):
-        return lambda got: (f"more:pth:{block}:{fields[0]}:{fields[1]}:"
-                            f"{fields[2]}:{got}")
+        return lambda received: (f"more:pth:{block}:{fields[0]}:{fields[1]}:"
+                            f"{fields[2]}:{received}")
 
-    lines = {block: path_lines(result, block) for block in PATH_NAMES}
-    return _graph_answer(head, _with_heads(result, PATH_BLOCKS, path_head),
+    lines = {block: path_lines(outcome, block) for block in PATH_NAMES}
+    return _graph_answer(heading, _with_heads(outcome, PATH_BLOCKS, path_head),
                          lines, handle_for, limit)
 
 
-def range_answer(map_path: str, name: str,
+def range_answer(map_path: str, symbol_name: str,
                  limit: int = GRAPH_BUDGET) -> str:
     """Every home of one name, the shortest one's text, and the lines an
     editor anchors on.
@@ -3103,15 +3103,15 @@ def range_answer(map_path: str, name: str,
     much of the body as the budget holds, and a handle for the rest, which is
     the same contract `at` has.
     """
-    result = symbol_range(load_map(os.path.dirname(map_path) or "."), name)
-    head = range_summary(result, limit)
-    field = _encode(name)
+    outcome = symbol_range(load_map(os.path.dirname(map_path) or "."), symbol_name)
+    heading = range_summary(outcome, limit)
+    field = _encode(symbol_name)
 
     def handle_for(block: str):
-        return lambda got: f"more:rng:{block}:{field}:{got}"
+        return lambda received: f"more:rng:{block}:{field}:{received}"
 
-    lines = {block: range_lines(result, block) for block in RANGE_NAMES}
-    return _graph_answer(head, _with_heads(result, RANGE_BLOCKS, range_head),
+    lines = {block: range_lines(outcome, block) for block in RANGE_NAMES}
+    return _graph_answer(heading, _with_heads(outcome, RANGE_BLOCKS, range_head),
                          lines, handle_for, limit)
 
 
@@ -3124,28 +3124,28 @@ def dead_answer(map_path: str, limit_rows: int = DEAD_LIMIT,
     second the ceiling every answer here is printed at. A file cut by the
     budget rather than by the limit is behind a `more:dead:` handle.
     """
-    result = dead(load_map(os.path.dirname(map_path) or "."), limit_rows)
-    head = dead_summary(result, limit)
+    outcome = dead(load_map(os.path.dirname(map_path) or "."), limit_rows)
+    heading = dead_summary(outcome, limit)
 
     def handle_for(block: str):
-        return lambda got: f"more:dead:{block}:{result['limit']}:{got}"
+        return lambda received: f"more:dead:{block}:{outcome['limit']}:{received}"
 
-    lines = {block: dead_lines(result, block) for block in DEAD_NAMES}
-    return _graph_answer(head, _with_heads(result, DEAD_BLOCKS, dead_head),
+    lines = {block: dead_lines(outcome, block) for block in DEAD_NAMES}
+    return _graph_answer(heading, _with_heads(outcome, DEAD_BLOCKS, dead_head),
                          lines, handle_for, limit)
 
 
 def hot_answer(map_path: str, limit_rows: int = HOT_LIMIT,
                limit: int = GRAPH_BUDGET) -> str:
     """The ranked definitions weighted by how often their file changes."""
-    result = hot(load_map(os.path.dirname(map_path) or "."), limit_rows)
-    head = hot_summary(result, limit)
+    outcome = hot(load_map(os.path.dirname(map_path) or "."), limit_rows)
+    heading = hot_summary(outcome, limit)
 
     def handle_for(block: str):
-        return lambda got: f"more:hot:{block}:{result['limit']}:{got}"
+        return lambda received: f"more:hot:{block}:{outcome['limit']}:{received}"
 
-    lines = {block: hot_lines(result, block) for block in HOT_NAMES}
-    return _graph_answer(head, _with_heads(result, HOT_BLOCKS, hot_head),
+    lines = {block: hot_lines(outcome, block) for block in HOT_NAMES}
+    return _graph_answer(heading, _with_heads(outcome, HOT_BLOCKS, hot_head),
                          lines, handle_for, limit)
 
 
@@ -3156,7 +3156,7 @@ def hot_answer(map_path: str, limit_rows: int = HOT_LIMIT,
 # a complaint)`, or a string, which is a stale handle and the answer.
 
 
-def _pth_again(m: dict, fields: list):
+def _pth_again(map_doc: dict, fields: list):
     """One `path` question again: two names and a depth."""
     asked = []
     for field in fields[1:3]:
@@ -3168,62 +3168,62 @@ def _pth_again(m: dict, fields: list):
         depth = int(fields[3])
     except ValueError:
         return _stale(f"{fields[3]!r} is not a depth")
-    result = path(m, asked[0], asked[1], depth)
-    return (result, f"{fields[1]}:{fields[2]}:{result['depth']}",
+    outcome = path(map_doc, asked[0], asked[1], depth)
+    return (outcome, f"{fields[1]}:{fields[2]}:{outcome['depth']}",
             f"{asked[0]} to {asked[1]}")
 
 
-def _rng_again(m: dict, fields: list):
+def _rng_again(map_doc: dict, fields: list):
     """One `range` question again: a name."""
     try:
-        name = _decode(fields[1])
+        symbol_name = _decode(fields[1])
     except ValueError as exc:
         return _stale(f"{fields[1]!r} is not a name this wrote: {exc}")
-    return symbol_range(m, name), fields[1], name
+    return symbol_range(map_doc, symbol_name), fields[1], symbol_name
 
 
-def _rows_again(m: dict, fields: list, call):
+def _rows_again(map_doc: dict, fields: list, call):
     """One `dead` or `hot` question again: how many rows were asked for."""
     try:
-        rows = int(fields[1])
+        map_rows = int(fields[1])
     except ValueError:
         return _stale(f"{fields[1]!r} is not a limit")
-    if rows < 1:
+    if map_rows < 1:
         return _stale("a limit starts at 1")
-    result = call(m, rows)
-    return result, str(result["limit"]), f"the top {result['limit']}"
+    outcome = call(map_doc, map_rows)
+    return outcome, str(outcome["limit"]), f"the top {outcome['limit']}"
 
 
-def _dead_again(m: dict, fields: list):
+def _dead_again(map_doc: dict, fields: list):
     """One `dead` question again."""
-    return _rows_again(m, fields, dead)
+    return _rows_again(map_doc, fields, dead)
 
 
-def _hot_again(m: dict, fields: list):
+def _hot_again(map_doc: dict, fields: list):
     """One `hot` question again."""
-    return _rows_again(m, fields, hot)
+    return _rows_again(map_doc, fields, hot)
 
 
-def _rch_again(m: dict, fields: list):
+def _rch_again(map_doc: dict, fields: list):
     """One `reaches` question again: the name the handle carries."""
     try:
         named = _decode(fields[1])
     except ValueError as exc:
         return _stale(f"{fields[1]!r} is not a name this wrote: {exc}")
-    return reaches(m, named), fields[1], repr(named)
+    return reaches(map_doc, named), fields[1], repr(named)
 
 
-def _unr_again(m: dict, fields: list):
+def _unr_again(map_doc: dict, fields: list):
     """One `unreached` question again. The middle field is how many
     definitions were ranked, not a character budget: the offset counts rows
     of that list, so continuing it needs the list it counted."""
     try:
-        rows = int(fields[1])
+        map_rows = int(fields[1])
     except ValueError:
         return _stale(f"{fields[1]!r} is not a row count")
-    if rows < 1:
+    if map_rows < 1:
         return _stale("a row count cannot be below one")
-    return unreached(m, rows), str(rows), None
+    return unreached(map_doc, map_rows), str(map_rows), None
 
 
 # The graph answers a `more:` handle can continue, and everything continuing
@@ -3266,8 +3266,8 @@ def _graph_more(map_path: str, kind: str, fields: list, offset: int,
     asked = again(load_map(os.path.dirname(map_path) or "."), fields)
     if isinstance(asked, str):
         return asked
-    result, rest, asked_for = asked
-    lines = lines_for(result, block)
+    outcome, remainder, asked_for = asked
+    lines = lines_for(outcome, block)
     if offset >= len(lines):
         # `asked_for` is None where the question has no subject to name: an
         # `unreached` answer is about the whole map rather than about a name.
@@ -3276,13 +3276,13 @@ def _graph_more(map_path: str, kind: str, fields: list, offset: int,
                       f"{len(lines)} line{'' if len(lines) == 1 else 's'} "
                       f"long, and this handle asks for line {offset + 1} "
                       "of it")
-    def handle_at(got: int) -> str:
-        return f"more:{kind}:{block}:{rest}:{got}"
+    def handle_at(received: int) -> str:
+        return f"more:{kind}:{block}:{remainder}:{received}"
 
-    head = head_for(result, block)
-    chunk, reached = _block_chunk(head, lines[offset:], limit, handle_at,
+    heading = head_for(outcome, block)
+    chunk, reached = _block_chunk(heading, lines[offset:], limit, handle_at,
                                   offset)
     if reached == offset:
-        return _cut_row(head, lines[offset], limit, handle_at, offset,
+        return _cut_row(heading, lines[offset], limit, handle_at, offset,
                         total=len(lines)) or chunk
     return chunk

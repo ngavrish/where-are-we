@@ -17,11 +17,11 @@ __version__ = "1.7.0"
 _FROM_CLI = frozenset(("init_manifest", "main"))
 
 
-def __getattr__(name):
-    if name in _FROM_CLI:
+def __getattr__(symbol_name):
+    if symbol_name in _FROM_CLI:
         from where_are_we import cli
-        return getattr(cli, name)
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+        return getattr(cli, symbol_name)
+    raise AttributeError(f"module {__name__!r} has no attribute {symbol_name!r}")
 
 
 def __dir__():

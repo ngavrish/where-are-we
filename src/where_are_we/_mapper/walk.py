@@ -40,19 +40,19 @@ FILE_CACHE_LIMIT = 20000
 MAX_IMPORT_DEPTH = 3
 
 
-def skipped(base: str, d: str) -> bool:
+def skipped(base: str, dir_name: str) -> bool:
     """A directory the walk does not descend: a name in SKIP_DIRS, or any
     Python virtual environment, whatever it is called - one carries a
     pyvenv.cfg. A suite checkout with .venv312, .venv39-backup and
     .disney-venv beside .venv (5 GB of site-packages) kept a map build
     opening files for over half an hour (APF-3239's host run, 2026-10-23)."""
-    return d in SKIP_DIRS or os.path.isfile(os.path.join(base, d, "pyvenv.cfg"))
+    return dir_name in SKIP_DIRS or os.path.isfile(os.path.join(base, dir_name, "pyvenv.cfg"))
 
 
 _PARSE_CACHE_FILE = ".wawe-cache.json"
 
 
-def _drop_if_dead(tmp: str, stem_len: int) -> None:
+def _drop_if_dead(scratch: str, stem_len: int) -> None:
     """Remove one staged temporary if the process that staged it is gone.
 
     A live builder's temporary is a file it is about to rename into place, so
@@ -61,7 +61,7 @@ def _drop_if_dead(tmp: str, stem_len: int) -> None:
     swept the next time that pid is free.
     """
     try:
-        pid = int(tmp[stem_len + 1:-len(".tmp")])
+        pid = int(scratch[stem_len + 1:-len(".tmp")])
     except ValueError:
         return
     if pid == os.getpid():
@@ -70,15 +70,15 @@ def _drop_if_dead(tmp: str, stem_len: int) -> None:
         os.kill(pid, 0)
     except ProcessLookupError:
         with contextlib.suppress(OSError):
-            os.remove(tmp)
+            os.remove(scratch)
     except OSError:  # alive, and owned by somebody else
         pass
 
 
 def _sweep_stale(path: str) -> None:
     """Remove temporaries a killed writer left beside `path`."""
-    for tmp in glob.glob(f"{glob.escape(path)}.*.tmp"):
-        _drop_if_dead(tmp, len(path))
+    for scratch in glob.glob(f"{glob.escape(path)}.*.tmp"):
+        _drop_if_dead(scratch, len(path))
 
 
 # Everything this package stages beside its final name in an output directory.
@@ -103,13 +103,13 @@ def sweep_out_dir(out_dir: str) -> None:
     """
     if not os.path.isdir(out_dir):
         return
-    for name in ARTEFACTS:
-        stem = os.path.join(out_dir, name)
-        for tmp in glob.glob(f"{glob.escape(stem)}.*.tmp"):
-            _drop_if_dead(tmp, len(stem))
+    for symbol_name in ARTEFACTS:
+        stem = os.path.join(out_dir, symbol_name)
+        for scratch in glob.glob(f"{glob.escape(stem)}.*.tmp"):
+            _drop_if_dead(scratch, len(stem))
 
 
-def _stage_atomic(path: str, text: str) -> str:
+def _stage_atomic(path: str, content: str) -> str:
     """Write `text` beside `path` under a temporary name, and return that name.
 
     The temporary file carries the writing process's pid, so two builders on
@@ -118,20 +118,20 @@ def _stage_atomic(path: str, text: str) -> str:
     is a rename inside one filesystem, which is the only kind that is atomic.
     """
     _sweep_stale(path)
-    tmp = f"{path}.{os.getpid()}.tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        fh.write(text)
-    return tmp
+    scratch = f"{path}.{os.getpid()}.tmp"
+    with open(scratch, "w", encoding="utf-8") as handle:
+        handle.write(content)
+    return scratch
 
 
 def _discard(tmps) -> None:
     """Remove staged temporaries after a write that did not finish."""
-    for tmp in tmps:
+    for scratch in tmps:
         with contextlib.suppress(OSError):
-            os.remove(tmp)
+            os.remove(scratch)
 
 
-def _write_atomic(path: str, text: str) -> None:
+def _write_atomic(path: str, content: str) -> None:
     """Write a file so that nothing ever reads a half-written one.
 
     Every artefact this package writes is read by something else while it is
@@ -148,11 +148,11 @@ def _write_atomic(path: str, text: str) -> None:
     reader sees either the whole previous file or the whole new one, and a
     kill leaves the previous one untouched.
     """
-    tmp = _stage_atomic(path, text)
+    scratch = _stage_atomic(path, content)
     try:
-        os.replace(tmp, path)
+        os.replace(scratch, path)
     except OSError:
-        _discard([tmp])
+        _discard([scratch])
         raise
 
 
@@ -170,16 +170,16 @@ def _write_atomic_group(pairs) -> None:
     """
     staged = []
     try:
-        for path, text in pairs:
-            staged.append((_stage_atomic(path, text), path))
+        for path, content in pairs:
+            staged.append((_stage_atomic(path, content), path))
     except OSError:
-        _discard([tmp for tmp, _ in staged])
+        _discard([scratch for scratch, _ in staged])
         raise
-    for i, (tmp, path) in enumerate(staged):
+    for index, (scratch, path) in enumerate(staged):
         try:
-            os.replace(tmp, path)
+            os.replace(scratch, path)
         except OSError:
-            _discard([t for t, _ in staged[i:]])
+            _discard([token_text for token_text, _ in staged[index:]])
             raise
 
 
@@ -197,9 +197,9 @@ CACHE_KINDS = frozenset((
 CACHE_KIND_PREFIXES = ("spans:", "ts:")
 
 
-def _kind_is_live(key: str) -> bool:
+def _kind_is_live(lookup_key: str) -> bool:
     """Whether a cache key's kind is one this release still computes."""
-    kind = key.split("\x1e", 1)[0]
+    kind = lookup_key.split("\x1e", 1)[0]
     return kind in CACHE_KINDS or kind.startswith(CACHE_KIND_PREFIXES)
 
 
@@ -247,12 +247,12 @@ def _load_parse_cache(out_dir: str) -> None:
     which is a sha and nothing else; it is read back as the entry it stands
     for, so `_cached` sees one shape."""
     try:
-        with open(os.path.join(out_dir, _PARSE_CACHE_FILE), encoding="utf-8") as fh:
-            doc = json.load(fh)
-        hashes = {_cache_path_out(out_dir, k): v
-                  for k, v in (doc.get("hashes") or {}).items()}
-        if (doc.get("schema") != state.CACHE_SCHEMA
-                or doc.get("version") != state.__version__):
+        with open(os.path.join(out_dir, _PARSE_CACHE_FILE), encoding="utf-8") as handle:
+            document = json.load(handle)
+        hashes = {_cache_path_out(out_dir, entry_key): entry_value
+                  for entry_key, entry_value in (document.get("hashes") or {}).items()}
+        if (document.get("schema") != state.CACHE_SCHEMA
+                or document.get("version") != state.__version__):
             # Only the parse entries go. What a kind stores is what a schema
             # bump changes; the sha256 of a file's bytes means the same thing
             # in every release, and the hashes this process took itself are
@@ -260,15 +260,15 @@ def _load_parse_cache(out_dir: str) -> None:
             state.replace_parse_cache({})
             state.HASHES_AT_LOAD = hashes
             return
-        entries = {}
-        for k, v in (doc.get("entries") or {}).items():
-            kind, _, path = k.partition("\x1e")
-            entries[f"{kind}\x1e{_cache_path_out(out_dir, path)}"] = v
-        for k, sha in (doc.get("empty") or {}).items():
-            kind, _, path = k.partition("\x1e")
-            entries[f"{kind}\x1e{_cache_path_out(out_dir, path)}"] = \
+        entry_list = {}
+        for entry_key, entry_value in (document.get("entries") or {}).items():
+            kind, _, path = entry_key.partition("\x1e")
+            entry_list[f"{kind}\x1e{_cache_path_out(out_dir, path)}"] = entry_value
+        for entry_key, sha in (document.get("empty") or {}).items():
+            kind, _, path = entry_key.partition("\x1e")
+            entry_list[f"{kind}\x1e{_cache_path_out(out_dir, path)}"] = \
                 {"sha": sha, "value": []}
-        state.replace_parse_cache(entries)
+        state.replace_parse_cache(entry_list)
         state.HASHES_AT_LOAD = hashes
         # Under, not over: a hash this process took describes the file as it
         # is, and one read off disk describes it as it was when that file was
@@ -295,27 +295,27 @@ def _save_parse_cache(out_dir: str) -> None:
         # keeps its stale entry forever, and so does a record under a kind
         # this release no longer computes: nothing else ever prunes either.
         live, empty = {}, {}
-        for k, v in state.parse_cache().items():
-            kind, _, path = k.partition("\x1e")
-            if not os.path.exists(path) or not _kind_is_live(k):
+        for entry_key, entry_value in state.parse_cache().items():
+            kind, _, path = entry_key.partition("\x1e")
+            if not os.path.exists(path) or not _kind_is_live(entry_key):
                 continue
             short = f"{kind}\x1e{_cache_path_in(out_dir, path)}"
             # An entry whose value is the empty list is a sha and a shape.
             # 246 of this repository's 272 redaction diffs are empty, and
             # writing each of them as `{"sha": ..., "value": []}` under an
             # absolute path cost four times what the sha alone costs.
-            if v.get("value") == []:
-                empty[short] = v.get("sha")
+            if entry_value.get("value") == []:
+                empty[short] = entry_value.get("sha")
             else:
-                live[short] = v
-        hashes = {_cache_path_in(out_dir, k): v
-                  for k, v in state.hash_cache().items() if os.path.exists(k)}
-        doc = {"schema": state.CACHE_SCHEMA, "version": state.__version__,
+                live[short] = entry_value
+        hashes = {_cache_path_in(out_dir, entry_key): entry_value
+                  for entry_key, entry_value in state.hash_cache().items() if os.path.exists(entry_key)}
+        document = {"schema": state.CACHE_SCHEMA, "version": state.__version__,
                "entries": live, "empty": empty, "hashes": hashes}
         # Atomically: a reader that lands mid-write used to see a prefix,
         # fail to parse it and throw the whole cache away, and re-parse a
         # tree nobody had touched.
-        _write_atomic(os.path.join(out_dir, _PARSE_CACHE_FILE), json.dumps(doc))
+        _write_atomic(os.path.join(out_dir, _PARSE_CACHE_FILE), json.dumps(document))
     except OSError:
         pass
 
@@ -347,22 +347,22 @@ def content_hash(path: str) -> str | None:
     a file this build has already hashed is not hashed again for the root.
     """
     try:
-        st = os.stat(path)
+        stat_result = os.stat(path)
     except OSError:
         return None
-    entry = state.hash_cache().get(path)
+    map_entry = state.hash_cache().get(path)
     trusted = state.PARSE_CACHE_READS or path in state.hashed_this_build()
-    if (trusted and entry is not None and entry.get("mtime") == st.st_mtime_ns
-            and entry.get("size") == st.st_size
-            and entry.get("ctime") == st.st_ctime_ns):
-        sha_on_file = entry.get("sha")
+    if (trusted and map_entry is not None and map_entry.get("mtime") == stat_result.st_mtime_ns
+            and map_entry.get("size") == stat_result.st_size
+            and map_entry.get("ctime") == stat_result.st_ctime_ns):
+        sha_on_file = map_entry.get("sha")
         if isinstance(sha_on_file, str):
             return sha_on_file
     digest = hashlib.sha256()
     try:
-        with open(path, "rb") as fh:
+        with open(path, "rb") as handle:
             while True:
-                block = fh.read(_HASH_CHUNK)
+                block = handle.read(_HASH_CHUNK)
                 if not block:
                     break
                 digest.update(block)
@@ -371,8 +371,8 @@ def content_hash(path: str) -> str | None:
     sha = digest.hexdigest()
     state.HASH_COUNT += 1
     state.hashed_this_build().add(path)
-    state.hash_cache()[path] = {"mtime": st.st_mtime_ns, "size": st.st_size,
-                               "ctime": st.st_ctime_ns, "sha": sha}
+    state.hash_cache()[path] = {"mtime": stat_result.st_mtime_ns, "size": stat_result.st_size,
+                               "ctime": stat_result.st_ctime_ns, "sha": sha}
     return sha
 
 
@@ -466,16 +466,16 @@ def _cached(path: str, kind: str, compute):
         state.PARSE_COUNT += 1
         state.PARSED_FILES.add(path)
         return compute()
-    key = f"{kind}\x1e{path}"
+    lookup_key = f"{kind}\x1e{path}"
     if state.PARSE_CACHE_READS:
-        entry = state.parse_cache().get(key)
-        if entry is not None and entry.get("sha") == sha:
-            return entry["value"]
-    value = compute()
+        map_entry = state.parse_cache().get(lookup_key)
+        if map_entry is not None and map_entry.get("sha") == sha:
+            return map_entry["value"]
+    entry_value = compute()
     state.PARSE_COUNT += 1
     state.PARSED_FILES.add(path)
-    state.parse_cache()[key] = {"sha": sha, "value": value}
-    return value
+    state.parse_cache()[lookup_key] = {"sha": sha, "value": entry_value}
+    return entry_value
 
 
 
@@ -492,9 +492,9 @@ def _config(repo: str) -> dict:
     # 64 KB: this file states six keys and a synonyms table. Anything past
     # that is not configuration, and an unbounded read of a path a repository
     # chooses the contents of is a hole whatever the file is called.
-    body = _slurp(path, 64 * 1024)
+    body_text = _slurp(path, 64 * 1024)
     try:
-        data = tomllib.loads(body)
+        payload = tomllib.loads(body_text)
     except (tomllib.TOMLDecodeError, RecursionError):
         # A file with a typo in it, or one built to be parsed rather than
         # read: twenty thousand nested brackets are valid TOML syntax right up
@@ -502,14 +502,14 @@ def _config(repo: str) -> dict:
         # RecursionError out of a config read used to end the build. No
         # configuration is the answer to both.
         return {}
-    out = data.get("where-are-we") or data.get("tool", {}).get("where-are-we") or data
+    collected = payload.get("where-are-we") or payload.get("tool", {}).get("where-are-we") or payload
     # `[synonyms]` is its own top-level table, named once for the project
     # even when the rest of its config sits under `[where-are-we]` or
     # `[tool.where-are-we]`; folded in here so it is never lost to
     # whichever of those three branches `out` ended up as.
-    if isinstance(data.get("synonyms"), dict) and "synonyms" not in out:
-        out = {**out, "synonyms": data["synonyms"]}
-    return out
+    if isinstance(payload.get("synonyms"), dict) and "synonyms" not in collected:
+        collected = {**collected, "synonyms": payload["synonyms"]}
+    return collected
 
 
 # Issuer prefixes: a string in one of these shapes is a credential wherever it
@@ -650,19 +650,19 @@ _SECRET_KEYED_BARE_COLON = re.compile(
     + _BARE_VALUE + r"(?![ \t]*=)")
 
 
-def _redact_quoted(m):
+def _redact_quoted(map_doc):
     """Keep the quotes a quoted value came in: `PASSWORD = "[redacted]"`.
 
     Replacing the quotes too made the line stop being the syntax it was, and a
     reader looking at `PASSWORD = [redacted]` cannot tell whether the value was
     a literal or a name."""
-    body = m.group(3)
-    if not body or _NOT_A_SECRET.match(body):
-        return m.group(0)
-    return f"{m.group(1)}{m.group(2)}[redacted]{m.group(4)}"
+    body_text = map_doc.group(3)
+    if not body_text or _NOT_A_SECRET.match(body_text):
+        return map_doc.group(0)
+    return f"{map_doc.group(1)}{map_doc.group(2)}[redacted]{map_doc.group(4)}"
 
 
-def _redact_bare(m):
+def _redact_bare(map_doc):
     """A bare value, unless the key and the value together say it is a count.
 
     A bool, a None and a type name are never a credential. A number is one
@@ -673,12 +673,12 @@ def _redact_bare(m):
     reaches here, which is why `password = "12345678"` redacts: quoting a
     number is what a credential does and what a counter does not.
     """
-    key, value = m.group(1), m.group(2)
-    if _NOT_A_SECRET.match(value):
-        return m.group(0)
-    if _A_NUMBER.match(value) and _COUNTER_WORD.search(key):
-        return m.group(0)
-    return f"{key}[redacted]"
+    lookup_key, entry_value = map_doc.group(1), map_doc.group(2)
+    if _NOT_A_SECRET.match(entry_value):
+        return map_doc.group(0)
+    if _A_NUMBER.match(entry_value) and _COUNTER_WORD.search(lookup_key):
+        return map_doc.group(0)
+    return f"{lookup_key}[redacted]"
 
 
 # The one place in the map where a list is a file: `lines[path]` is that
@@ -689,7 +689,7 @@ def _redact_bare(m):
 _CONTIGUOUS_KEY = "lines"
 
 
-def redact(value, *, contiguous: bool = False):
+def redact(entry_value, *, contiguous: bool = False):
     """Never carry a credential into the map.
 
     The map is written into files that get committed and pasted into prompts,
@@ -717,34 +717,34 @@ def redact(value, *, contiguous: bool = False):
     said `redact_lines=False`, or from no build at all, has its lines swept
     here as before, so nothing is written to disk unredacted.
     """
-    if isinstance(value, str):
-        out = _PEM_BLOCK.sub("[redacted]", value)
+    if isinstance(entry_value, str):
+        collected = _PEM_BLOCK.sub("[redacted]", entry_value)
         # A header with no body after it in this string: a lone line lifted
         # into an aggregate, or a truncated file. Not a key on its own, but
         # the original rule replaced it and there is nothing in it to keep.
-        out = _PEM_BEGIN.sub("[redacted]", out)
-        out = _PEM_END.sub("[redacted]", out)
-        out = _SECRET_SHAPES.sub("[redacted]", out)
-        out = _B64_BLOB.sub("[redacted]", out)
-        out = _SECRET_URL.sub(r"\1:[redacted]@", out)
-        out = _SECRET_KEYED_QUOTED.sub(_redact_quoted, out)
-        out = _SECRET_KEYED_BARE_EQ.sub(_redact_bare, out)
-        return _SECRET_KEYED_BARE_COLON.sub(_redact_bare, out)
-    if isinstance(value, list):
-        return _redact_lines(value) if contiguous else [redact(v) for v in value]
-    if isinstance(value, dict):
+        collected = _PEM_BEGIN.sub("[redacted]", collected)
+        collected = _PEM_END.sub("[redacted]", collected)
+        collected = _SECRET_SHAPES.sub("[redacted]", collected)
+        collected = _B64_BLOB.sub("[redacted]", collected)
+        collected = _SECRET_URL.sub(r"\1:[redacted]@", collected)
+        collected = _SECRET_KEYED_QUOTED.sub(_redact_quoted, collected)
+        collected = _SECRET_KEYED_BARE_EQ.sub(_redact_bare, collected)
+        return _SECRET_KEYED_BARE_COLON.sub(_redact_bare, collected)
+    if isinstance(entry_value, list):
+        return _redact_lines(entry_value) if contiguous else [redact(v) for v in entry_value]
+    if isinstance(entry_value, dict):
         # The key name, at whatever depth it is found, which is the same rule
         # `contiguous` has always been chosen by. The map has one `lines` key
         # and it is at the top, so nothing else takes either branch today; a
         # nested section ever named `lines` would take both, and would have to
         # be renamed or given its own test here.
-        return {k: (v if k == _CONTIGUOUS_KEY and state.LINES_REDACTED
-                    else redact(v, contiguous=contiguous or k == _CONTIGUOUS_KEY))
-                for k, v in value.items()}
-    return value
+        return {entry_key: (value_item if entry_key == _CONTIGUOUS_KEY and state.LINES_REDACTED
+                    else redact(value_item, contiguous=contiguous or entry_key == _CONTIGUOUS_KEY))
+                for entry_key, value_item in entry_value.items()}
+    return entry_value
 
 
-def _redact_lines(items: list) -> list:
+def _redact_lines(item_list: list) -> list:
     """One file's lines, with a PEM block redacted as a block.
 
     Between a BEGIN line and its END line every element is replaced outright,
@@ -753,25 +753,25 @@ def _redact_lines(items: list) -> list:
     prose) still suppresses the rest of that file, which is the safe way to be
     wrong about one file. Only ever called for a `lines[path]` list, so the
     rest of that file is all it can ever suppress."""
-    out, in_pem = [], False
-    for item in items:
-        if isinstance(item, str):
+    collected, in_pem = [], False
+    for list_item in item_list:
+        if isinstance(list_item, str):
             if in_pem:
-                out.append("[redacted]")
-                if _PEM_END.search(item):
+                collected.append("[redacted]")
+                if _PEM_END.search(list_item):
                     in_pem = False
                 continue
-            if _PEM_BEGIN.search(item) and not _PEM_END.search(item):
+            if _PEM_BEGIN.search(list_item) and not _PEM_END.search(list_item):
                 in_pem = True
-                out.append("[redacted]")
+                collected.append("[redacted]")
                 continue
-            out.append(redact(item))
+            collected.append(redact(list_item))
         else:
-            out.append(redact(item))
-    return out
+            collected.append(redact(list_item))
+    return collected
 
 
-def _lines_matching(body, words, limit=4):
+def _lines_matching(body_text, words, limit=4):
     """Lines mentioning any of these words, without a regex.
 
     Every "interesting line" section used a pattern shaped `.*(?:a|b|c).*`,
@@ -780,14 +780,14 @@ def _lines_matching(body, words, limit=4):
     the whole point: on a real repository the map spent an hour inside these
     patterns and the run never started.
     """
-    out = []
-    for line in body.splitlines():
-        low = line.lower()
-        if any(w in low for w in words):
-            out.append(line.strip()[:130])
-            if len(out) >= limit:
+    collected = []
+    for text_line in body_text.splitlines():
+        low = text_line.lower()
+        if any(word in low for word in words):
+            collected.append(text_line.strip()[:130])
+            if len(collected) >= limit:
                 break
-    return out
+    return collected
 
 
 # What one extractor reads of one file by default. Named because two other
@@ -811,18 +811,18 @@ def _slurp(path: str, limit: int = SLURP_LIMIT) -> str:
     prefix it asked for, and a large file still costs the limit rather than its
     size, because the read is bounded here and not after the fact.
     """
-    key = (path, limit)
-    hit = _FILE_CACHE.get(key)
-    if hit is not None:
-        return hit
+    lookup_key = (path, limit)
+    matched = _FILE_CACHE.get(lookup_key)
+    if matched is not None:
+        return matched
     try:
-        with open(path, encoding="utf-8", errors="replace") as fh:
-            body = fh.read(limit)
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            body_text = handle.read(limit)
     except OSError:
-        body = ""
+        body_text = ""
     if len(_FILE_CACHE) < FILE_CACHE_LIMIT:
-        _FILE_CACHE[key] = body
-    return body
+        _FILE_CACHE[lookup_key] = body_text
+    return body_text
 
 
 MAX_FILES = int(os.getenv("WAWE_MAX_FILES", "40000"))
@@ -853,19 +853,19 @@ def _slurp_source(path: str, limit: int = AST_LIMIT) -> tuple[str, bool]:
     `## This map is incomplete` section. A bound that stops quietly produces a
     map that looks complete and is not.
     """
-    body = _slurp(path, limit)
+    body_text = _slurp(path, limit)
     try:
         cut = os.path.getsize(path) > limit
     except OSError:
         cut = False
     if not cut:
-        return body, False
-    nl = body.rfind("\n")
-    if nl > 0:
-        body = body[:nl + 1]
+        return body_text, False
+    newline_at = body_text.rfind("\n")
+    if newline_at > 0:
+        body_text = body_text[:newline_at + 1]
     if path not in state.CUT_FILES:
         state.CUT_FILES.append(path)
-    return body, True
+    return body_text, True
 
 
 def _ignores(root: str) -> list:
@@ -876,19 +876,19 @@ def _ignores(root: str) -> list:
         return _IGNORE_CACHE[root]
     pats: list = []
     strict: list = []
-    for name in (".wawe-ignore", ".gitignore"):
-        fp = os.path.join(root, name)
-        if not os.path.exists(fp):
+    for symbol_name in (".wawe-ignore", ".gitignore"):
+        file_path = os.path.join(root, symbol_name)
+        if not os.path.exists(file_path):
             continue
         try:
-            with open(fp, encoding="utf-8", errors="replace", newline=None) as handle:
+            with open(file_path, encoding="utf-8", errors="replace", newline=None) as handle:
                 for raw_line in handle:
-                    line = raw_line.strip()
-                    if line and not line.startswith("#"):
-                        pats.append(line.rstrip("/"))
+                    text_line = raw_line.strip()
+                    if text_line and not text_line.startswith("#"):
+                        pats.append(text_line.rstrip("/"))
         except OSError:
             continue
-        if name == ".wawe-ignore":
+        if symbol_name == ".wawe-ignore":
             # Which file a pattern came from decides whether anything may
             # override it, so the answer is kept alongside the flat list under
             # a key no root can collide with. `.wawe-ignore` is this tool's
@@ -935,29 +935,29 @@ def _unreadable(path: str, real_root: str) -> bool:
     walks the same tree about a dozen times and an `lstat` per file per pass
     was measurable where one per file is not.
     """
-    key = (real_root, path)
-    hit = _LINK_CACHE.get(key)
-    if hit is not None:
-        return hit
-    out = False
+    lookup_key = (real_root, path)
+    matched = _LINK_CACHE.get(lookup_key)
+    if matched is not None:
+        return matched
+    collected = False
     try:
-        st = os.lstat(path)
+        stat_result = os.lstat(path)
     except OSError:
-        out = True
+        collected = True
     else:
-        if stat.S_ISLNK(st.st_mode):
+        if stat.S_ISLNK(stat_result.st_mode):
             try:
                 real = os.path.realpath(path)
-                out = not (real == real_root
+                collected = not (real == real_root
                            or real.startswith(real_root + os.sep))
-                if not out:
-                    out = not stat.S_ISREG(os.stat(path).st_mode)
+                if not collected:
+                    collected = not stat.S_ISREG(os.stat(path).st_mode)
             except OSError:
-                out = True
+                collected = True
         else:
-            out = not stat.S_ISREG(st.st_mode)
-    _LINK_CACHE[key] = out
-    return out
+            collected = not stat.S_ISREG(stat_result.st_mode)
+    _LINK_CACHE[lookup_key] = collected
+    return collected
 
 
 def _tree(root: str):
@@ -989,7 +989,7 @@ def _tree(root: str):
     `WAWE_MAX_FILES` raises it, which is what the note in the map says to do.
     """
     real_root = os.path.realpath(root)
-    seen = 0
+    visited = 0
     # Only code. In a git checkout a walk sees what git tracks and nothing
     # else: run outputs, build trees and virtual environments are untracked,
     # and no ignore file has to name them. The host suite checkout holds
@@ -998,19 +998,19 @@ def _tree(root: str):
     # map step spent over half an hour on it (2026-10-23).
     tracked_files, tracked_dirs = _tracked(root)
     for base, dirs, files in os.walk(root):
-        dirs[:] = [d for d in dirs if not skipped(base, d)]
+        dirs[:] = [dir_name for dir_name in dirs if not skipped(base, dir_name)]
         tracked_here = files
         if tracked_files:
-            at = os.path.relpath(base, root)
-            prefix = "" if at == "." else at + "/"
-            dirs[:] = [d for d in dirs if prefix + d in tracked_dirs]
-            tracked_here = [f for f in files if prefix + f in tracked_files]
-        kept = [f for f in tracked_here if not _unreadable(os.path.join(base, f), real_root)]
+            location = os.path.relpath(base, root)
+            prefix = "" if location == "." else location + "/"
+            dirs[:] = [directory for directory in dirs if prefix + directory in tracked_dirs]
+            tracked_here = [file_entry for file_entry in files if prefix + file_entry in tracked_files]
+        kept = [file_path for file_path in tracked_here if not _unreadable(os.path.join(base, file_path), real_root)]
         if len(kept) != len(tracked_here) and _ESCAPED_NOTE not in TRUNCATED:
             TRUNCATED.append(_ESCAPED_NOTE)
-        seen += len(dirs) + len(kept)
+        visited += len(dirs) + len(kept)
         yield base, dirs, kept
-        if seen >= MAX_FILES:
+        if visited >= MAX_FILES:
             note = (f"a tree walk stopped after {MAX_FILES} entries under "
                     f"{root}: raise WAWE_MAX_FILES or add to .wawe-ignore; "
                     f"what was reached is mapped and the rest is not")
@@ -1020,17 +1020,17 @@ def _tree(root: str):
 
 
 def _ignored(rel: str, pats: list) -> bool:
-    for p in pats:
+    for path_item in pats:
         # A leading "/" anchors the pattern at the root, as in a .gitignore.
         # Read literally it matched no relative path at all, so the suite's
         # "/artifacts/" let 67,000 run outputs into the map and a host build
         # opened files for over half an hour (APF-3239, 2026-10-23).
-        if p.startswith("/"):
-            if fnmatch.fnmatch(rel, p[1:]) or fnmatch.fnmatch(rel, p[1:] + "/*"):
+        if path_item.startswith("/"):
+            if fnmatch.fnmatch(rel, path_item[1:]) or fnmatch.fnmatch(rel, path_item[1:] + "/*"):
                 return True
             continue
-        if fnmatch.fnmatch(rel, p) or fnmatch.fnmatch(rel, p + "/*") \
-                or fnmatch.fnmatch(os.path.basename(rel), p):
+        if fnmatch.fnmatch(rel, path_item) or fnmatch.fnmatch(rel, path_item + "/*") \
+                or fnmatch.fnmatch(os.path.basename(rel), path_item):
             return True
     return False
 
@@ -1062,14 +1062,14 @@ def _tracked(root: str) -> tuple:
     files: set = set()
     dirs: set = set()
     try:
-        out = subprocess.run(["git", "-C", root, "ls-files", "-z"],
+        collected = subprocess.run(["git", "-C", root, "ls-files", "-z"],
                              capture_output=True, timeout=30, check=False).stdout
     except (OSError, subprocess.SubprocessError):
-        out = b""
-    for raw in out.split(b"\0"):
-        if not raw:
+        collected = b""
+    for raw_text in collected.split(b"\0"):
+        if not raw_text:
             continue
-        rel = raw.decode("utf-8", "replace")
+        rel = raw_text.decode("utf-8", "replace")
         files.add(rel)
         parent = os.path.dirname(rel)
         while parent:
@@ -1124,20 +1124,20 @@ def _indexable(root: str):
 
     for base, dirs, files in _tree(root):
         if pats:
-            dirs[:] = [d for d in dirs
-                       if not _blocked(os.path.relpath(os.path.join(base, d),
+            dirs[:] = [dir_name for dir_name in dirs
+                       if not _blocked(os.path.relpath(os.path.join(base, dir_name),
                                                        base_repo), keep_dirs)]
-        for f in files:
-            full = os.path.join(base, f)
+        for file_path in files:
+            full = os.path.join(base, file_path)
             if pats and _blocked(os.path.relpath(full, base_repo), keep_files):
                 continue
             yield full
 
 
 def _walk(root: str, want: str) -> list[str]:
-    key = (root, want)
-    if key in _WALK_CACHE:
-        return _WALK_CACHE[key]
+    lookup_key = (root, want)
+    if lookup_key in _WALK_CACHE:
+        return _WALK_CACHE[lookup_key]
     hits = []
     base_repo = os.getenv("AGENT_REPO", root)
     for full in _indexable(root):
@@ -1151,10 +1151,10 @@ def _walk(root: str, want: str) -> list[str]:
                     f"the rest is not")
             if note not in TRUNCATED:
                 TRUNCATED.append(note)
-            _WALK_CACHE[key] = sorted(hits)
-            return _WALK_CACHE[key]
-    _WALK_CACHE[key] = sorted(hits)
-    return _WALK_CACHE[key]
+            _WALK_CACHE[lookup_key] = sorted(hits)
+            return _WALK_CACHE[lookup_key]
+    _WALK_CACHE[lookup_key] = sorted(hits)
+    return _WALK_CACHE[lookup_key]
 
 
 
@@ -1190,12 +1190,12 @@ def fingerprint(repo: str) -> str:
     away from `--repo .`, never returned at all and the file cap that does
     exist never got a chance to apply.
     """
-    head = ""
+    heading = ""
     # No git on the machine, no repository here, or a call that outlived
     # its timeout. A tree still gets a map; it is stamped with its newest
     # file alone.
     with contextlib.suppress(OSError, subprocess.SubprocessError):
-        head = subprocess.run(["git", "-C", repo, "rev-parse", "HEAD"],
+        heading = subprocess.run(["git", "-C", repo, "rev-parse", "HEAD"],
                               capture_output=True, text=True, encoding="utf-8",
                               errors="replace", timeout=15, check=False).stdout.strip()
     newest = 0
@@ -1204,7 +1204,7 @@ def fingerprint(repo: str) -> str:
             newest = max(newest, os.stat(full).st_mtime_ns)
         except OSError:
             continue
-    return f"{head}:{newest}"
+    return f"{heading}:{newest}"
 
 
 # The name this was called for its first eight releases, kept so a caller
@@ -1233,21 +1233,21 @@ def _manifest(repo: str) -> dict:
     path = os.path.join(repo, ".framework-map.json")
     if os.path.exists(path):
         try:
-            with open(path, encoding="utf-8") as fh:
-                return json.load(fh) or {}
+            with open(path, encoding="utf-8") as handle:
+                return json.load(handle) or {}
         except (OSError, ValueError):
             return {}
-    for name in ("README.md", "readme.md", "docs/README.md"):
-        fp = os.path.join(repo, name)
-        if not os.path.exists(fp):
+    for symbol_name in ("README.md", "readme.md", "docs/README.md"):
+        file_path = os.path.join(repo, symbol_name)
+        if not os.path.exists(file_path):
             continue
         # 1 MB, and the block this looks for belongs near the top of a
         # README. A README longer than that has other problems.
-        body = _slurp(fp, 1024 * 1024)
-        m = re.search(r"```framework-map\s*(.+?)```", body, re.DOTALL)
-        if m:
+        body_text = _slurp(file_path, 1024 * 1024)
+        match = re.search(r"```framework-map\s*(.+?)```", body_text, re.DOTALL)
+        if match:
             try:
-                return json.loads(m.group(1)) or {}
+                return json.loads(match.group(1)) or {}
             except ValueError:
                 return {}
     return {}
@@ -1258,12 +1258,12 @@ def _looks_like_suite(repo: str) -> bool:
     steps directory or a feature file within a few levels of the root."""
     root = os.path.abspath(repo)
     try:
-        for cur, dirs, files in os.walk(root):
-            depth = cur[len(root):].count(os.sep)
-            dirs[:] = [d for d in dirs if not d.startswith(".") and d not in ("node_modules", "venv", ".venv", "dist", "build")]
-            if os.path.basename(cur) in ("steps", "step_defs", "step_definitions"):
+        for current, dirs, files in os.walk(root):
+            depth = current[len(root):].count(os.sep)
+            dirs[:] = [dir_name for dir_name in dirs if not dir_name.startswith(".") and dir_name not in ("node_modules", "venv", ".venv", "dist", "build")]
+            if os.path.basename(current) in ("steps", "step_defs", "step_definitions"):
                 return True
-            if any(f.endswith(".feature") for f in files):
+            if any(file_path.endswith(".feature") for file_path in files):
                 return True
             if depth >= MAX_IMPORT_DEPTH:
                 dirs[:] = []
@@ -1282,12 +1282,12 @@ def _product_roots() -> list:
     if isinstance(stated, str):
         stated = [stated]
     if stated:
-        return [x for x in stated if x]
-    raw = os.getenv("PRODUCT_SRC", "")
-    if raw.strip().lower() in ("none", "-", "off"):
+        return [element for element in stated if element]
+    raw_text = os.getenv("PRODUCT_SRC", "")
+    if raw_text.strip().lower() in ("none", "-", "off"):
         return []
-    if raw:
-        return [x for x in re.split(r"[:,]", raw) if x]
+    if raw_text:
+        return [member for member in re.split(r"[:,]", raw_text) if member]
     repo = os.getenv("AGENT_REPO", "/work")
     # Siblings are tried only for a repository that is a test suite. A plain
     # code repository mapped from a directory of other projects indexed its
@@ -1296,12 +1296,12 @@ def _product_roots() -> list:
     # guess off for a suite too.
     if not _looks_like_suite(repo):
         return []
-    out = []
+    collected = []
     for parent in (os.path.dirname(os.path.abspath(repo)), "/checkout"):
         if not os.path.isdir(parent):
             continue
-        for name in sorted(os.listdir(parent))[:40]:
-            cand = os.path.join(parent, name, "src")
+        for symbol_name in sorted(os.listdir(parent))[:40]:
+            cand = os.path.join(parent, symbol_name, "src")
             if os.path.isdir(cand):
-                out.append(cand)
-    return out[:6]
+                collected.append(cand)
+    return collected[:6]

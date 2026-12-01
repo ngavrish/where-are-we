@@ -40,20 +40,20 @@ _SEARCH_COMMAND = re.compile(
 )
 
 
-def _classify(name: str, tool_input: dict) -> str:
+def _classify(symbol_name: str, tool_input: dict) -> str:
     """Classify one tool_use block as "map", "search", "read" or "other"."""
     command = tool_input.get("command", "") if isinstance(tool_input, dict) else ""
     if not isinstance(command, str):
         command = ""
-    if "where-are-we" in name or "where_are_we" in name:
+    if "where-are-we" in symbol_name or "where_are_we" in symbol_name:
         return "map"
-    if name == "Bash" and "where-are-we --" in command:
+    if symbol_name == "Bash" and "where-are-we --" in command:
         return "map"
-    if name in ("Grep", "Glob"):
+    if symbol_name in ("Grep", "Glob"):
         return "search"
-    if name == "Bash" and _SEARCH_COMMAND.match(command.strip()):
+    if symbol_name == "Bash" and _SEARCH_COMMAND.match(command.strip()):
         return "search"
-    if name == "Read":
+    if symbol_name == "Read":
         return "read"
     return "other"
 
@@ -67,17 +67,17 @@ def _tool_uses(message: dict) -> tuple[list[tuple[str, dict]], int]:
     content = message.get("content")
     if not isinstance(content, list):
         return [], 0
-    out = []
+    collected = []
     skipped = 0
     for block in content:
         if not (isinstance(block, dict) and block.get("type") == "tool_use"):
             continue
-        name = block.get("name")
-        if not isinstance(name, str) or not name:
+        name_section = block.get("name")
+        if not isinstance(name_section, str) or not name_section:
             skipped += 1
             continue
-        out.append((name, block.get("input") or {}))
-    return out, skipped
+        collected.append((name_section, block.get("input") or {}))
+    return collected, skipped
 
 
 def _parse_session(path: str) -> tuple[dict, int]:
@@ -89,13 +89,13 @@ def _parse_session(path: str) -> tuple[dict, int]:
     first_map_call_turn = None
     first_other_turn = None
     skipped = 0
-    with open(path, encoding="utf-8", errors="replace") as f:
-        for raw in f:
-            line = raw.strip()
-            if not line:
+    with open(path, encoding="utf-8", errors="replace") as handle:
+        for raw_text in handle:
+            text_line = raw_text.strip()
+            if not text_line:
                 continue
             try:
-                event = json.loads(line)
+                event = json.loads(text_line)
             except ValueError:
                 skipped += 1
                 continue
@@ -107,7 +107,7 @@ def _parse_session(path: str) -> tuple[dict, int]:
             turns += 1
             uses, tool_skips = _tool_uses(message)
             skipped += tool_skips
-            kinds = [_classify(n, i) for n, i in uses]
+            kinds = [_classify(number, index) for number, index in uses]
             if "map" in kinds:
                 map_calls += kinds.count("map")
                 if first_map_call_turn is None:
@@ -130,19 +130,19 @@ def _parse_session(path: str) -> tuple[dict, int]:
 
 
 def _summarise_with_skips(paths: list[str]) -> tuple[list[dict], int]:
-    rows = []
+    map_rows = []
     skipped_total = 0
     for path in paths:
-        row, skipped = _parse_session(path)
-        rows.append(row)
+        map_row, skipped = _parse_session(path)
+        map_rows.append(map_row)
         skipped_total += skipped
-    return rows, skipped_total
+    return map_rows, skipped_total
 
 
 def summarise(paths: list[str]) -> list[dict]:
     """One summary dict per session file in `paths`, in the order given."""
-    rows, _ = _summarise_with_skips(paths)
-    return rows
+    map_rows, _ = _summarise_with_skips(paths)
+    return map_rows
 
 
 def _default_session_files() -> list[str]:
@@ -155,19 +155,19 @@ def _session_files(sessions_dir: str | None) -> list[str]:
     return glob.glob(os.path.join(sessions_dir, "*.jsonl"))
 
 
-def _median(values) -> float | None:
-    values = list(values)
-    return statistics.median(values) if values else None
+def _median(value_list) -> float | None:
+    value_list = list(value_list)
+    return statistics.median(value_list) if value_list else None
 
 
-def _median_row(rows: list[dict]) -> dict:
-    row = {"session": "median"}
-    for key in ("turns", "searches", "map_calls", "reads", "orientation_turns"):
-        row[key] = _median(r[key] for r in rows)
-    row["first_map_call_turn"] = _median(
-        r["first_map_call_turn"] for r in rows if r["first_map_call_turn"] is not None
+def _median_row(map_rows: list[dict]) -> dict:
+    map_row = {"session": "median"}
+    for lookup_key in ("turns", "searches", "map_calls", "reads", "orientation_turns"):
+        map_row[lookup_key] = _median(reply[lookup_key] for reply in map_rows)
+    map_row["first_map_call_turn"] = _median(
+        outcome["first_map_call_turn"] for outcome in map_rows if outcome["first_map_call_turn"] is not None
     )
-    return row
+    return map_row
 
 
 _HEADERS = [
@@ -176,19 +176,19 @@ _HEADERS = [
 ]
 
 
-def _print_table(rows: list[dict]) -> None:
-    display_rows = [*rows, _median_row(rows)] if rows else []
-    widths = {h: len(h) for h in _HEADERS}
-    for row in display_rows:
-        for h in _HEADERS:
-            widths[h] = max(widths[h], len(str(row.get(h, ""))))
+def _print_table(map_rows: list[dict]) -> None:
+    display_rows = [*map_rows, _median_row(map_rows)] if map_rows else []
+    widths = {heading: len(heading) for heading in _HEADERS}
+    for map_row in display_rows:
+        for heading in _HEADERS:
+            widths[heading] = max(widths[heading], len(str(map_row.get(heading, ""))))
 
-    def fmt(values: dict) -> str:
-        return "  ".join(str(values.get(h, "")).ljust(widths[h]) for h in _HEADERS)
+    def fmt(value_list: dict) -> str:
+        return "  ".join(str(value_list.get(heading, "")).ljust(widths[heading]) for heading in _HEADERS)
 
-    print(fmt({h: h for h in _HEADERS}))
-    for row in display_rows:
-        print(fmt(row))
+    print(fmt({heading: heading for heading in _HEADERS}))
+    for map_row in display_rows:
+        print(fmt(map_row))
 
 
 def _percentile(sorted_vals: list, pct: float) -> float:
@@ -196,11 +196,11 @@ def _percentile(sorted_vals: list, pct: float) -> float:
     it, without pulling one in for four lines of arithmetic."""
     if not sorted_vals:
         return 0.0
-    k = (len(sorted_vals) - 1) * pct
-    lo, hi = math.floor(k), math.ceil(k)
-    if lo == hi:
-        return float(sorted_vals[int(k)])
-    return (sorted_vals[lo] * (hi - k)) + (sorted_vals[hi] * (k - lo))
+    entry_key = (len(sorted_vals) - 1) * pct
+    lower_index, upper_index = math.floor(entry_key), math.ceil(entry_key)
+    if lower_index == upper_index:
+        return float(sorted_vals[int(entry_key)])
+    return (sorted_vals[lower_index] * (upper_index - entry_key)) + (sorted_vals[upper_index] * (entry_key - lower_index))
 
 
 def ask_log_summary(path: str) -> dict:
@@ -209,20 +209,20 @@ def ask_log_summary(path: str) -> dict:
     there is nothing wrong with a run that never asked."""
     tokens, by_tool = [], collections.Counter()
     try:
-        with open(path, encoding="utf-8") as fh:
-            lines = fh.readlines()
+        with open(path, encoding="utf-8") as handle:
+            lines = handle.readlines()
     except OSError:
         lines = []
     for raw_line in lines:
-        line = raw_line.strip()
-        if not line:
+        text_line = raw_line.strip()
+        if not text_line:
             continue
         try:
-            row = json.loads(line)
+            map_row = json.loads(text_line)
         except ValueError:
             continue
-        tokens.append(row.get("tokens", 0))
-        by_tool[row.get("tool", "?")] += 1
+        tokens.append(map_row.get("tokens", 0))
+        by_tool[map_row.get("tool", "?")] += 1
     if not tokens:
         return {"n": 0, "median_tokens": 0, "p95_tokens": 0, "max_tokens": 0,
                 "by_tool": {}}
@@ -255,11 +255,11 @@ def main(argv: list[str] | None = None) -> int:
         help="print the size of every map answer logged under DIR/.wawe-ask.log "
              "instead: n, median/p95/max tokens, and how many came from each tool",
     )
-    args = parser.parse_args(argv)
+    arguments = parser.parse_args(argv)
 
-    if args.ask_log:
-        summary = ask_log_summary(os.path.join(args.ask_log, ".wawe-ask.log"))
-        if args.json:
+    if arguments.ask_log:
+        summary = ask_log_summary(os.path.join(arguments.ask_log, ".wawe-ask.log"))
+        if arguments.json:
             print(json.dumps(summary))
         else:
             print(f"n={summary['n']}  median_tokens={summary['median_tokens']}  "
@@ -267,17 +267,17 @@ def main(argv: list[str] | None = None) -> int:
                   f"by_tool={summary['by_tool']}")
         return 0
 
-    paths = sorted(_session_files(args.sessions))
-    if args.since:
-        cutoff = datetime.strptime(args.since, "%Y-%m-%d").timestamp()
-        paths = [p for p in paths if os.path.getmtime(p) >= cutoff]
+    paths = sorted(_session_files(arguments.sessions))
+    if arguments.since:
+        cutoff = datetime.strptime(arguments.since, "%Y-%m-%d").timestamp()
+        paths = [path_item for path_item in paths if os.path.getmtime(path_item) >= cutoff]
 
-    rows, skipped = _summarise_with_skips(paths)
+    map_rows, skipped = _summarise_with_skips(paths)
 
-    if args.json:
-        print(json.dumps(rows))
+    if arguments.json:
+        print(json.dumps(map_rows))
     else:
-        _print_table(rows)
+        _print_table(map_rows)
 
     if skipped:
         print(f"skipped {skipped} unparsable lines", file=sys.stderr)

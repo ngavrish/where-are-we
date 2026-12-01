@@ -490,9 +490,9 @@ class _BadParams(Exception):
     """A request's shape was wrong: reply -32602, do not touch the map."""
 
 
-def _reply(result: dict, ident) -> None:
+def _reply(outcome: dict, ident) -> None:
     sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": ident,
-                                 "result": result}) + "\n")
+                                 "result": outcome}) + "\n")
     sys.stdout.flush()
 
 
@@ -503,16 +503,16 @@ def _reply_error(code: int, message: str, ident) -> None:
     sys.stdout.flush()
 
 
-def _is_str_or_str_list(value) -> bool:
+def _is_str_or_str_list(entry_value) -> bool:
     """`words`/`name`/`phrase` accept a bare string or a list of strings."""
-    if isinstance(value, str):
+    if isinstance(entry_value, str):
         return True
-    if isinstance(value, (list, tuple)):
-        return all(isinstance(x, str) for x in value)
+    if isinstance(entry_value, (list, tuple)):
+        return all(isinstance(element, str) for element in entry_value)
     return False
 
 
-def each_of(value) -> list:
+def each_of(entry_value) -> list:
     """One argument or several. A list is one turn where seven calls were seven.
 
     Watched on APF-1934: a branch asked the map seven times in a row, then twice
@@ -521,10 +521,10 @@ def each_of(value) -> list:
     Nothing about the questions needed the previous answer; they were simply the
     only shape the tool had.
     """
-    if isinstance(value, (list, tuple)):
-        return [str(x) for x in value if str(x).strip()]
-    text = str(value or "").strip()
-    return [text] if text else []
+    if isinstance(entry_value, (list, tuple)):
+        return [str(element) for element in entry_value if str(element).strip()]
+    content = str(entry_value or "").strip()
+    return [content] if content else []
 
 
 # What one call may put into the conversation, in characters. It is a budget for
@@ -539,9 +539,9 @@ _ANSWER_BUDGET = 12000
 _HIT_BUDGET = 40
 
 
-def batch_share(budget: int, n: int, floor: int) -> int:
+def batch_share(budget: int, number: int, floor: int) -> int:
     """A batch splits the budget it would have spent on one question."""
-    return max(floor, budget // max(1, n))
+    return max(floor, budget // max(1, number))
 
 
 def batch_joined(pairs) -> str:
@@ -552,7 +552,7 @@ def batch_joined(pairs) -> str:
     pairs = list(pairs)
     if len(pairs) == 1:
         return pairs[0][1]
-    return "\n\n".join(f"### {q}\n{a}" for q, a in pairs)
+    return "\n\n".join(f"### {query_text}\n{first_item}" for query_text, first_item in pairs)
 
 
 # Paths this session must not be shown, as prefixes relative to the repository
@@ -571,21 +571,21 @@ def batch_joined(pairs) -> str:
 # why, because an answer that quietly omits what the map holds is the one way
 # this tool can be wrong rather than short.
 _HIDE_RAW = os.getenv("WAWE_HIDE") or ""
-_HIDE = tuple(p.strip().strip("/") for p in _HIDE_RAW.split(":") if p.strip())
+_HIDE = tuple(path_item.strip().strip("/") for path_item in _HIDE_RAW.split(":") if path_item.strip())
 
 
-def _hide(body: str) -> str:
+def _hide(body_text: str) -> str:
     """BODY without the lines that name a hidden path, and a word about it."""
-    if not _HIDE or not body:
-        return body
+    if not _HIDE or not body_text:
+        return body_text
     kept, dropped = [], 0
-    for line in body.splitlines():
-        if any(h in line for h in _HIDE):
+    for text_line in body_text.splitlines():
+        if any(heading in text_line for heading in _HIDE):
             dropped += 1
             continue
-        kept.append(line)
+        kept.append(text_line)
     if not dropped:
-        return body
+        return body_text
     what = ", ".join(_HIDE)
     kept.append(f"\n({dropped} row(s) under {what} are another branch's work "
                 f"and are not shown: they share this checkout and nothing else, "
@@ -593,8 +593,8 @@ def _hide(body: str) -> str:
     return "\n".join(kept)
 
 
-def _text(body: str) -> dict:
-    return {"content": [{"type": "text", "text": _hide(body)}]}
+def _text(body_text: str) -> dict:
+    return {"content": [{"type": "text", "text": _hide(body_text)}]}
 
 
 def _dispatch(mapper, out_dir: str, map_path: str, method, ident, *, params) -> None:
@@ -620,25 +620,25 @@ def _dispatch(mapper, out_dir: str, map_path: str, method, ident, *, params) -> 
 
     if not isinstance(params, dict):
         raise _BadParams("params must be an object")
-    name = params.get("name")
-    args = params.get("arguments")
-    if args is None:
-        args = {}
-    elif not isinstance(args, dict):
+    name_section = params.get("name")
+    arguments = params.get("arguments")
+    if arguments is None:
+        arguments = {}
+    elif not isinstance(arguments, dict):
         raise _BadParams("arguments must be an object")
 
-    if name == "ask":
-        words_field = args.get("words")
+    if name_section == "ask":
+        words_field = arguments.get("words")
         if words_field is not None and not _is_str_or_str_list(words_field):
             raise _BadParams("words must be a string or a list of strings")
-        files_field = args.get("files")
+        files_field = arguments.get("files")
         if files_field is not None and not _is_str_or_str_list(files_field):
             raise _BadParams("files must be a string or a list of strings")
         # `-` is the command line's "read the list on stdin", and stdin here
         # is the JSON-RPC pipe: an argument that named it would take the
         # session's next request for a file list. A client that wants a list
         # sends a list.
-        scope = [f for f in file_list(files_field) if f != "-"]
+        scope = [file_path for file_path in file_list(files_field) if file_path != "-"]
         spec = os.path.join(out_dir, "spec_map.md")
         has_spec = os.path.exists(spec)
 
@@ -667,29 +667,29 @@ def _dispatch(mapper, out_dir: str, map_path: str, method, ident, *, params) -> 
         asked = each_of(words_field) or [""]
         room = batch_share(_ANSWER_BUDGET, len(asked), 1500)
         pairs = []
-        for w in asked:
-            a = _ask_one(w, room)
-            log_answer(out_dir, "ask", w, a, room)
-            pairs.append((w, a))
+        for word in asked:
+            first_item = _ask_one(word, room)
+            log_answer(out_dir, "ask", word, first_item, room)
+            pairs.append((word, first_item))
         _reply(_text(batch_joined(pairs)), ident)
-    elif name == "defines":
-        name_field = args.get("name")
+    elif name_section == "defines":
+        name_field = arguments.get("name")
         if name_field is not None and not _is_str_or_str_list(name_field):
             raise _BadParams("name must be a string or a list of strings")
         wanted = each_of(name_field)
         # One pass over the map for the whole list: spans_for
         # already takes several names, and reading the map once per name
         # is the cost this batching exists to remove.
-        hits = mapper.spans_for(map_path, [w.lower() for w in wanted])
+        hits = mapper.spans_for(map_path, [word.lower() for word in wanted])
         answer = ("\n".join(hits) if hits
                   else "no declaration of "
-                       + ", ".join(repr(w) for w in wanted)
+                       + ", ".join(repr(word) for word in wanted)
                        + " in the map")
         log_answer(out_dir, "defines", ", ".join(wanted), answer,
                    len(answer))
         _reply(_text(answer), ident)
-    elif name == "at":
-        place_field = args.get("place")
+    elif name_section == "at":
+        place_field = arguments.get("place")
         if place_field is not None and not _is_str_or_str_list(place_field):
             raise _BadParams("place must be a string or a list of strings")
         wanted = each_of(place_field)
@@ -701,11 +701,11 @@ def _dispatch(mapper, out_dir: str, map_path: str, method, ident, *, params) -> 
             pairs.append((place, answer))
         _reply(_text(batch_joined(pairs) if pairs
                      else "give me a place: FILE:LINE"), ident)
-    elif name == "context":
-        name_field = args.get("name")
+    elif name_section == "context":
+        name_field = arguments.get("name")
         if name_field is not None and not _is_str_or_str_list(name_field):
             raise _BadParams("name must be a string or a list of strings")
-        limit_field = args.get("limit")
+        limit_field = arguments.get("limit")
         if limit_field is not None and not isinstance(limit_field, int):
             raise _BadParams("limit must be an integer")
         wanted = each_of(name_field)
@@ -715,30 +715,30 @@ def _dispatch(mapper, out_dir: str, map_path: str, method, ident, *, params) -> 
         limit = int(limit_field or CONTEXT_BUDGET)
         room = batch_share(limit, len(wanted), 1500)
         pairs = []
-        for w in wanted:
-            answer = context(map_path, w, room)
-            log_answer(out_dir, "context", w, answer, room)
-            pairs.append((w, answer))
+        for word in wanted:
+            answer = context(map_path, word, room)
+            log_answer(out_dir, "context", word, answer, room)
+            pairs.append((word, answer))
         _reply(_text(batch_joined(pairs) if pairs else "give me a name"), ident)
-    elif name == "affected":
-        files_field = args.get("files")
+    elif name_section == "affected":
+        files_field = arguments.get("files")
         if files_field is not None and not _is_str_or_str_list(files_field):
             raise _BadParams("files must be a string or a list of strings")
-        depth_field = args.get("depth")
+        depth_field = arguments.get("depth")
         if depth_field is not None and (not isinstance(depth_field, int)
                                         or isinstance(depth_field, bool)
                                         or depth_field < 1
                                         or depth_field > graph.MAX_DEPTH):
             raise _BadParams("depth must be an integer from 1 to "
                              f"{graph.MAX_DEPTH}")
-        fmt_field = args.get("format")
+        fmt_field = arguments.get("format")
         if fmt_field is not None and (not isinstance(fmt_field, str)
                                       or fmt_field not in graph.FORMATS):
             raise _BadParams("format must be one of "
                              + ", ".join(graph.FORMATS))
         # `-` is the command line's "read the list on stdin", and stdin here
         # is the JSON-RPC pipe, as it is for `ask`.
-        chosen = [f for f in file_list(files_field) if f != "-"]
+        chosen = [file_entry for file_entry in file_list(files_field) if file_entry != "-"]
         depth = graph.DEFAULT_DEPTH if depth_field is None else int(depth_field)
         # One question, so the whole budget: the files are one change rather
         # than a list of separate questions, and the flag prints at the same
@@ -748,8 +748,8 @@ def _dispatch(mapper, out_dir: str, map_path: str, method, ident, *, params) -> 
         log_answer(out_dir, "affected", ",".join(chosen), answer,
                    AFFECTED_BUDGET)
         _reply(_text(answer), ident)
-    elif name == "reaches":
-        name_field = args.get("name")
+    elif name_section == "reaches":
+        name_field = arguments.get("name")
         if name_field is not None and not isinstance(name_field, str):
             raise _BadParams("name must be a string")
         # One question, so the whole budget, and the flag prints at the same
@@ -758,24 +758,24 @@ def _dispatch(mapper, out_dir: str, map_path: str, method, ident, *, params) -> 
         log_answer(out_dir, "reaches", name_field or "", answer,
                    REACHES_BUDGET)
         _reply(_text(answer), ident)
-    elif name == "unreached":
-        limit_field = args.get("limit")
+    elif name_section == "unreached":
+        limit_field = arguments.get("limit")
         if limit_field is not None and (not isinstance(limit_field, int)
                                         or isinstance(limit_field, bool)
                                         or limit_field < 1):
             raise _BadParams("limit must be a positive integer")
-        rows = int(limit_field or UNREACHED_LIMIT)
-        answer = unreached_answer(map_path, rows, UNREACHED_BUDGET)
-        log_answer(out_dir, "unreached", str(rows), answer, UNREACHED_BUDGET)
+        map_rows = int(limit_field or UNREACHED_LIMIT)
+        answer = unreached_answer(map_path, map_rows, UNREACHED_BUDGET)
+        log_answer(out_dir, "unreached", str(map_rows), answer, UNREACHED_BUDGET)
         _reply(_text(answer), ident)
-    elif name == "path":
+    elif name_section == "path":
         ends = []
         for field in ("a", "b"):
-            value = args.get(field)
-            if not isinstance(value, str) or not value.strip():
+            entry_value = arguments.get(field)
+            if not isinstance(entry_value, str) or not entry_value.strip():
                 raise _BadParams(f"{field} must be a name, or FILE:NAME")
-            ends.append(value.strip())
-        depth_field = args.get("depth")
+            ends.append(entry_value.strip())
+        depth_field = arguments.get("depth")
         if depth_field is not None and (not isinstance(depth_field, int)
                                         or isinstance(depth_field, bool)
                                         or depth_field < 1
@@ -788,77 +788,77 @@ def _dispatch(mapper, out_dir: str, map_path: str, method, ident, *, params) -> 
         answer = path_answer(map_path, ends[0], ends[1], depth, GRAPH_BUDGET)
         log_answer(out_dir, "path", ",".join(ends), answer, GRAPH_BUDGET)
         _reply(_text(answer), ident)
-    elif name == "range":
-        name_field = args.get("name")
+    elif name_section == "range":
+        name_field = arguments.get("name")
         if not isinstance(name_field, str) or not name_field.strip():
             raise _BadParams("name must be a declared name")
         answer = range_answer(map_path, name_field.strip(), GRAPH_BUDGET)
         log_answer(out_dir, "range", name_field.strip(), answer, GRAPH_BUDGET)
         _reply(_text(answer), ident)
-    elif name in ("dead", "hot"):
-        limit_field = args.get("limit")
+    elif name_section in ("dead", "hot"):
+        limit_field = arguments.get("limit")
         if limit_field is not None and (not isinstance(limit_field, int)
                                         or isinstance(limit_field, bool)
                                         or limit_field < 1):
             raise _BadParams("limit must be a positive integer")
-        default = graph.DEAD_LIMIT if name == "dead" else graph.HOT_LIMIT
-        rows = int(limit_field or default)
-        answer = (dead_answer if name == "dead" else hot_answer)(
-            map_path, rows, GRAPH_BUDGET)
-        log_answer(out_dir, name, str(rows), answer, GRAPH_BUDGET)
+        default = graph.DEAD_LIMIT if name_section == "dead" else graph.HOT_LIMIT
+        map_rows = int(limit_field or default)
+        answer = (dead_answer if name_section == "dead" else hot_answer)(
+            map_path, map_rows, GRAPH_BUDGET)
+        log_answer(out_dir, name_section, str(map_rows), answer, GRAPH_BUDGET)
         _reply(_text(answer), ident)
-    elif name == "rank":
-        files_field = args.get("files")
+    elif name_section == "rank":
+        files_field = arguments.get("files")
         if files_field is not None and not _is_str_or_str_list(files_field):
             raise _BadParams("files must be a string or a list of strings")
-        words_field = args.get("words")
+        words_field = arguments.get("words")
         if words_field is not None and not _is_str_or_str_list(words_field):
             raise _BadParams("words must be a string or a list of strings")
-        limit_field = args.get("limit")
+        limit_field = arguments.get("limit")
         if limit_field is not None and (not isinstance(limit_field, int)
                                         or isinstance(limit_field, bool)
                                         or limit_field < 1):
             raise _BadParams("limit must be a positive integer")
-        chosen = [f for f in file_list(files_field) if f != "-"]
+        chosen = [path_entry for path_entry in file_list(files_field) if path_entry != "-"]
         answer = rank_lines(map_path, chosen, each_of(words_field),
                             int(limit_field or RANK_LIMIT))
         log_answer(out_dir, "rank", ",".join(chosen), answer, len(answer))
         _reply(_text(answer), ident)
-    elif name == "callers":
-        name_field = args.get("name")
+    elif name_section == "callers":
+        name_field = arguments.get("name")
         if name_field is not None and not _is_str_or_str_list(name_field):
             raise _BadParams("name must be a string or a list of strings")
         json_path = os.path.join(out_dir, "framework_map.json")
         wanted = each_of(name_field)
         lines = []
-        for w in wanted:
-            hits = callers(json_path, w)
-            lines.append(f"{w}: " + ", ".join(hits) if hits
-                         else f"nothing in the map calls {w}")
+        for word in wanted:
+            hits = callers(json_path, word)
+            lines.append(f"{word}: " + ", ".join(hits) if hits
+                         else f"nothing in the map calls {word}")
         answer = "\n".join(lines)
         log_answer(out_dir, "callers", ", ".join(wanted), answer,
                    len(answer))
         _reply(_text(answer), ident)
-    elif name == "callees":
-        name_field = args.get("name")
+    elif name_section == "callees":
+        name_field = arguments.get("name")
         if name_field is not None and not _is_str_or_str_list(name_field):
             raise _BadParams("name must be a string or a list of strings")
         json_path = os.path.join(out_dir, "framework_map.json")
         wanted = each_of(name_field)
         lines = []
-        for w in wanted:
-            a = callees_line(json_path, w)
+        for word in wanted:
+            first_item = callees_line(json_path, word)
             # One log line per name, as `impact` does: a batch of five names
             # is five answers, and one row holding all of them says nothing
             # about what any of them cost.
-            log_answer(out_dir, "callees", w, a, len(a))
-            lines.append(a)
+            log_answer(out_dir, "callees", word, first_item, len(first_item))
+            lines.append(first_item)
         _reply(_text("\n".join(lines)), ident)
-    elif name == "impact":
-        name_field = args.get("name")
+    elif name_section == "impact":
+        name_field = arguments.get("name")
         if name_field is not None and not _is_str_or_str_list(name_field):
             raise _BadParams("name must be a string or a list of strings")
-        depth_field = args.get("depth")
+        depth_field = arguments.get("depth")
         # The schema says 1 to 6, and a request outside it is a malformed
         # request, not a question to answer: it used to come back as a
         # result whose text complained, which a client reads as an answer.
@@ -872,29 +872,29 @@ def _dispatch(mapper, out_dir: str, map_path: str, method, ident, *, params) -> 
         depth = 3 if depth_field is None else int(depth_field)
         wanted = each_of(name_field)
         pairs = []
-        for w in wanted:
-            a = impact(json_path, w, depth)
-            log_answer(out_dir, "impact", w, a, len(a))
-            pairs.append((w, a))
+        for word in wanted:
+            first_item = impact(json_path, word, depth)
+            log_answer(out_dir, "impact", word, first_item, len(first_item))
+            pairs.append((word, first_item))
         _reply(_text(batch_joined(pairs) if pairs else ""), ident)
-    elif name == "find":
-        phrase_field = args.get("phrase")
+    elif name_section == "find":
+        phrase_field = arguments.get("phrase")
         if phrase_field is not None and not _is_str_or_str_list(phrase_field):
             raise _BadParams("phrase must be a string or a list of strings")
-        limit_field = args.get("limit")
+        limit_field = arguments.get("limit")
         if limit_field is not None and not isinstance(limit_field, int):
             raise _BadParams("limit must be an integer")
         phrases = each_of(phrase_field) or [""]
         limit = int(limit_field or _HIT_BUDGET)
         room = batch_share(limit, len(phrases), 5)
         pairs = []
-        for p in phrases:
-            a = mapper.find_text(out_dir, p, room)
-            log_answer(out_dir, "find", p, a, room)
-            pairs.append((p, a))
+        for path_item in phrases:
+            first_item = mapper.find_text(out_dir, path_item, room)
+            log_answer(out_dir, "find", path_item, first_item, room)
+            pairs.append((path_item, first_item))
         _reply(_text(batch_joined(pairs)), ident)
-    elif name == "more":
-        handle_field = args.get("handle")
+    elif name_section == "more":
+        handle_field = arguments.get("handle")
         if handle_field is not None and not _is_str_or_str_list(handle_field):
             raise _BadParams("handle must be a string or a list of strings")
         handles = each_of(handle_field) or [""]
@@ -903,12 +903,12 @@ def _dispatch(mapper, out_dir: str, map_path: str, method, ident, *, params) -> 
         # that printed it, and costs the same on every turn after.
         room = batch_share(_ANSWER_BUDGET, len(handles), 1500)
         pairs = []
-        for h in handles:
-            a = mapper.more(map_path, h, room)
-            log_answer(out_dir, "more", h, a, room)
-            pairs.append((h, a))
+        for heading in handles:
+            first_item = mapper.more(map_path, heading, room)
+            log_answer(out_dir, "more", heading, first_item, room)
+            pairs.append((heading, first_item))
         _reply(_text(batch_joined(pairs)), ident)
-    elif name == "sections":
+    elif name_section == "sections":
         try:
             answer = "\n".join(map_heads(map_path))
             log_answer(out_dir, "sections", "", answer, len(answer))
@@ -916,7 +916,7 @@ def _dispatch(mapper, out_dir: str, map_path: str, method, ident, *, params) -> 
         except OSError as exc:
             _reply(_text(f"no map at {map_path}: {exc}"), ident)
     else:
-        _reply(_text(f"no tool named {name!r}"), ident)
+        _reply(_text(f"no tool named {name_section!r}"), ident)
 
 
 def serve(out_dir: str) -> int:
@@ -932,21 +932,21 @@ def serve(out_dir: str) -> int:
 
     try:
         for raw_line in sys.stdin:
-            line = raw_line.strip()
-            if not line:
+            text_line = raw_line.strip()
+            if not text_line:
                 continue
             try:
-                request = json.loads(line)
+                request = json.loads(text_line)
             except ValueError:
                 continue
             if not isinstance(request, dict):
                 continue  # not a JSON-RPC object; nothing sane to reply to
             method, ident = request.get("method"), request.get("id")
-            params = request.get("params")
-            if params is None:
-                params = {}
+            params_section = request.get("params")
+            if params_section is None:
+                params_section = {}
             try:
-                _dispatch(mapper, out_dir, map_path, method, ident=ident, params=params)
+                _dispatch(mapper, out_dir, map_path, method, ident=ident, params=params_section)
             except _BadParams as exc:
                 _reply_error(-32602, str(exc), ident)
             except BrokenPipeError:

@@ -86,8 +86,8 @@ def load(map_dir: str) -> dict:
     at a reader who asked a fair question of a directory with no map in it.
     """
     try:
-        with open(os.path.join(map_dir, MAP_NAME), encoding="utf-8") as fh:
-            return json.load(fh) or {}
+        with open(os.path.join(map_dir, MAP_NAME), encoding="utf-8") as handle:
+            return json.load(handle) or {}
     except (OSError, ValueError):
         return {}
 
@@ -119,18 +119,18 @@ def changed_files(repo: str, ref: str = "HEAD") -> tuple:
         detail = (done.stderr or "").strip().splitlines()
         return [], (f"git diff --name-only {ref} in {repo} failed: "
                     + (detail[0] if detail else f"exit {done.returncode}"))
-    return [line.strip() for line in done.stdout.splitlines() if line.strip()], ""
+    return [text_line.strip() for text_line in done.stdout.splitlines() if text_line.strip()], ""
 
 
-def _subject_file(row: dict) -> str:
+def _subject_file(map_row: dict) -> str:
     """The file one `xrefs` row is about.
 
     A `calls` row's subject is `<file>:<func>` and every other row's subject
     is the file itself, which is the same split `ask.py` makes when it reads
     a resolution off this table.
     """
-    subject = str(row.get("subject") or "")
-    if row.get("edge") == "calls":
+    subject = str(map_row.get("subject") or "")
+    if map_row.get("edge") == "calls":
         return subject.rpartition(":")[0]
     return subject
 
@@ -144,7 +144,7 @@ def _plural(count: int, word: str) -> str:
     return f"{count} {word}" if count == 1 else f"{count} {word}s"
 
 
-def _climb(m: dict, seeds, depth=None, *, up: bool = True,
+def _climb(map_doc: dict, seeds, depth=None, *, up: bool = True,
            goal=None) -> dict:
     """The one walk over the map's `calls` rows, in whichever direction.
 
@@ -182,56 +182,56 @@ def _climb(m: dict, seeds, depth=None, *, up: bool = True,
     keeping paths.
     """
     index: dict = {}
-    for row in m.get("xrefs") or ():
-        if row.get("edge") != "calls":
+    for map_row in map_doc.get("xrefs") or ():
+        if map_row.get("edge") != "calls":
             continue
-        key = row.get("object") if up else str(row.get("subject") or "")
-        index.setdefault(key, []).append(row)
+        object_section = map_row.get("object") if up else str(map_row.get("subject") or "")
+        index.setdefault(object_section, []).append(map_row)
 
-    seen: dict = {}
-    for node in seeds:
-        seen.setdefault(node, (0, None, None))
-    frontier = sorted(seen)
+    visited: dict = {}
+    for tree_node in seeds:
+        visited.setdefault(tree_node, (0, None, None))
+    frontier = sorted(visited)
     hop = 0
     while frontier and (depth is None or hop < depth):
         hop += 1
-        found = []
-        for node in frontier:
-            for reached, row in _next_nodes(index, node, up=up):
-                if reached in seen:
+        matches = []
+        for tree_node in frontier:
+            for reached, map_row in _next_nodes(index, tree_node, up=up):
+                if reached in visited:
                     continue
-                seen[reached] = (hop, row, node)
-                found.append(reached)
-        frontier = sorted(found)
-        if goal and any(node in goal for node in frontier):
+                visited[reached] = (hop, map_row, tree_node)
+                matches.append(reached)
+        frontier = sorted(matches)
+        if goal and any(tree_node in goal for tree_node in frontier):
             break
-    return seen
+    return visited
 
 
-def _next_nodes(index: dict, node: tuple, *, up: bool):
+def _next_nodes(index: dict, tree_node: tuple, *, up: bool):
     """The nodes one hop from `node`, with the row that gets there."""
-    holder, name = node
+    holder, symbol_name = tree_node
     if up:
-        for row in index.get(name, ()):
-            settled = row.get("file")
+        for map_row in index.get(symbol_name, ()):
+            settled = map_row.get("file")
             if settled != holder and not (
-                    settled is None and holder in (row.get("candidates") or ())):
+                    settled is None and holder in (map_row.get("candidates") or ())):
                 continue
             caller_file, _, caller_name = str(
-                row.get("subject") or "").rpartition(":")
-            yield (caller_file, caller_name), row
+                map_row.get("subject") or "").rpartition(":")
+            yield (caller_file, caller_name), map_row
         return
-    rows = sorted(index.get(f"{holder}:{name}", ()),
-                  key=lambda r: (str(r.get("object") or ""), r.get("line") or 0,
-                                 str(r.get("resolution"))))
-    for row in rows:
-        settled = row.get("file")
+    line_section = sorted(index.get(f"{holder}:{symbol_name}", ()),
+                  key=lambda outcome: (str(outcome.get("object") or ""), outcome.get("line") or 0,
+                                 str(outcome.get("resolution"))))
+    for map_row in line_section:
+        settled = map_row.get("file")
         for target in ([settled] if settled
-                       else sorted(str(c) for c in (row.get("candidates") or ()))):
-            yield (target, str(row.get("object") or "")), row
+                       else sorted(str(candidate) for candidate in (map_row.get("candidates") or ()))):
+            yield (target, str(map_row.get("object") or "")), map_row
 
 
-def affected(m: dict, files, depth: int = DEFAULT_DEPTH) -> dict:
+def affected(map_doc: dict, files, depth: int = DEFAULT_DEPTH) -> dict:
     """What a change to `files` reaches, walked upward over the `calls` rows.
 
     `files` are repo-relative paths or directory prefixes, matched by the
@@ -255,23 +255,23 @@ def affected(m: dict, files, depth: int = DEFAULT_DEPTH) -> dict:
     says nothing about it), `pytest` node ids, and the counts the first line
     of the answer states.
     """
-    wanted = [f for f in files if f]
+    wanted = [file_path for file_path in files if file_path]
     depth = max(1, min(int(depth), MAX_DEPTH))
-    root = m.get("repo") or ""
+    root = map_doc.get("repo") or ""
 
     subjects, seeds = [], []
-    for row in m.get("xrefs") or ():
-        subject_file = _subject_file(row)
+    for map_row in map_doc.get("xrefs") or ():
+        subject_file = _subject_file(map_row)
         subjects.append(subject_file)
-        if row.get("edge") == "declares" and _rank_graph.matches(
+        if map_row.get("edge") == "declares" and _rank_graph.matches(
                 subject_file, root, wanted):
-            seeds.append((subject_file, row.get("object")))
+            seeds.append((subject_file, map_row.get("object")))
 
-    seen = _climb(m, seeds, depth)
-    return _blocks_from(m, root, wanted, depth, seen, subjects=set(subjects))
+    visited = _climb(map_doc, seeds, depth)
+    return _blocks_from(map_doc, root, wanted, depth, visited, subjects=set(subjects))
 
 
-def _declaration_sites(m: dict) -> tuple:
+def _declaration_sites(map_doc: dict) -> tuple:
     """`(step_at, func_at)`, both read off `spans` in one pass.
 
     Where each declaration of each kind sits. A behave step is two
@@ -288,17 +288,17 @@ def _declaration_sites(m: dict) -> tuple:
     does, off a phrase in a feature file.
     """
     step_at, func_at = {}, {}
-    for name, sites in (m.get("spans") or {}).items():
+    for symbol_name, sites in (map_doc.get("spans") or {}).items():
         for site in sites or ():
             where = (site.get("file"), site.get("start"))
             if site.get("kind") == "step":
-                step_at.setdefault(where, name)
+                step_at.setdefault(where, symbol_name)
             elif site.get("kind") == "function":
-                func_at.setdefault((site.get("file"), name), site.get("start"))
+                func_at.setdefault((site.get("file"), symbol_name), site.get("start"))
     return step_at, func_at
 
 
-def _routes_reached(m: dict, reached_files: set) -> list:
+def _routes_reached(map_doc: dict, reached_files: set) -> list:
     """The `routes_served` rows served from a file the walk reached.
 
     That key ends in the basename of the file serving each route and holds no
@@ -306,16 +306,16 @@ def _routes_reached(m: dict, reached_files: set) -> list:
     reached and the block's head says so out loud. Two files of one basename
     would both match; nothing in the map distinguishes them at this key.
     """
-    bases = {os.path.basename(f) for f in reached_files}
-    out = []
-    for route in m.get("routes_served") or ():
-        hit = _ROUTE_FILE.search(str(route))
-        if hit and hit.group(1) in bases:
-            out.append(str(route))
-    return out
+    bases = {os.path.basename(file_path) for file_path in reached_files}
+    collected = []
+    for route in map_doc.get("routes_served") or ():
+        matched = _ROUTE_FILE.search(str(route))
+        if matched and matched.group(1) in bases:
+            collected.append(str(route))
+    return collected
 
 
-def _steps_reached(m: dict, root: str, seen: dict) -> tuple:
+def _steps_reached(map_doc: dict, root: str, visited: dict) -> tuple:
     """`(steps, by_phrase)`: the step functions among the walked nodes.
 
     `steps` is `(phrase, module, function, hops)` per step function reached,
@@ -332,31 +332,31 @@ def _steps_reached(m: dict, root: str, seen: dict) -> tuple:
     closer to what was asked about. Ties by phrase, then by module and
     function, so the choice does not depend on the order the walk found them.
     """
-    step_at, func_at = _declaration_sites(m)
+    step_at, func_at = _declaration_sites(map_doc)
     by_site: dict = {}
-    for (holder, name), found in seen.items():
-        hop = found[0]
-        start = func_at.get((holder, name))
+    for (holder, symbol_name), matches in visited.items():
+        hop = matches[0]
+        start = func_at.get((holder, symbol_name))
         if step_at.get((holder, start)) is None:
             continue
         by_site.setdefault((holder, start), []).append(
-            ((1 if " " in name else 0, len(name), name), hop))
+            ((1 if " " in symbol_name else 0, len(symbol_name), symbol_name), hop))
     steps = []
-    for (holder, start), found in by_site.items():
+    for (holder, start), matches in by_site.items():
         steps.append((step_at[(holder, start)],
                       _rank_graph.relative(holder, root),
-                      min(found)[0][2], min(hop for _rank, hop in found)))
+                      min(matches)[0][2], min(hop for _rank, hop in matches)))
     steps.sort()
 
     by_phrase: dict = {}
-    for phrase, holder, name, hop in sorted(steps, key=lambda s: (s[3], *s[:3])):
-        key = _normalise(phrase)[:PHRASE_HEAD]
-        if key:
-            by_phrase.setdefault(key, (phrase, holder, name, hop))
+    for phrase, holder, symbol_name, hop in sorted(steps, key=lambda string_item: (string_item[3], *string_item[:3])):
+        lookup_key = _normalise(phrase)[:PHRASE_HEAD]
+        if lookup_key:
+            by_phrase.setdefault(lookup_key, (phrase, holder, symbol_name, hop))
     return steps, by_phrase
 
 
-def _blocks_from(m: dict, root: str, wanted: list, depth: int, seen: dict,
+def _blocks_from(map_doc: dict, root: str, wanted: list, depth: int, visited: dict,
                  *, subjects: set) -> dict:
     """The reached nodes turned into the lists the answer prints.
 
@@ -366,27 +366,27 @@ def _blocks_from(m: dict, root: str, wanted: list, depth: int, seen: dict,
     those steps are in, and `routes_served`, `page_objects` and
     `pytest_tests` each name a file the walk may have reached.
     """
-    steps, by_phrase = _steps_reached(m, root, seen)
-    reached_files = {holder for holder, _name in seen}
+    steps, by_phrase = _steps_reached(map_doc, root, visited)
+    reached_files = {holder for holder, _name in visited}
 
-    scenarios, unbound = _scenarios(m, root, wanted, by_phrase)
-    features = sorted({row[0] for row in scenarios})
+    scenarios, unbound = _scenarios(map_doc, root, wanted, by_phrase)
+    features = sorted({map_row[0] for map_row in scenarios})
 
-    routes = _routes_reached(m, reached_files)
+    routes = _routes_reached(map_doc, reached_files)
 
     relative = {_rank_graph.relative(f, root) for f in reached_files}
-    pages = sorted(p for p in (m.get("page_objects") or ()) if p in relative)
+    pages = sorted(path_item for path_item in (map_doc.get("page_objects") or ()) if path_item in relative)
 
     cases = []
-    for rel, names in sorted((m.get("pytest_tests") or {}).items()):
-        for holder, name in seen:
-            if _rank_graph.relative(holder, root) == rel and name in (names or ()):
-                cases.append(f"{rel}::{name}")
+    for rel, names in sorted((map_doc.get("pytest_tests") or {}).items()):
+        for holder, symbol_name in visited:
+            if _rank_graph.relative(holder, root) == rel and symbol_name in (names or ()):
+                cases.append(f"{rel}::{symbol_name}")
     cases.sort()
 
     unreachable = sorted(
-        f for f in wanted
-        if not any(_rank_graph.matches(s, root, [f]) for s in subjects))
+        file_entry for file_entry in wanted
+        if not any(_rank_graph.matches(string_item, root, [file_entry]) for string_item in subjects))
 
     # A named file the map declares and no `calls` row lands on. It is not
     # `unreachable`, which is a file with no `xrefs` row at all, and the
@@ -401,28 +401,28 @@ def _blocks_from(m: dict, root: str, wanted: list, depth: int, seen: dict,
     # selection file, so the README pipeline printed "nothing to run" for a
     # change a scenario genuinely exercises.
     called = set()
-    for row in m.get("xrefs") or ():
-        if row.get("edge") != "calls":
+    for map_row in map_doc.get("xrefs") or ():
+        if map_row.get("edge") != "calls":
             continue
-        for path in [row.get("file"), *list(row.get("candidates") or ())]:
+        for path in [map_row.get("file"), *list(map_row.get("candidates") or ())]:
             if path:
                 called.add(str(path))
     uncalled = sorted(
-        f for f in wanted
-        if f not in unreachable
-        and not any(_rank_graph.matches(c, root, [f]) for c in called))
+        file_path for file_path in wanted
+        if file_path not in unreachable
+        and not any(_rank_graph.matches(candidate, root, [file_path]) for candidate in called))
 
-    total = sum(len(f.get("scenarios") or ())
-                for f in (m.get("features") or {}).values())
+    total = sum(len(path_entry.get("scenarios") or ())
+                for path_entry in (map_doc.get("features") or {}).values())
     return {"files": list(wanted), "depth": depth, "scenarios": scenarios,
             "features": features, "routes": routes, "pages": pages,
             "steps": steps, "pytest": cases, "unreachable": unreachable,
-            "uncalled": uncalled, "rate": _rate(m),
+            "uncalled": uncalled, "rate": _rate(map_doc),
             "total_scenarios": total, "unbound": unbound,
-            "no_edges": edge_count(m) == 0}
+            "no_edges": edge_count(map_doc) == 0}
 
 
-def _scenarios(m: dict, root: str, wanted: list, by_phrase: dict) -> tuple:
+def _scenarios(map_doc: dict, root: str, wanted: list, by_phrase: dict) -> tuple:
     """`(rows, unbound)`: the scenarios this change reaches, and why each one.
 
     A row is `(feature file, name, line, why)`, and there are two kinds of
@@ -445,43 +445,43 @@ def _scenarios(m: dict, root: str, wanted: list, by_phrase: dict) -> tuple:
     features do not meet.
     """
     known = []
-    for phrases in (m.get("steps") or {}).values():
+    for phrases in (map_doc.get("steps") or {}).values():
         for phrase in phrases or ():
-            key = _normalise(phrase)[:PHRASE_HEAD]
-            if key:
-                known.append(key)
-    rows, unbound = [], 0
-    for rel, entry in sorted((m.get("features") or {}).items()):
-        body = source.body(m, os.path.join(root, rel))
+            lookup_key = _normalise(phrase)[:PHRASE_HEAD]
+            if lookup_key:
+                known.append(lookup_key)
+    map_rows, unbound = [], 0
+    for rel, map_entry in sorted((map_doc.get("features") or {}).items()):
+        body_text = source.body(map_doc, os.path.join(root, rel))
         itself = _rank_graph.matches(os.path.join(root, rel), root, wanted)
-        marks = sorted((s.get("line") or 0, s.get("name") or "")
-                       for s in (entry.get("scenarios") or ()))
-        for i, (line, name) in enumerate(marks):
-            end = marks[i + 1][0] - 1 if i + 1 < len(marks) else len(body)
+        marks = sorted((string_item.get("line") or 0, string_item.get("name") or "")
+                       for string_item in (map_entry.get("scenarios") or ()))
+        for index, (text_line, symbol_name) in enumerate(marks):
+            end = marks[index + 1][0] - 1 if index + 1 < len(marks) else len(body_text)
             hits = []
-            for offset, text in enumerate(body[line:end], line + 1):
-                step = _STEP_LINE.match(text)
+            for offset, content in enumerate(body_text[text_line:end], text_line + 1):
+                step = _STEP_LINE.match(content)
                 if not step:
                     continue
                 low = _QUOTED.sub("", step.group(1)).strip().lower()
-                for key, (phrase, holder, func, hop) in by_phrase.items():
-                    if key in low:
+                for lookup_key, (phrase, holder, func, hop) in by_phrase.items():
+                    if lookup_key in low:
                         hits.append((hop, offset, phrase, holder, func))
                         break
-            if not _binds(known, body, line, end):
+            if not _binds(known, body_text, text_line, end):
                 unbound += 1
             if itself:
                 # The file the change is in. That beats any path through a
                 # step, because the scenario is going to run whatever its
                 # steps call.
-                rows.append((rel, name, line, "the feature file itself changed"))
+                map_rows.append((rel, symbol_name, text_line, "the feature file itself changed"))
             elif hits:
                 hop, _offset, phrase, holder, func = min(hits)
-                rows.append((rel, name, line, _via(phrase, holder, func, hop)))
+                map_rows.append((rel, symbol_name, text_line, _via(phrase, holder, func, hop)))
     # By where each scenario is written rather than by what it is called, so
     # a feature file reads here in the order it reads on disk.
-    rows.sort(key=lambda row: (row[0], row[2], row[1]))
-    return rows, unbound
+    map_rows.sort(key=lambda map_row: (map_row[0], map_row[2], map_row[1]))
+    return map_rows, unbound
 
 
 def _via(phrase: str, holder: str, func: str, hop: int) -> str:
@@ -495,7 +495,7 @@ def _via(phrase: str, holder: str, func: str, hop: int) -> str:
     return f"via `{phrase}` in `{holder}:{func}`, {_plural(hop, 'hop')}"
 
 
-def _binds(known: list, body: list, line: int, end: int) -> bool:
+def _binds(known: list, body_text: list, text_line: int, end: int) -> bool:
     """Whether any step phrase in this map matches any line of one scenario.
 
     Every phrase, not only the reached ones: a scenario whose steps no module
@@ -503,17 +503,17 @@ def _binds(known: list, body: list, line: int, end: int) -> bool:
     between "your change touches nothing this scenario does" and "this map
     cannot tell you either way".
     """
-    for text in body[line:end]:
-        step = _STEP_LINE.match(text)
+    for content in body_text[text_line:end]:
+        step = _STEP_LINE.match(content)
         if not step:
             continue
         low = _QUOTED.sub("", step.group(1)).strip().lower()
-        if any(key in low for key in known):
+        if any(lookup_key in low for lookup_key in known):
             return True
     return False
 
 
-def edge_count(m: dict) -> int:
+def edge_count(map_doc: dict) -> int:
     """How many cross-file `calls` edges the walk wrote, over every language.
 
     `resolution()` counts callee names some indexed file declares, and a name
@@ -526,8 +526,8 @@ def edge_count(m: dict) -> int:
     list of names under a head that does not say so reads as a coverage
     report when it is a fact about the walk.
     """
-    stats = m.get("call_graph_stats") or {}
-    return sum(int((row or {}).get("edges") or 0) for row in stats.values())
+    stats = map_doc.get("call_graph_stats") or {}
+    return sum(int((map_row or {}).get("edges") or 0) for map_row in stats.values())
 
 
 # The one sentence `affected`, `reaches` and `unreached` add when the graph
@@ -541,7 +541,7 @@ NO_EDGES = (" There are no call graph edges in this map, so every walk here "
             "tests.")
 
 
-def summary(result: dict, limit: int) -> str:
+def summary(outcome: dict, limit: int) -> str:
     """The first line of every answer: what was counted, and under what rules.
 
     Every character of it is a character no block gets, so it says the counts,
@@ -554,28 +554,28 @@ def summary(result: dict, limit: int) -> str:
     a selection cut in half is a test run that misses tests. The line says
     "printed whole" there rather than a number nothing was measured against.
     """
-    files = result["files"]
+    files = outcome["files"]
     named = ", ".join(files) if len(files) <= FILES_NAMED else _plural(len(files), "file")
-    head = (f"Affected by a change to {named}: {len(result['scenarios'])} of "
-            f"{result['total_scenarios']} scenarios, "
-            f"{_plural(len(result['features']), 'feature file')}, "
-            f"{_plural(len(result['routes']), 'route')}, "
-            f"{_plural(len(result['pages']), 'page object')}, "
-            f"{_plural(len(result['steps']), 'step function')}. Depth "
-            f"{result['depth']}, "
+    heading = (f"Affected by a change to {named}: {len(outcome['scenarios'])} of "
+            f"{outcome['total_scenarios']} scenarios, "
+            f"{_plural(len(outcome['features']), 'feature file')}, "
+            f"{_plural(len(outcome['routes']), 'route')}, "
+            f"{_plural(len(outcome['pages']), 'page object')}, "
+            f"{_plural(len(outcome['steps']), 'step function')}. Depth "
+            f"{outcome['depth']}, "
             + (f"{limit} characters." if limit else "printed whole."))
-    if result["unbound"]:
-        head += (f" {result['unbound']} of {result['total_scenarios']} "
+    if outcome["unbound"]:
+        heading += (f" {outcome['unbound']} of {outcome['total_scenarios']} "
                  "scenarios hold no step this map binds to a step function.")
-    left = len(result["unreachable"])
+    left = len(outcome["unreachable"])
     if left:
         # In the first line and not only in the block, because the block is
         # the one this answer gives up first at a small budget, and a
         # selection that drops the sentence saying it is partial is the one
         # way this tool can be actively wrong.
-        head += (f" No xrefs row names {left} of the files given, so this "
+        heading += (f" No xrefs row names {left} of the files given, so this "
                  f"answer says nothing about {'it' if left == 1 else 'them'}.")
-    kept = len(result["uncalled"])
+    kept = len(outcome["uncalled"])
     if kept:
         # Beside the `unreachable` sentence and for the same reason: this is
         # the other way an answer can be partial, and it is the quieter one,
@@ -583,13 +583,13 @@ def summary(result: dict, limit: int) -> str:
         # rate is here rather than on every answer: it is what says whether a
         # zero is about the tests or about the resolver, and this is the one
         # branch where a reader cannot tell.
-        head += (f" No calls row lands on {kept} of the files given, so this "
+        heading += (f" No calls row lands on {kept} of the files given, so this "
                  "map does not know what calls "
                  f"{'it' if kept == 1 else 'them'}: either nothing does, or a "
-                 "caller the resolver could not place. " + result["rate"])
-    if result["no_edges"]:
-        head += NO_EDGES
-    return head
+                 "caller the resolver could not place. " + outcome["rate"])
+    if outcome["no_edges"]:
+        heading += NO_EDGES
+    return heading
 
 
 # The blocks one answer prints, in order: the name a `more:aff:` handle
@@ -609,15 +609,15 @@ BLOCKS = (
     ("unreachable", "## Unreachable from the graph (no xrefs row names them)",
      25),
 )
-NAMES = tuple(name for name, _head, _pct in BLOCKS)
-HEADS = {name: head for name, head, _pct in BLOCKS}
+NAMES = tuple(symbol_name for symbol_name, _head, _pct in BLOCKS)
+HEADS = {symbol_name: heading for symbol_name, heading, _pct in BLOCKS}
 
 # The two forms `--affected-format` prints instead of the blocks. Each is one
 # block of its own, so it is cut and handed back by the same rules.
 FORMATS = ("behave", "pytest")
 
 
-def selectors(result: dict, fmt: str) -> list:
+def selectors(outcome: dict, fmt: str) -> list:
     """The runner's own arguments and nothing else, for the file form.
 
     Empty where the change reaches nothing, which is where this differs from
@@ -626,13 +626,13 @@ def selectors(result: dict, fmt: str) -> list:
     sentence in that file is an argument to behave, and behave fails on it.
     """
     if fmt == "behave":
-        return _behave_lines(result) if result["scenarios"] else []
+        return _behave_lines(outcome) if outcome["scenarios"] else []
     if fmt == "pytest":
-        return list(result["pytest"])
+        return list(outcome["pytest"])
     return []
 
 
-def block_lines(result: dict, block: str) -> list:
+def block_lines(outcome: dict, block: str) -> list:
     """One block's rows, whole, before anything is cut to a budget.
 
     Empty for a block with nothing in it: the first line already printed the
@@ -641,25 +641,25 @@ def block_lines(result: dict, block: str) -> list:
     exception, because there the block is the whole answer.
     """
     if block == "scenarios":
-        return [f"- `{rel}:{line}` {name}, {why}"
-                for rel, name, line, why in result["scenarios"]]
+        return [f"- `{rel}:{text_line}` {symbol_name}, {why}"
+                for rel, symbol_name, text_line, why in outcome["scenarios"]]
     if block == "features":
-        return [f"- `{rel}`" for rel in result["features"]]
+        return [f"- `{rel}`" for rel in outcome["features"]]
     if block == "routes":
-        return [f"- {route}" for route in result["routes"]]
+        return [f"- {route}" for route in outcome["routes"]]
     if block == "pages":
-        return [f"- `{rel}`" for rel in result["pages"]]
+        return [f"- `{rel}`" for rel in outcome["pages"]]
     if block == "unreachable":
-        return [f"- `{rel}`" for rel in result["unreachable"]]
+        return [f"- `{rel}`" for rel in outcome["unreachable"]]
     if block == "behave":
-        return _behave_lines(result)
+        return _behave_lines(outcome)
     if block == "pytest":
-        return result["pytest"] or [
+        return outcome["pytest"] or [
             "no pytest case in this map is reached by a change to these files"]
     return []
 
 
-def format_head(result: dict, block: str) -> str:
+def format_head(outcome: dict, block: str) -> str:
     """The head of a `--affected-format` block, which says which form it is.
 
     A caller pastes this into a pipeline without reading the block above it,
@@ -667,9 +667,9 @@ def format_head(result: dict, block: str) -> str:
     """
     if block == "pytest":
         return "## pytest node ids, one per line"
-    if not result["scenarios"]:
+    if not outcome["scenarios"]:
         return "## behave selection"
-    if _combined(result):
+    if _combined(outcome):
         return ("## behave selection, one argument pair per line for `xargs "
                 f"behave`: more than {NAME_ARGS} scenarios, so one --name per "
                 "feature file alternating its affected scenarios; two "
@@ -679,7 +679,7 @@ def format_head(result: dict, block: str) -> str:
             "name are one selector and behave runs both")
 
 
-def _behave_lines(result: dict) -> list:
+def _behave_lines(outcome: dict) -> list:
     """The behave arguments that select exactly the scenarios named above.
 
     One `--name` per affected scenario, anchored on the whole name, and
@@ -721,35 +721,35 @@ def _behave_lines(result: dict) -> list:
     `--name` is a regular expression behave searches the scenario's name
     with, and `_name_pattern` is how one is written.
     """
-    if not result["scenarios"]:
+    if not outcome["scenarios"]:
         return [("nothing to run: no scenario in this map is reached by a "
                 "change to these files")]
-    by_file = _behave_names(result)
-    combined = _combined(result)
-    out = []
+    by_file = _behave_names(outcome)
+    combined = _combined(outcome)
+    collected = []
     for names in by_file.values():
         if combined:
-            out.append("--name " + shlex.quote(_name_pattern(*names)))
+            collected.append("--name " + shlex.quote(_name_pattern(*names)))
             continue
-        out += ["--name " + shlex.quote(_name_pattern(name)) for name in names]
-    return out
+        collected += ["--name " + shlex.quote(_name_pattern(symbol_name)) for symbol_name in names]
+    return collected
 
 
-def _behave_names(result: dict) -> dict:
+def _behave_names(outcome: dict) -> dict:
     """`{feature file: [scenario names]}` for the scenarios this change
     reaches, both keys and names sorted, each name once."""
     by_file: dict = {}
-    for rel, name, _line, _why in result["scenarios"]:
+    for rel, symbol_name, _line, _why in outcome["scenarios"]:
         names = by_file.setdefault(rel, [])
-        if name not in names:
-            names.append(name)
+        if symbol_name not in names:
+            names.append(symbol_name)
     return {rel: sorted(by_file[rel]) for rel in sorted(by_file)}
 
 
-def _combined(result: dict) -> bool:
+def _combined(outcome: dict) -> bool:
     """Whether this selection is more `--name` arguments than one command
     line should carry, and so is alternated one per feature file."""
-    return sum(len(names) for names in _behave_names(result).values()) > NAME_ARGS
+    return sum(len(names) for names in _behave_names(outcome).values()) > NAME_ARGS
 
 
 def _name_pattern(*names: str) -> str:
@@ -767,7 +767,7 @@ def _name_pattern(*names: str) -> str:
     Several names alternate inside one group, which is what the combined form
     of a large selection prints.
     """
-    inner = "|".join(_OUTLINE_SLOT.sub(".*", re.escape(name)) for name in names)
+    inner = "|".join(_OUTLINE_SLOT.sub(".*", re.escape(symbol_name)) for symbol_name in names)
     return "^" + (inner if len(names) == 1 else f"({inner})") + "( -- @|$)"
 
 
@@ -789,7 +789,7 @@ HOW_COUNTED = "## How this was counted"
 # ambiguous-edge rule, so a hop printed here is a hop the map already holds.
 
 
-def _edge_files(row: dict) -> list:
+def _edge_files(map_row: dict) -> list:
     """The files one `calls` row's callee may be declared in.
 
     The settled file where the edge named one, and every candidate where it
@@ -797,10 +797,10 @@ def _edge_files(row: dict) -> list:
     than dropped or guessed at: the map says it could not choose, and a walk
     that chose for it would print a chain the graph does not hold.
     """
-    settled = row.get("file")
+    settled = map_row.get("file")
     if settled:
         return [settled]
-    return sorted(str(c) for c in (row.get("candidates") or ()))
+    return sorted(str(candidate) for candidate in (map_row.get("candidates") or ()))
 
 
 def _file_named(path: str, root: str, hint: str) -> bool:
@@ -813,7 +813,7 @@ def _file_named(path: str, root: str, hint: str) -> bool:
                            or os.path.basename(rel) == want)
 
 
-def _graph_nodes(m: dict) -> dict:
+def _graph_nodes(map_doc: dict) -> dict:
     """`{name: {files}}`: every node this walk can stand on.
 
     `spans` first, which is where a declaration and its file live. Then the
@@ -824,27 +824,27 @@ def _graph_nodes(m: dict) -> dict:
     endpoint this can name is exactly an endpoint the walk can start or
     finish on.
     """
-    out: dict = {}
-    for name, sites in (m.get("spans") or {}).items():
+    collected: dict = {}
+    for symbol_name, sites in (map_doc.get("spans") or {}).items():
         for site in sites or ():
             if site.get("file"):
-                out.setdefault(name, set()).add(site["file"])
-    for row in m.get("xrefs") or []:
-        edge = row.get("edge")
+                collected.setdefault(symbol_name, set()).add(site["file"])
+    for map_row in map_doc.get("xrefs") or []:
+        edge = map_row.get("edge")
         if edge == "declares":
-            out.setdefault(str(row.get("object") or ""),
-                           set()).add(_subject_file(row))
+            collected.setdefault(str(map_row.get("object") or ""),
+                           set()).add(_subject_file(map_row))
         elif edge == "calls":
-            caller = str(row.get("subject") or "")
-            out.setdefault(caller.rpartition(":")[2],
+            caller = str(map_row.get("subject") or "")
+            collected.setdefault(caller.rpartition(":")[2],
                            set()).add(caller.rpartition(":")[0])
-            for file in _edge_files(row):
-                out.setdefault(str(row.get("object") or ""), set()).add(file)
-    out.pop("", None)
-    return out
+            for file in _edge_files(map_row):
+                collected.setdefault(str(map_row.get("object") or ""), set()).add(file)
+    collected.pop("", None)
+    return collected
 
 
-def _endpoint(m: dict, root: str, spec: str) -> tuple:
+def _endpoint(map_doc: dict, root: str, spec: str) -> tuple:
     """`(nodes, name, problem)`: the `(file, name)` pairs one endpoint names.
 
     `spec` is a name, or `FILE:NAME` where the file narrows a name several
@@ -856,31 +856,31 @@ def _endpoint(m: dict, root: str, spec: str) -> tuple:
     object is always the bare form, so the bare form is the node's name and a
     reader who typed the qualified one is answered about the same node.
     """
-    text = (spec or "").strip()
-    hint, sep, name = text.rpartition(":")
+    content = (spec or "").strip()
+    hint, sep, symbol_name = content.rpartition(":")
     if not sep:
-        hint, name = "", text
-    if not name:
-        return [], text, f"{spec!r} is not a name; give me NAME or FILE:NAME"
-    known = _graph_nodes(m)
-    files = known.get(name) or set()
-    if not files and "." in name:
-        bare = name.rpartition(".")[2]
+        hint, symbol_name = "", content
+    if not symbol_name:
+        return [], content, f"{spec!r} is not a name; give me NAME or FILE:NAME"
+    known = _graph_nodes(map_doc)
+    files = known.get(symbol_name) or set()
+    if not files and "." in symbol_name:
+        bare = symbol_name.rpartition(".")[2]
         if known.get(bare):
-            name, files = bare, known[bare]
-    nodes = sorted((file, name) for file in files)
+            symbol_name, files = bare, known[bare]
+    nodes = sorted((file, symbol_name) for file in files)
     if not nodes:
-        return [], name, f"no declaration of {name!r} in this map"
+        return [], symbol_name, f"no declaration of {symbol_name!r} in this map"
     if hint:
-        narrowed = [n for n in nodes if _file_named(n[0], root, hint)]
+        narrowed = [number for number in nodes if _file_named(number[0], root, hint)]
         if not narrowed:
-            return [], name, (f"{name!r} is declared in this map, but not in "
+            return [], symbol_name, (f"{symbol_name!r} is declared in this map, but not in "
                               f"a file called {hint!r}")
         nodes = narrowed
-    return nodes, name, ""
+    return nodes, symbol_name, ""
 
 
-def path(m: dict, a: str, b: str, depth: int = DEFAULT_DEPTH) -> dict:
+def path(map_doc: dict, first_item: str, block: str, depth: int = DEFAULT_DEPTH) -> dict:
     """The shortest call chain from `a` to `b`, over the `calls` rows.
 
     Breadth first from every declaration `a` names, following each node's own
@@ -905,52 +905,52 @@ def path(m: dict, a: str, b: str, depth: int = DEFAULT_DEPTH) -> dict:
     `(file, name, hop)`; and the counts and complaints the first line states.
     """
     depth = max(1, min(int(depth), MAX_DEPTH))
-    root = m.get("repo") or ""
-    starts, a_name, a_bad = _endpoint(m, root, a)
-    targets, b_name, b_bad = _endpoint(m, root, b)
-    out = {"a": a, "b": b, "a_name": a_name, "b_name": b_name, "depth": depth,
+    root = map_doc.get("repo") or ""
+    starts, a_name, a_bad = _endpoint(map_doc, root, first_item)
+    targets, b_name, b_bad = _endpoint(map_doc, root, block)
+    collected = {"a": first_item, "b": block, "a_name": a_name, "b_name": b_name, "depth": depth,
            "root": root, "hops": [], "nearest": [], "reached": 0,
            "problem": a_bad or b_bad, "same": False}
-    if out["problem"]:
-        return out
+    if collected["problem"]:
+        return collected
     goal = set(targets)
     if goal & set(starts):
-        out["same"] = True
-        return out
+        collected["same"] = True
+        return collected
 
     # The same walk `affected`, `reaches` and `unreached` run, pointed the
     # other way. `_climb` sorts each node's rows and stops on the goal, which
     # is what this used its own breadth-first loop for; keeping two loops over
     # one table is how the two come to disagree about a chain.
-    seen = _climb(m, starts, depth, up=False, goal=set(targets))
+    visited = _climb(map_doc, starts, depth, up=False, goal=set(targets))
 
     # The start counted itself, so the reach is what the walk added to it.
-    out["reached"] = len(seen) - len(starts)
+    collected["reached"] = len(visited) - len(starts)
     # A goal node the walk actually arrived at, rather than one that was a
     # start: `_climb` seeds the starts at hop 0 with no parent, and a start
     # that is also a goal was handled above.
-    landed = sorted(n for n in seen if n in goal and seen[n][2] is not None)
-    hit = landed[0] if landed else None
-    if hit is None:
+    landed = sorted(node_count for node_count in visited if node_count in goal and visited[node_count][2] is not None)
+    matched = landed[0] if landed else None
+    if matched is None:
         # Where the walk stopped: the last frontier it reached, which is the
         # honest answer to "how close did you get". Not the nodes nearest `b`
         # by any other measure: a node the forward walk reached that a walk
         # back from `b` also reached would be a path, so there is no such
         # node to name.
-        deepest = max((hop for hop, _row, _parent in seen.values()), default=0)
-        frontier = [n for n, (hop, _r, _p) in seen.items() if hop == deepest]
-        out["nearest"] = sorted((_rank_graph.relative(f, root), n,
-                                 seen[(f, n)][0]) for f, n in frontier)
-        return out
+        deepest = max((hop for hop, _row, _parent in visited.values()), default=0)
+        frontier = [n for n, (hop, _r, _p) in visited.items() if hop == deepest]
+        collected["nearest"] = sorted((_rank_graph.relative(file_path, root), number,
+                                 visited[(file_path, number)][0]) for file_path, number in frontier)
+        return collected
 
     chain = []
-    node = hit
-    while seen[node][2] is not None:
-        _hop, row, parent = seen[node]
-        chain.append((parent[0], parent[1], row, node[0], node[1]))
-        node = parent
-    out["hops"] = list(reversed(chain))
-    return out
+    tree_node = matched
+    while visited[tree_node][2] is not None:
+        _hop, map_row, parent = visited[tree_node]
+        chain.append((parent[0], parent[1], map_row, tree_node[0], tree_node[1]))
+        tree_node = parent
+    collected["hops"] = list(reversed(chain))
+    return collected
 
 
 # The blocks a `path` answer prints, as `(name, floor percentage)`. Only one
@@ -958,16 +958,16 @@ def path(m: dict, a: str, b: str, depth: int = DEFAULT_DEPTH) -> dict:
 # walk that did not prints where it stopped, so the percentages decide
 # nothing and are there because every block in this project has one.
 PATH_BLOCKS = (("path", 55), ("nearest", 25), ("counted", 20))
-PATH_NAMES = tuple(name for name, _pct in PATH_BLOCKS)
+PATH_NAMES = tuple(symbol_name for symbol_name, _pct in PATH_BLOCKS)
 
 
-def path_head(result: dict, block: str) -> str:
+def path_head(outcome: dict, block: str) -> str:
     """The head of one `path` block."""
     if block == "path":
         return "## The chain, one hop per line, with how each edge was resolved"
     if block == "counted":
         return HOW_COUNTED
-    hop = result["nearest"][0][2] if result["nearest"] else 0
+    hop = outcome["nearest"][0][2] if outcome["nearest"] else 0
     if not hop:
         # Hop 0 is the start itself, which the walk did not reach: it began
         # there. The block still prints, because naming the node the question
@@ -976,7 +976,7 @@ def path_head(result: dict, block: str) -> str:
     return f"## Where the walk stopped: the names it reached at hop {hop}"
 
 
-def path_summary(result: dict, limit: int) -> str:
+def path_summary(outcome: dict, limit: int) -> str:
     """The first line of a `path` answer: the counts, and the one clause that
     decides what a missing chain means.
 
@@ -989,57 +989,57 @@ def path_summary(result: dict, limit: int) -> str:
     """
     rule = "Only cross-file calls are in this graph."
     room = f"{limit} characters."
-    if result["problem"]:
-        return f"{result['problem']}. {room}"
-    if result["same"]:
-        return (f"{result['a']} and {result['b']} are the same declaration, "
+    if outcome["problem"]:
+        return f"{outcome['problem']}. {room}"
+    if outcome["same"]:
+        return (f"{outcome['a']} and {outcome['b']} are the same declaration, "
                 f"so the chain is empty. {room}")
-    if result["hops"]:
-        return (f"`{result['a']}` reaches `{result['b']}` in "
-                f"{_plural(len(result['hops']), 'hop')}, the shortest chain "
-                f"the graph holds. Depth {result['depth']}, {room}")
-    if not result["reached"]:
+    if outcome["hops"]:
+        return (f"`{outcome['a']}` reaches `{outcome['b']}` in "
+                f"{_plural(len(outcome['hops']), 'hop')}, the shortest chain "
+                f"the graph holds. Depth {outcome['depth']}, {room}")
+    if not outcome["reached"]:
         # It never left the start. Saying "0 names reached, the ones it
         # stopped at are below" over a block naming the start itself reads as
         # a walk that got somewhere, which it did not.
-        return (f"No path from `{result['a']}` to `{result['b']}`: nothing "
-                f"`{result['a_name']}` calls is in this graph, so the walk "
+        return (f"No path from `{outcome['a']}` to `{outcome['b']}`: nothing "
+                f"`{outcome['a_name']}` calls is in this graph, so the walk "
                 f"had nowhere to go from it. {room}")
-    return (f"No path from `{result['a']}` to `{result['b']}` within "
-            f"{_plural(result['depth'], 'hop')}. "
-            f"{_plural(result['reached'], 'name')} reached; where the walk "
-            f"stopped is below. {rule} Depth {result['depth']}, {room}")
+    return (f"No path from `{outcome['a']}` to `{outcome['b']}` within "
+            f"{_plural(outcome['depth'], 'hop')}. "
+            f"{_plural(outcome['reached'], 'name')} reached; where the walk "
+            f"stopped is below. {rule} Depth {outcome['depth']}, {room}")
 
 
-def path_lines(result: dict, block: str) -> list:
+def path_lines(outcome: dict, block: str) -> list:
     """One `path` block's rows, whole, before anything is cut to a budget."""
     if block == "path":
-        rows = []
-        for i, (holder, name, row, target, callee) in enumerate(result["hops"],
+        map_rows = []
+        for index, (holder, symbol_name, map_row, target, callee) in enumerate(outcome["hops"],
                                                                 1):
-            rel = _rank_graph.relative(holder, result["root"])
-            where = _rank_graph.relative(target, result["root"])
-            line = (f"{i}. `{rel}:{name}` calls `{callee}` at line "
-                    f"{row.get('line')}, {row.get('resolution')}, declared in "
+            rel = _rank_graph.relative(holder, outcome["root"])
+            where = _rank_graph.relative(target, outcome["root"])
+            line_section = (f"{index}. `{rel}:{symbol_name}` calls `{callee}` at line "
+                    f"{map_row.get('line')}, {map_row.get('resolution')}, declared in "
                     f"`{where}`")
-            if row.get("resolution") == "ambiguous":
-                every = [_rank_graph.relative(c, result["root"])
-                         for c in _edge_files(row)]
-                line += (f"; {_plural(len(every), 'file')} declare "
+            if map_row.get("resolution") == "ambiguous":
+                every = [_rank_graph.relative(candidate, outcome["root"])
+                         for candidate in _edge_files(map_row)]
+                line_section += (f"; {_plural(len(every), 'file')} declare "
                          f"`{callee}` and nothing said which: "
-                         + ", ".join(f"`{c}`" for c in every))
-            rows.append(line)
-        return rows
+                         + ", ".join(f"`{char_item}`" for char_item in every))
+            map_rows.append(line_section)
+        return map_rows
     if block == "nearest":
-        return [f"- `{rel}:{name}`, "
+        return [f"- `{rel}:{symbol_name}`, "
                 + ("the start itself" if not hop
                    else f"{_plural(hop, 'hop')} out")
-                for rel, name, hop in result["nearest"]]
+                for rel, symbol_name, hop in outcome["nearest"]]
     if block == "counted":
-        rows = [("- only cross-file calls are in this graph: a call inside the "
+        map_rows = [("- only cross-file calls are in this graph: a call inside the "
                 "file that declares the callee is not written to `xrefs` at "
                 "all, so a hop through one is a hop this cannot walk"),
-                (f"- breadth first to {_plural(result['depth'], 'hop')}, the "
+                (f"- breadth first to {_plural(outcome['depth'], 'hop')}, the "
                 "rows out of a node sorted by callee, call-site line and "
                 "resolution and every frontier sorted, so the same question "
                 "gives the same chain on every run"),
@@ -1048,24 +1048,24 @@ def path_lines(result: dict, block: str) -> list:
                 ("- an ambiguous edge is followed into every file that "
                 "declares the callee rather than guessed at, and the hop says "
                 "which of them the chain took")]
-        amb = sum(1 for hop in result["hops"]
+        amb = sum(1 for hop in outcome["hops"]
                   if hop[2].get("resolution") == "ambiguous")
         if amb:
-            rows.append(f"- {_plural(amb, 'hop')} of the chain above "
+            map_rows.append(f"- {_plural(amb, 'hop')} of the chain above "
                         f"{'goes' if amb == 1 else 'go'} through such an edge")
-        if not result["hops"] and result["reached"]:
-            rows.append("- the names below are the last frontier the walk "
+        if not outcome["hops"] and outcome["reached"]:
+            map_rows.append("- the names below are the last frontier the walk "
                         "reached; a name both this walk and a walk back from "
                         "the other end reached would be a path, so there is "
                         "no nearer set to name")
-        return rows
+        return map_rows
     return []
 
 
 # -------------------------------------------------------------------- range
 
 
-def _end_reason(m: dict, site: dict) -> str:
+def _end_reason(map_doc: dict, site: dict) -> str:
     """Why one declaration's end is `?`.
 
     `spans` records an end where a parser knew one and null where nothing
@@ -1076,8 +1076,8 @@ def _end_reason(m: dict, site: dict) -> str:
     be the reason.
     """
     file = site.get("file")
-    starts = [s.get("start") or 0 for sites in (m.get("spans") or {}).values()
-              for s in sites or () if s.get("file") == file]
+    starts = [string_item.get("start") or 0 for sites in (map_doc.get("spans") or {}).values()
+              for string_item in sites or () if string_item.get("file") == file]
     base = ("this map records an end only where a parser knew one, and "
             "nothing here measured where the declaration stops")
     if starts and (site.get("start") or 0) >= max(starts):
@@ -1087,7 +1087,7 @@ def _end_reason(m: dict, site: dict) -> str:
             "read limit is not the reason")
 
 
-def symbol_range(m: dict, name: str) -> dict:
+def symbol_range(map_doc: dict, symbol_name: str) -> dict:
     """Every home of one name with its range, and the shortest one's text.
 
     The move an agent makes before an `Edit`: it needs the file, the first
@@ -1106,49 +1106,49 @@ def symbol_range(m: dict, name: str) -> dict:
     lines), `anchor` (start, end and the line after end, each with its own
     text) and the complaint when the map holds no such name.
     """
-    root = m.get("repo") or ""
-    spans = m.get("spans") or {}
-    wanted = (name or "").strip()
+    root = map_doc.get("repo") or ""
+    spans = map_doc.get("spans") or {}
+    wanted = (symbol_name or "").strip()
     sites = spans.get(wanted) or []
     if not sites and "." in wanted:
         bare = wanted.rpartition(".")[2]
         if spans.get(bare):
             wanted, sites = bare, spans[bare]
-    out = {"name": wanted, "asked": name, "root": root, "sites": [],
+    collected = {"name": wanted, "asked": symbol_name, "root": root, "sites": [],
            "shortest": None, "text": [], "anchor": [], "unknown": 0,
            "redacted": 0, "problem": ""}
     if not wanted:
-        out["problem"] = "give me a name"
-        return out
+        collected["problem"] = "give me a name"
+        return collected
     if not sites:
-        out["problem"] = f"no declaration of {name!r} in this map"
-        return out
-    ordered = sorted(sites, key=lambda s: (str(s.get("file")),
-                                           s.get("start") or 0,
-                                           str(s.get("kind"))))
+        collected["problem"] = f"no declaration of {symbol_name!r} in this map"
+        return collected
+    ordered = sorted(sites, key=lambda string_item: (str(string_item.get("file")),
+                                           string_item.get("start") or 0,
+                                           str(string_item.get("kind"))))
     # Each site with the reason its end is `?`, empty where an end is known,
     # so the row that prints the `?` prints why beside it rather than sending
     # the reader to a sentence somewhere else in the answer.
-    out["sites"] = [(site, "" if site.get("end") is not None
-                     else _end_reason(m, site)) for site in ordered]
-    out["unknown"] = sum(1 for site in ordered if site.get("end") is None)
-    measured = [s for s in ordered if s.get("end") is not None]
+    collected["sites"] = [(site, "" if site.get("end") is not None
+                     else _end_reason(map_doc, site)) for site in ordered]
+    collected["unknown"] = sum(1 for site in ordered if site.get("end") is None)
+    measured = [text_s for text_s in ordered if text_s.get("end") is not None]
     if not measured:
-        return out
-    shortest = min(measured, key=lambda s: (s["end"] - s["start"],
-                                            str(s.get("file")), s["start"]))
-    out["shortest"] = shortest
-    body = source.body(m, shortest["file"])
+        return collected
+    shortest = min(measured, key=lambda section: (section["end"] - section["start"],
+                                            str(section.get("file")), section["start"]))
+    collected["shortest"] = shortest
+    body_text = source.body(map_doc, shortest["file"])
     start, end = shortest["start"], shortest["end"]
-    out["text"] = list(body[start - 1:end])
+    collected["text"] = list(body_text[start - 1:end])
     # The three numbers an editor anchors on, each with the line it names, so
     # an `Edit` can match on text rather than trusting a number alone. The
     # line after the end is the one an insertion goes above; where the
     # definition ends the file there is no such line and the row says so.
-    after = body[end] if end < len(body) else None
-    out["anchor"] = [("start", start, body[start - 1] if start <= len(body)
+    after = body_text[end] if end < len(body_text) else None
+    collected["anchor"] = [("start", start, body_text[start - 1] if start <= len(body_text)
                       else None),
-                     ("end", end, body[end - 1] if end <= len(body) else None),
+                     ("end", end, body_text[end - 1] if end <= len(body_text) else None),
                      ("after", end + 1, after)]
     # Whether any line this answer prints was redacted on the way into the
     # map. `_mapper/walk.py` replaces a value that looks like a secret, so
@@ -1158,22 +1158,22 @@ def symbol_range(m: dict, name: str) -> dict:
     # is the other way out and this does not take it, because nothing in this
     # module opens a source file and a map is often read far from the tree it
     # was built from, where the file would be a different file or no file.
-    out["redacted"] = sum(1 for line in out["text"] if REDACTED in line) + sum(
-        1 for _label, _n, line in out["anchor"] if line and REDACTED in line)
-    return out
+    collected["redacted"] = sum(1 for source_line in collected["text"] if REDACTED in source_line) + sum(
+        1 for _label, _n, text_line in collected["anchor"] if text_line and REDACTED in text_line)
+    return collected
 
 
 RANGE_BLOCKS = (("sites", 20), ("text", 45), ("anchor", 20), ("counted", 15))
-RANGE_NAMES = tuple(name for name, _pct in RANGE_BLOCKS)
+RANGE_NAMES = tuple(symbol_name for symbol_name, _pct in RANGE_BLOCKS)
 
 
-def range_head(result: dict, block: str) -> str:
+def range_head(outcome: dict, block: str) -> str:
     """The head of one `range` block."""
     if block == "sites":
         return "## Every home of this name, as file:start-end kind"
     if block == "text":
-        site = result["shortest"] or {}
-        where = _rank_graph.relative(str(site.get("file")), result["root"])
+        site = outcome["shortest"] or {}
+        where = _rank_graph.relative(str(site.get("file")), outcome["root"])
         return (f"## The shortest of them whole: `{where}:"
                 f"{site.get('start')}-{site.get('end')}`")
     if block == "counted":
@@ -1182,7 +1182,7 @@ def range_head(result: dict, block: str) -> str:
             "after the last")
 
 
-def range_summary(result: dict, limit: int) -> str:
+def range_summary(outcome: dict, limit: int) -> str:
     """The first line of a `range` answer: how many homes, and the one clause
     an agent about to anchor an edit has to read before it does.
 
@@ -1191,23 +1191,23 @@ def range_summary(result: dict, limit: int) -> str:
     where the budget can cut it; a line that is not the line on disk cannot
     be cut, because the whole answer is sold on anchoring an edit on it.
     """
-    if result["problem"]:
-        return f"{result['problem']}. {limit} characters."
-    head = (f"`{result['name']}` is declared in "
-            f"{_plural(len(result['sites']), 'place')}"
-            + (f", {result['unknown']} of them ending at `?`"
-               if result["unknown"] else "") + f". {limit} characters.")
-    if result["redacted"]:
-        head += (f" {_plural(result['redacted'], 'line')} below "
-                 f"{'holds' if result['redacted'] == 1 else 'hold'} "
-                 f"`{REDACTED}` and {'is' if result['redacted'] == 1 else 'are'}"
+    if outcome["problem"]:
+        return f"{outcome['problem']}. {limit} characters."
+    heading = (f"`{outcome['name']}` is declared in "
+            f"{_plural(len(outcome['sites']), 'place')}"
+            + (f", {outcome['unknown']} of them ending at `?`"
+               if outcome["unknown"] else "") + f". {limit} characters.")
+    if outcome["redacted"]:
+        heading += (f" {_plural(outcome['redacted'], 'line')} below "
+                 f"{'holds' if outcome['redacted'] == 1 else 'hold'} "
+                 f"`{REDACTED}` and {'is' if outcome['redacted'] == 1 else 'are'}"
                  " not the line on disk: do not anchor an edit there.")
-    if not result["shortest"]:
-        head += " No site has a measured end, so there is no text to print."
-    return head
+    if not outcome["shortest"]:
+        heading += " No site has a measured end, so there is no text to print."
+    return heading
 
 
-def range_lines(result: dict, block: str) -> list:
+def range_lines(outcome: dict, block: str) -> list:
     """One `range` block's rows, whole, before anything is cut to a budget.
 
     The `text` block's rows are source lines and carry no bullet: they are
@@ -1215,22 +1215,22 @@ def range_lines(result: dict, block: str) -> list:
     stripped by whoever pastes them back.
     """
     if block == "sites":
-        rows = []
-        for site, reason in result["sites"]:
+        map_rows = []
+        for site, reason in outcome["sites"]:
             where = _rank_graph.relative(str(site.get("file")),
-                                         result["root"])
+                                         outcome["root"])
             end = site.get("end")
-            row = (f"- `{where}:{site.get('start')}-"
+            start = (f"- `{where}:{site.get('start')}-"
                    f"{end if end is not None else '?'}` "
                    f"{site.get('kind') or 'name'}")
             if reason:
-                row += f" (end unknown: {reason})"
-            rows.append(row)
-        return rows
+                start += f" (end unknown: {reason})"
+            map_rows.append(start)
+        return map_rows
     if block == "text":
-        return list(result["text"])
+        return list(outcome["text"])
     if block == "counted":
-        rows = [("- every home comes from the map's `spans` key, in path "
+        map_rows = [("- every home comes from the map's `spans` key, in path "
                 "order, and nothing here opens a source file"),
                 ("- the text printed is the shortest site with a measured "
                 "end, ties by file then start: a name declared twice is "
@@ -1240,29 +1240,29 @@ def range_lines(result: dict, block: str) -> list:
                 ("- the three anchors are the first line of the definition, "
                 "the last, and the one after the last, so an insertion after "
                 "the last lands outside the definition rather than inside it")]
-        if result["redacted"]:
-            rows.append("- a line holding `" + REDACTED + "` had a value "
+        if outcome["redacted"]:
+            map_rows.append("- a line holding `" + REDACTED + "` had a value "
                         "that looked like a secret written over on the way "
                         "into the map, so it is not the line on disk. This "
                         "answer marks it rather than reading the file back: "
                         "nothing in this module opens a source file, and a "
                         "map is often read far from the tree it was built "
                         "from, where that path is a different file or none")
-        return rows
+        return map_rows
     if block == "anchor":
-        rows = []
-        for label, number, text in result["anchor"]:
-            if text is None:
-                rows.append(f"- {label} {number}: the file ends at "
+        map_rows = []
+        for label, number, content in outcome["anchor"]:
+            if content is None:
+                map_rows.append(f"- {label} {number}: the file ends at "
                             f"{number - 1}, so there is no line here")
-            elif not text.strip():
-                rows.append(f"- {label} {number}: a blank line")
+            elif not content.strip():
+                map_rows.append(f"- {label} {number}: a blank line")
             else:
-                rows.append(f"- {label} {number}: `{text}`"
+                map_rows.append(f"- {label} {number}: `{content}`"
                             + ("  (this map redacted a value on this line, "
                                "so it is not the line on disk; do not anchor "
-                               "on it)" if REDACTED in text else ""))
-        return rows
+                               "on it)" if REDACTED in content else ""))
+        return map_rows
     return []
 
 
@@ -1317,7 +1317,7 @@ HOT_LIMIT = 40
 _CAPPED_LINES = 5
 
 
-def _called(m: dict) -> set:
+def _called(map_doc: dict) -> set:
     """`{(file, name)}` every `calls` row lands on.
 
     An ambiguous row lands on each of its candidates, so a name several files
@@ -1325,16 +1325,16 @@ def _called(m: dict) -> set:
     the direction that keeps a definition out of `dead`: calling something
     dead that is called is worse than leaving something dead off the list.
     """
-    out = set()
-    for row in m.get("xrefs") or []:
-        if row.get("edge") != "calls":
+    collected = set()
+    for map_row in map_doc.get("xrefs") or []:
+        if map_row.get("edge") != "calls":
             continue
-        for file in _edge_files(row):
-            out.add((file, str(row.get("object") or "")))
-    return out
+        for file in _edge_files(map_row):
+            collected.add((file, str(map_row.get("object") or "")))
+    return collected
 
 
-def _call_suffixes(m: dict) -> set:
+def _call_suffixes(map_doc: dict) -> set:
     """The file extensions this map's `calls` rows actually reach.
 
     Read off the table rather than hard coded, because which languages the
@@ -1360,17 +1360,17 @@ def _call_suffixes(m: dict) -> set:
     this cannot answer the question for; `dead` says that rather than
     printing a clean nothing.
     """
-    out = set()
-    for row in m.get("xrefs") or []:
-        if row.get("edge") != "calls":
+    collected = set()
+    for map_row in map_doc.get("xrefs") or []:
+        if map_row.get("edge") != "calls":
             continue
-        for file in [_subject_file(row), *_edge_files(row)]:
-            out.add(os.path.splitext(str(file))[1].lower())
-    out.discard("")
-    return out
+        for file in [_subject_file(map_row), *_edge_files(map_row)]:
+            collected.add(os.path.splitext(str(file))[1].lower())
+    collected.discard("")
+    return collected
 
 
-def _excluded_files(m: dict, root: str) -> tuple:
+def _excluded_files(map_doc: dict, root: str) -> tuple:
     """`(files, ambiguous)`: the files whose definitions are left out.
 
     A file a route is served from, and a file `entry_points` names as a
@@ -1383,14 +1383,14 @@ def _excluded_files(m: dict, root: str) -> tuple:
     one way this list can be wrong rather than long.
     """
     bases = set()
-    for route in m.get("routes_served") or ():
-        hit = _ROUTE_FILE.search(str(route))
-        if hit:
-            bases.add(hit.group(1))
-    scripts = {str(k) for k in (m.get("entry_points") or {})}
+    for route in map_doc.get("routes_served") or ():
+        matched = _ROUTE_FILE.search(str(route))
+        if matched:
+            bases.add(matched.group(1))
+    scripts = {str(entry_key) for entry_key in (map_doc.get("entry_points") or {})}
     by_base: dict = {}
-    out = set()
-    for sites in (m.get("spans") or {}).values():
+    collected = set()
+    for sites in (map_doc.get("spans") or {}).values():
         for site in sites or ():
             file = site.get("file")
             if not file:
@@ -1400,11 +1400,11 @@ def _excluded_files(m: dict, root: str) -> tuple:
             if base in bases:
                 by_base.setdefault(base, set()).add(file)
             if base in bases or rel in scripts:
-                out.add(file)
-    return out, sum(1 for files in by_base.values() if len(files) > 1)
+                collected.add(file)
+    return collected, sum(1 for files in by_base.values() if len(files) > 1)
 
 
-def _readable(name: str) -> tuple:
+def _readable(symbol_name: str) -> tuple:
     """How to choose between the spellings one declaration is held under.
 
     A site is in `spans` more than once: a class is there as `LoginPage` and
@@ -1414,21 +1414,21 @@ def _readable(name: str) -> tuple:
     qualified one wins, because `LoginPage.sign_in` says which class and
     `sign_in` does not.
     """
-    return (" " in name, -len(name), name)
+    return (" " in symbol_name, -len(symbol_name), symbol_name)
 
 
-def _entry_name(name: str) -> bool:
+def _entry_name(symbol_name: str) -> bool:
     """Whether a name is an entry point rather than something called.
 
     The last segment, so `Case.test_pay` and `test_pay` are both test entry
     points and `Thing.__init__` is a dunder.
     """
-    bare = name.rpartition(".")[2]
+    bare = symbol_name.rpartition(".")[2]
     return (bare == "main" or bare.startswith("test")
             or (bare.startswith("__") and bare.endswith("__")))
 
 
-def dead(m: dict, limit: int = DEAD_LIMIT) -> dict:
+def dead(map_doc: dict, limit: int = DEAD_LIMIT) -> dict:
     """The definitions no `calls` row lands on, grouped by file.
 
     A site rather than a name: `spans` holds a method under both
@@ -1445,53 +1445,53 @@ def dead(m: dict, limit: int = DEAD_LIMIT) -> dict:
     file calls and nothing else, so a function called only from the file that
     declares it has no incoming row and is here. The first line says so.
     """
-    root = m.get("repo") or ""
+    root = map_doc.get("repo") or ""
     limit = max(1, int(limit))
-    called = _called(m)
-    step_at, _func_at = _declaration_sites(m)
-    skip_files, guessed = _excluded_files(m, root)
-    cases = {name for names in (m.get("pytest_tests") or {}).values()
-             for name in names or ()}
+    called = _called(map_doc)
+    step_at, _func_at = _declaration_sites(map_doc)
+    skip_files, guessed = _excluded_files(map_doc, root)
+    cases = {symbol_name for names in (map_doc.get("pytest_tests") or {}).values()
+             for symbol_name in names or ()}
 
     # By site, with every name that site is declared under, so one `def` is
     # one row and a call on any of its spellings keeps it off the list.
-    reachable = _call_suffixes(m)
+    reachable = _call_suffixes(map_doc)
     at_site: dict = {}
-    for name, sites in (m.get("spans") or {}).items():
+    for symbol_name, sites in (map_doc.get("spans") or {}).items():
         for site in sites or ():
             if site.get("kind") not in CALLABLE_KINDS or not site.get("file"):
                 continue
             if os.path.splitext(str(site["file"]))[1].lower() not in reachable:
                 continue
             at_site.setdefault((site["file"], site.get("start") or 0),
-                               []).append(name)
+                               []).append(symbol_name)
 
-    rows = []
+    map_rows = []
     for (file, start), names in at_site.items():
         if file in skip_files or step_at.get((file, start)) is not None:
             continue
-        if any(_entry_name(n) or n in cases for n in names):
+        if any(_entry_name(node_count) or node_count in cases for node_count in names):
             continue
-        if any((file, n) in called or (file, n.rpartition(".")[2]) in called
-               for n in names):
+        if any((file, number) in called or (file, number.rpartition(".")[2]) in called
+               for number in names):
             continue
-        rows.append((_rank_graph.relative(file, root),
+        map_rows.append((_rank_graph.relative(file, root),
                      min(names, key=_readable), start))
 
     by_file: dict = {}
-    for rel, name, start in sorted(rows, key=lambda r: (r[0], r[2], r[1])):
-        by_file.setdefault(rel, []).append((name, start))
+    for rel, symbol_name, start in sorted(map_rows, key=lambda outcome: (outcome[0], outcome[2], outcome[1])):
+        by_file.setdefault(rel, []).append((symbol_name, start))
     files = sorted(by_file.items())
-    return {"files": files[:limit], "held": len(files), "total": len(rows),
+    return {"files": files[:limit], "held": len(files), "total": len(map_rows),
             "considered": len(at_site), "limit": limit, "guessed": guessed,
             "graph": bool(reachable), "declared": sum(
-                1 for sites in (m.get("spans") or {}).values()
+                1 for sites in (map_doc.get("spans") or {}).values()
                 for site in sites or () if site.get("kind") in CALLABLE_KINDS),
             "suffixes": ", ".join(sorted(reachable)) or "none"}
 
 
 DEAD_BLOCKS = (("dead", 70), ("counted", 30))
-DEAD_NAMES = tuple(name for name, _pct in DEAD_BLOCKS)
+DEAD_NAMES = tuple(symbol_name for symbol_name, _pct in DEAD_BLOCKS)
 
 
 def dead_head(_result: dict, block: str) -> str:
@@ -1501,7 +1501,7 @@ def dead_head(_result: dict, block: str) -> str:
     return "## Definitions with no incoming call row, by file, in path order"
 
 
-def dead_summary(result: dict, limit: int) -> str:
+def dead_summary(outcome: dict, limit: int) -> str:
     """The first line of a `dead` answer: the counts, and the one sentence
     that decides what they mean.
 
@@ -1521,19 +1521,19 @@ def dead_summary(result: dict, limit: int) -> str:
     and says so instead of printing a clean nothing, which is the reading a
     small repository would otherwise get.
     """
-    if not result["graph"]:
+    if not outcome["graph"]:
         return (f"No call graph in this map: not one `xrefs` calls row, so "
                 f"nothing here can be called dead. The map holds "
-                f"{result['declared']} function"
-                f"{'' if result['declared'] == 1 else 's'} and classes. "
+                f"{outcome['declared']} function"
+                f"{'' if outcome['declared'] == 1 else 's'} and classes. "
                 f"{limit} characters.")
-    return (f"{result['total']} of {result['considered']} definitions in "
-            f"{_plural(result['held'], 'file')} have no incoming calls row. "
+    return (f"{outcome['total']} of {outcome['considered']} definitions in "
+            f"{_plural(outcome['held'], 'file')} have no incoming calls row. "
             f"Most of a list like this is calls the map could not place, not "
-            f"dead code. Top {result['limit']} files, {limit} characters.")
+            f"dead code. Top {outcome['limit']} files, {limit} characters.")
 
 
-def dead_lines(result: dict, block: str) -> list:
+def dead_lines(outcome: dict, block: str) -> list:
     """The one `dead` block's rows: one file per row, its dead definitions
     with the line each starts on.
 
@@ -1543,20 +1543,20 @@ def dead_lines(result: dict, block: str) -> list:
     section prints, which is the same question asked of a different table.
     """
     if block == "counted":
-        if not result["graph"]:
+        if not outcome["graph"]:
             # No calls row at all, so there is no list above and no rule that
             # made one. What is worth saying is what the map does hold and
             # what would have to change for the question to have an answer.
             return [("- a definition is called dead here when no `xrefs` "
                     "calls row lands on it, and this map holds no such row, "
                     "so the question has no answer rather than the answer no"),
-                    (f"- the map does hold {result['declared']} function"
-                    f"{'' if result['declared'] == 1 else 's'} and classes, "
+                    (f"- the map does hold {outcome['declared']} function"
+                    f"{'' if outcome['declared'] == 1 else 's'} and classes, "
                     "in every language it indexed"),
                     ("- `calls` rows are written for the languages this build "
                     "resolves calls in; a tree of any other, or a map from "
                     "before 1.5.0, has none")]
-        rows = [("- only cross-file calls are in this graph, so a definition "
+        map_rows = [("- only cross-file calls are in this graph, so a definition "
                 "called from the file that declares it has no incoming row "
                 "and is above"),
                 ("- so is one whose callers this map's resolver could not "
@@ -1564,9 +1564,9 @@ def dead_lines(result: dict, block: str) -> list:
                 "looks like: on a library that is most of the list, and on a "
                 "test suite, where a page object is called from step modules, "
                 "it is few"),
-                (f"- counted over the {result['considered']} functions and "
+                (f"- counted over the {outcome['considered']} functions and "
                 "classes this map holds in the file kinds its call graph "
-                f"reaches ({result['suffixes']}); a declaration in any other "
+                f"reaches ({outcome['suffixes']}); a declaration in any other "
                 "language is not judged either way, because no row could ever "
                 "land on it"),
                 # Measured rather than guessed at: the resolver looks a callee
@@ -1582,24 +1582,24 @@ def dead_lines(result: dict, block: str) -> list:
                 "declarations it indexed and holds class names in a table of "
                 "its own, so constructing a class writes no calls row and a "
                 "class only ever constructed is above")]
-        rows += [f"- left out: {rule}" for rule in DEAD_EXCLUDED]
-        if result["guessed"]:
-            rows.append(
-                f"- {_plural(result['guessed'], 'route file basename')} "
-                f"{'names' if result['guessed'] == 1 else 'name'} more than "
+        map_rows += [f"- left out: {rule}" for rule in DEAD_EXCLUDED]
+        if outcome["guessed"]:
+            map_rows.append(
+                f"- {_plural(outcome['guessed'], 'route file basename')} "
+                f"{'names' if outcome['guessed'] == 1 else 'name'} more than "
                 "one file in this map and `routes_served` records no path, so "
                 "every one of them was left out on a guess")
-        rows.append(f"- grouped by file in path order, showing "
-                    f"{len(result['files'])} of {result['held']}")
-        return rows
+        map_rows.append(f"- grouped by file in path order, showing "
+                    f"{len(outcome['files'])} of {outcome['held']}")
+        return map_rows
     if block != "dead":
         return []
     return [f"- `{rel}`: "
-            + ", ".join(f"{name} ({start})" for name, start in names)
-            for rel, names in result["files"]]
+            + ", ".join(f"{symbol_name} ({start})" for symbol_name, start in names)
+            for rel, names in outcome["files"]]
 
 
-def hot(m: dict, limit: int = HOT_LIMIT) -> dict:
+def hot(map_doc: dict, limit: int = HOT_LIMIT) -> dict:
     """The ranked definitions weighted by how often their file changes.
 
     `rank` says what the repository is built around and `git_history` says
@@ -1644,33 +1644,33 @@ def hot(m: dict, limit: int = HOT_LIMIT) -> dict:
     an empty answer would be worse than a `rank`-ordered one. The
     `## How this was counted` block says which of the two happened.
     """
-    root = m.get("repo") or ""
+    root = map_doc.get("repo") or ""
     limit = max(1, int(limit))
-    history = m.get("git_history") or {}
-    counts = m.get("git_commits") or {}
+    history = map_doc.get("git_history") or {}
+    counts = map_doc.get("git_commits") or {}
     capped = bool(history) and not counts
-    churn = ({rel: int(n or 0) for rel, n in counts.items()} if counts
-             else {rel: len(entries or ()) for rel, entries in history.items()})
-    reachable = _call_suffixes(m)
-    rows, skipped = [], 0
-    for entry in m.get("rank") or ():
-        rel = _rank_graph.relative(str(entry.get("file") or ""), root)
+    churn = ({rel: int(number or 0) for rel, number in counts.items()} if counts
+             else {rel: len(entry_list or ()) for rel, entry_list in history.items()})
+    reachable = _call_suffixes(map_doc)
+    map_rows, skipped = [], 0
+    for map_entry in map_doc.get("rank") or ():
+        rel = _rank_graph.relative(str(map_entry.get("file") or ""), root)
         if reachable and os.path.splitext(rel)[1].lower() not in reachable:
             skipped += 1
             continue
         commits = churn.get(rel) or 1
-        score = float(entry.get("score") or 0.0)
-        rows.append((score * commits, rel, entry.get("line") or 0,
-                     str(entry.get("name") or ""), score, commits))
-    rows.sort(key=lambda r: (-r[0], r[1], r[2], r[3]))
-    return {"rows": rows[:limit], "held": len(rows), "limit": limit,
+        score = float(map_entry.get("score") or 0.0)
+        map_rows.append((score * commits, rel, map_entry.get("line") or 0,
+                     str(map_entry.get("name") or ""), score, commits))
+    map_rows.sort(key=lambda outcome: (-outcome[0], outcome[1], outcome[2], outcome[3]))
+    return {"rows": map_rows[:limit], "held": len(map_rows), "limit": limit,
             "churned": len(churn), "capped": capped, "skipped": skipped,
             "suffixes": ", ".join(sorted(reachable)) or "none",
             "section": len(history) or len(churn)}
 
 
 HOT_BLOCKS = (("hot", 70), ("counted", 30))
-HOT_NAMES = tuple(name for name, _pct in HOT_BLOCKS)
+HOT_NAMES = tuple(symbol_name for symbol_name, _pct in HOT_BLOCKS)
 
 
 def hot_head(_result: dict, block: str) -> str:
@@ -1680,7 +1680,7 @@ def hot_head(_result: dict, block: str) -> str:
     return "## Rank score times commits, highest first"
 
 
-def hot_summary(result: dict, limit: int) -> str:
+def hot_summary(outcome: dict, limit: int) -> str:
     """The first line of a `hot` answer: the counts, and the bound that
     decides what the ranking is.
 
@@ -1690,61 +1690,61 @@ def hot_summary(result: dict, limit: int) -> str:
     into rows that carry none. The rest, including the older-map cap, is a
     row of `## How this was counted`.
     """
-    return (f"The top {len(result['rows'])} of {result['held']} ranked "
+    return (f"The top {len(outcome['rows'])} of {outcome['held']} ranked "
             f"definitions by rank score times commits, both numbers shown. "
-            f"Churn covers the {_plural(result['churned'], 'busiest file')} "
+            f"Churn covers the {_plural(outcome['churned'], 'busiest file')} "
             f"only, so anything outside them counts 1. {limit} characters.")
 
 
-def hot_lines(result: dict, block: str) -> list:
+def hot_lines(outcome: dict, block: str) -> list:
     """One `hot` block's rows, with both numbers behind each product."""
     # A count the map capped is written `5+`, not `5`: that row is then a
     # floor rather than a measurement, and a reader multiplying it out can
     # see which it is without going back to the first line. Only the rows at
     # the cap are marked; a file with two commit lines really has two.
-    def count(n: int) -> str:
-        if result["capped"] and n >= _CAPPED_LINES:
-            return f"{n}+ commits"
-        return f"{n} commit{'' if n == 1 else 's'}"
+    def count(number: int) -> str:
+        if outcome["capped"] and number >= _CAPPED_LINES:
+            return f"{number}+ commits"
+        return f"{number} commit{'' if number == 1 else 's'}"
 
     if block == "counted":
-        rows = [("- the score is the map's own `rank`, which holds the top "
-                f"{result['held'] + result['skipped']} definitions of this "
+        map_rows = [("- the score is the map's own `rank`, which holds the top "
+                f"{outcome['held'] + outcome['skipped']} definitions of this "
                 "repository, so this ranks within those")]
-        if result["capped"]:
+        if outcome["capped"]:
             # Say where the number came from and what is wrong with it in
             # one breath. Naming `git_commits` as the source and then, five
             # rows later, saying the map has no such key is two rows that
             # cannot both be true.
-            rows += [("- the commits are the commit lines `git_history` keeps, "
+            map_rows += [("- the commits are the commit lines `git_history` keeps, "
                      "because this map has no `git_commits` key"),
                      (f"- that key caps those lines at {_CAPPED_LINES} a file, "
                      f"so every count written `{_CAPPED_LINES}+` is a floor "
                      "and not a measurement; `--force` rebuilds the map with "
                      "the real numbers")]
         else:
-            rows.append("- the commits are `git_commits`, what the "
+            map_rows.append("- the commits are `git_commits`, what the "
                         "most-changed-files section counted over the last "
                         "ninety days")
-        rows += [(f"- counted over the definitions `rank` holds in the file "
-                 f"kinds this map's call graph reaches ({result['suffixes']}); "
-                 f"{_plural(result['skipped'], 'definition')} left out that "
+        map_rows += [(f"- counted over the definitions `rank` holds in the file "
+                 f"kinds this map's call graph reaches ({outcome['suffixes']}); "
+                 f"{_plural(outcome['skipped'], 'definition')} left out that "
                  "way, because a `def` quoted inside a Markdown fence is "
                  "documentation and `dead` will not judge it either"),
                  (f"- that section is the "
-                 f"{_plural(result['churned'], 'busiest file')} and no more, "
+                 f"{_plural(outcome['churned'], 'busiest file')} and no more, "
                  "so a file outside it counts 1 however often it changed and "
                  "this ranking is `rank`'s own order for those"),
                  ("- a merge commit names no file in the log that section is "
                  "built from and is not counted"),
                  ("- ties by path, then line, then name, so two builds of one "
                  "tree print the same order")]
-        return rows
+        return map_rows
     if block != "hot":
         return []
-    return [f"- `{rel}:{line}` {name}, rank {score:.9f} x {count(commits)} "
+    return [f"- `{rel}:{text_line}` {symbol_name}, rank {score:.9f} x {count(commits)} "
             f"= {product:.9f}"
-            for product, rel, line, name, score, commits in result["rows"]]
+            for product, rel, text_line, symbol_name, score, commits in outcome["rows"]]
 
 
 # Definitions `unreached` does not count, whatever the graph says. A module's
@@ -1786,7 +1786,7 @@ def _is_test_path(rel: str) -> bool:
     stem = base.rpartition(".")[0] or base
     if stem.endswith(("_test", "_spec", ".test", ".spec", "Test", "Spec")):
         return True
-    return any(here.startswith(d) or f"/{d}" in here for d in _TEST_DIRS)
+    return any(here.startswith(dir_name) or f"/{dir_name}" in here for dir_name in _TEST_DIRS)
 
 
 # Where the map already says the suite is, key by key. Nothing here guesses
@@ -1816,20 +1816,20 @@ _TEST_KEYED = ("js_tests", "perf_suites")
 _TEST_RUNNERS = _SUITE_RUNNERS
 
 
-def _paths(m: dict, lists: tuple, keyed: tuple, runners: tuple) -> set:
+def _paths(map_doc: dict, lists: tuple, keyed: tuple, runners: tuple) -> set:
     """The repository-relative paths those keys name, whatever their shape."""
-    out = set()
-    for key in lists:
-        out.update(str(rel) for rel in (m.get(key) or ()) if rel)
-    for key in keyed:
-        out.update(str(rel) for rel in (m.get(key) or {}) if rel)
-    for key in runners:
-        for group in (m.get(key) or {}).values():
-            out.update(str(rel) for rel in (group or {}) if rel)
-    return out
+    collected = set()
+    for lookup_key in lists:
+        collected.update(str(rel) for rel in (map_doc.get(lookup_key) or ()) if rel)
+    for lookup_key in keyed:
+        collected.update(str(rel) for rel in (map_doc.get(lookup_key) or {}) if rel)
+    for lookup_key in runners:
+        for group in (map_doc.get(lookup_key) or {}).values():
+            collected.update(str(rel) for rel in (group or {}) if rel)
+    return collected
 
 
-def suite_files(m: dict) -> set:
+def suite_files(map_doc: dict) -> set:
     """Every file the map names as part of the test suite, repo-relative.
 
     A path this returns is written the way the map's own keys write it, so
@@ -1838,10 +1838,10 @@ def suite_files(m: dict) -> set:
     therefore never in this set, which is what makes the split work whether
     the product is a second root or a directory beside the suite.
     """
-    return _paths(m, _SUITE_LISTS, _SUITE_KEYED, _SUITE_RUNNERS)
+    return _paths(map_doc, _SUITE_LISTS, _SUITE_KEYED, _SUITE_RUNNERS)
 
 
-def resolution(m: dict) -> tuple:
+def resolution(map_doc: dict) -> tuple:
     """`(resolved, sites)` over every language group in `call_graph_stats`.
 
     `sites` is every callee name the walk looked at and `resolved` how many
@@ -1849,23 +1849,23 @@ def resolution(m: dict) -> tuple:
     graph this map could place at all, which is the number that says whether
     "nothing reaches this" is a fact about the tests or about the walk.
     """
-    stats = m.get("call_graph_stats") or {}
-    sites = sum(int((row or {}).get("sites") or 0) for row in stats.values())
-    resolved = sum(int((row or {}).get("resolved") or 0)
-                   for row in stats.values())
+    stats = map_doc.get("call_graph_stats") or {}
+    sites = sum(int((row_cells or {}).get("sites") or 0) for row_cells in stats.values())
+    resolved = sum(int((map_row or {}).get("resolved") or 0)
+                   for map_row in stats.values())
     return resolved, sites
 
 
-def _rate(m: dict) -> str:
+def _rate(map_doc: dict) -> str:
     """The one sentence every `unreached` answer carries about its own reach."""
-    resolved, sites = resolution(m)
+    resolved, sites = resolution(map_doc)
     if not sites:
         return "This map records no call graph statistics."
     return (f"The graph resolved {resolved} of {sites} callee names "
             f"({round(100 * resolved / sites)} percent).")
 
 
-def crosses_roots(m: dict) -> bool:
+def crosses_roots(map_doc: dict) -> bool:
     """Whether any `calls` row names a file outside the repository root.
 
     The call graph is extracted from the files under `--repo` and from
@@ -1877,19 +1877,19 @@ def crosses_roots(m: dict) -> bool:
     map rather than of the tests, and an answer about coverage that does not
     say so is wrong in the one direction that matters.
     """
-    root = (m.get("repo") or "").replace(os.sep, "/").rstrip("/")
+    root = (map_doc.get("repo") or "").replace(os.sep, "/").rstrip("/")
     if not root:
         return True
-    for row in m.get("xrefs") or ():
-        if row.get("edge") != "calls":
+    for map_row in map_doc.get("xrefs") or ():
+        if map_row.get("edge") != "calls":
             continue
-        for path in [row.get("file"), *list(row.get("candidates") or ())]:
+        for path in [map_row.get("file"), *list(map_row.get("candidates") or ())]:
             if path and not str(path).replace(os.sep, "/").startswith(root + "/"):
                 return True
     return False
 
 
-def _definitions(m: dict, kinds=CALLABLE_KINDS) -> dict:
+def _definitions(map_doc: dict, kinds=CALLABLE_KINDS) -> dict:
     """`{(file, start): (name, kind, end)}`: one identifier per declaration.
 
     `spans` can hold two names for one declaration: a Python class is
@@ -1901,16 +1901,16 @@ def _definitions(m: dict, kinds=CALLABLE_KINDS) -> dict:
     by.
     """
     best: dict = {}
-    for name, sites in (m.get("spans") or {}).items():
+    for symbol_name, sites in (map_doc.get("spans") or {}).items():
         for site in sites or ():
             kind = site.get("kind")
             if kind not in kinds:
                 continue
             where = (site.get("file"), site.get("start"))
-            order = (1 if " " in name else 0, len(name), name)
+            order = (1 if " " in symbol_name else 0, len(symbol_name), symbol_name)
             if where not in best or order < best[where][0]:
-                best[where] = (order, name, kind, site.get("end"))
-    return {where: (row[1], row[2], row[3]) for where, row in best.items()}
+                best[where] = (order, symbol_name, kind, site.get("end"))
+    return {where: (map_row[1], map_row[2], map_row[3]) for where, map_row in best.items()}
 
 
 def _by_file(defs: dict) -> dict:
@@ -1920,15 +1920,15 @@ def _by_file(defs: dict) -> dict:
     asked about by asking about its methods, so both answers need the
     declarations of one file in line order.
     """
-    out: dict = {}
-    for (holder, start), (name, kind, end) in defs.items():
-        out.setdefault(holder, []).append((start, name, kind, end))
-    for rows in out.values():
-        rows.sort()
-    return out
+    collected: dict = {}
+    for (holder, start), (symbol_name, kind, end) in defs.items():
+        collected.setdefault(holder, []).append((start, symbol_name, kind, end))
+    for map_rows in collected.values():
+        map_rows.sort()
+    return collected
 
 
-def _members(m: dict, defs: dict, by_file: dict, holder: str, name: str,
+def _members(map_doc: dict, defs: dict, by_file: dict, holder: str, symbol_name: str,
              *, start, end) -> tuple:
     """`(members, extent)`: the names one class owns, and whether it is whole.
 
@@ -1947,23 +1947,23 @@ def _members(m: dict, defs: dict, by_file: dict, holder: str, name: str,
     every step drives answers "nothing" in that state, and a count that is a
     floor has to say it is one.
     """
-    members, dotted = set(), f"{name}."
-    for spelled, sites in (m.get("spans") or {}).items():
+    members, dotted = set(), f"{symbol_name}."
+    for spelled, sites in (map_doc.get("spans") or {}).items():
         if not spelled.startswith(dotted):
             continue
         for site in sites or ():
             if site.get("file") != holder:
                 continue
-            found = defs.get((holder, site.get("start")))
-            members.add(found[0] if found else spelled)
+            start_section = defs.get((holder, site.get("start")))
+            members.add(start_section[0] if start_section else spelled)
     if end:
-        for line, member, _kind, _end in by_file.get(holder, ()):
-            if start < line <= end:
+        for text_line, member, _kind, _end in by_file.get(holder, ()):
+            if start < text_line <= end:
                 members.add(member)
     return sorted(members), bool(end or members)
 
 
-def _chain(seen: dict, root: str, node) -> str:
+def _chain(visited: dict, root: str, tree_node) -> str:
     """One hop chain, from a caller down to the name that was asked about.
 
     `_climb` records the node each node was found from, so the chain is read
@@ -1971,29 +1971,29 @@ def _chain(seen: dict, root: str, node) -> str:
     the walk: a parent chain cannot be longer than the nodes it visited, and
     a map hand-edited into a loop should not hang a reader's answer.
     """
-    out = []
-    while node is not None and len(out) <= len(seen):
-        holder, name = node
-        out.append(f"`{_rank_graph.relative(holder, root)}:{name}`")
-        node = seen[node][2]
-    return " -> ".join(out)
+    collected = []
+    while tree_node is not None and len(collected) <= len(visited):
+        holder, symbol_name = tree_node
+        collected.append(f"`{_rank_graph.relative(holder, root)}:{symbol_name}`")
+        tree_node = visited[tree_node][2]
+    return " -> ".join(collected)
 
 
-def _pytest_at(m: dict, root: str) -> dict:
+def _pytest_at(map_doc: dict, root: str) -> dict:
     """`{(file, name): rel}` for every pytest case the map names.
 
     `pytest_tests` is `{file: [case names]}` and those names are the
     functions themselves, so a case is a node of the call graph like any
     other and needs no join to reach it.
     """
-    out = {}
-    for rel, names in (m.get("pytest_tests") or {}).items():
-        for name in names or ():
-            out[(os.path.join(root, rel) if root else rel, name)] = rel
-    return out
+    collected = {}
+    for rel, names in (map_doc.get("pytest_tests") or {}).items():
+        for symbol_name in names or ():
+            collected[(os.path.join(root, rel) if root else rel, symbol_name)] = rel
+    return collected
 
 
-def entry_points(m: dict, defs: dict | None = None) -> tuple:
+def entry_points(map_doc: dict, defs: dict | None = None) -> tuple:
     """`(nodes, counts)`: every place this map says a test starts.
 
     Three kinds, because a repository has more than one runner and a
@@ -2006,15 +2006,15 @@ def entry_points(m: dict, defs: dict | None = None) -> tuple:
     the file counts, which reaches more than the cases do and is said out
     loud in the block that says how the count was made.
     """
-    root = m.get("repo") or ""
-    defs = _definitions(m) if defs is None else defs
-    step_at, _func_at = _declaration_sites(m)
-    steps = sorted((holder, name)
-                   for (holder, start), (name, kind, _end) in defs.items()
+    root = map_doc.get("repo") or ""
+    defs = _definitions(map_doc) if defs is None else defs
+    step_at, _func_at = _declaration_sites(map_doc)
+    steps = sorted((holder, symbol_name)
+                   for (holder, start), (symbol_name, kind, _end) in defs.items()
                    if kind == "function" and (holder, start) in step_at)
-    cases = sorted(_pytest_at(m, root))
-    others = _paths(m, _TEST_LISTS, _TEST_KEYED, _TEST_RUNNERS)
-    runner = sorted((holder, name) for (holder, _start), (name, _k, _e)
+    cases = sorted(_pytest_at(map_doc, root))
+    others = _paths(map_doc, _TEST_LISTS, _TEST_KEYED, _TEST_RUNNERS)
+    runner = sorted((holder, entry_name) for (holder, _start), (entry_name, _k, _e)
                     in defs.items()
                     if _rank_graph.relative(holder, root) in others)
     nodes = sorted(set(steps) | set(cases) | set(runner))
@@ -2030,11 +2030,11 @@ REACHES_BLOCKS = (
     ("pytest", "## pytest cases that reach it", 20),
     ("routes", "## Routes (named by the file each one is served from)", 20),
 )
-REACHES_NAMES = tuple(name for name, _head, _pct in REACHES_BLOCKS)
-REACHES_HEADS = {name: head for name, head, _pct in REACHES_BLOCKS}
+REACHES_NAMES = tuple(symbol_name for symbol_name, _head, _pct in REACHES_BLOCKS)
+REACHES_HEADS = {symbol_name: heading for symbol_name, heading, _pct in REACHES_BLOCKS}
 
 
-def reaches(m: dict, name: str) -> dict:
+def reaches(map_doc: dict, symbol_name: str) -> dict:
     """Which scenarios, pytest cases and routes reach one function or class.
 
     The other direction of the same question `affected` asks, over the same
@@ -2051,12 +2051,12 @@ def reaches(m: dict, name: str) -> dict:
     writes no `calls` row: the resolver places a callee by the function
     declarations it indexed and keeps class names in a table of its own.
     """
-    root = m.get("repo") or ""
-    defs = _definitions(m)
+    root = map_doc.get("repo") or ""
+    defs = _definitions(map_doc)
     by_file = _by_file(defs)
 
     sites, seeds, seen_at, partial = [], set(), set(), []
-    for site in ((m.get("spans") or {}).get(name) or ()):
+    for site in ((map_doc.get("spans") or {}).get(symbol_name) or ()):
         holder, start = site.get("file"), site.get("start")
         if (holder, start) in seen_at:
             continue
@@ -2066,13 +2066,13 @@ def reaches(m: dict, name: str) -> dict:
         # Both spellings: the identifier this site is counted under, and the
         # name the reader typed, because a `calls` row names whichever one
         # the caller wrote.
-        seeds.add((holder, name))
+        seeds.add((holder, symbol_name))
         chosen = defs.get((holder, start))
         if chosen:
             seeds.add((holder, chosen[0]))
         members: list = []
         if kind == "class":
-            members, extent = _members(m, defs, by_file, holder, name, start=start,
+            members, extent = _members(map_doc, defs, by_file, holder, symbol_name, start=start,
                                        end=site.get("end"))
             for member in members:
                 seeds.add((holder, member))
@@ -2081,9 +2081,9 @@ def reaches(m: dict, name: str) -> dict:
         sites.append((rel, start, site.get("end"), kind, members))
     sites.sort()
 
-    walked = _climb(m, sorted(seeds), None) if seeds else {}
-    steps, by_phrase = _steps_reached(m, root, walked)
-    rows, unbound = _scenarios(m, root, [], by_phrase)
+    walked = _climb(map_doc, sorted(seeds), None) if seeds else {}
+    steps, by_phrase = _steps_reached(map_doc, root, walked)
+    map_rows, unbound = _scenarios(map_doc, root, [], by_phrase)
 
     # The chain under the first scenario of each feature file, found by the
     # reason written beside that scenario, which `_via` writes in both places.
@@ -2091,101 +2091,101 @@ def reaches(m: dict, name: str) -> dict:
              for holder, func in walked}
     chains = {}
     for phrase, holder, func, hop in by_phrase.values():
-        node = nodes.get((holder, func))
-        if node is not None:
-            chains[_via(phrase, holder, func, hop)] = _chain(walked, root, node)
+        tree_node = nodes.get((holder, func))
+        if tree_node is not None:
+            chains[_via(phrase, holder, func, hop)] = _chain(walked, root, tree_node)
     scenarios, told = [], set()
-    for rel, scenario, line, why in rows:
+    for rel, scenario, text_line, why in map_rows:
         chain = "" if rel in told else chains.get(why, "")
         told.add(rel)
-        scenarios.append((rel, scenario, line, why, chain))
+        scenarios.append((rel, scenario, text_line, why, chain))
 
-    cases = sorted((rel, node[1], walked[node][0])
-                   for node, rel in _pytest_at(m, root).items()
-                   if node in walked)
+    cases = sorted((rel, tree_node[1], walked[tree_node][0])
+                   for tree_node, rel in _pytest_at(map_doc, root).items()
+                   if tree_node in walked)
 
-    total = sum(len(f.get("scenarios") or ())
-                for f in (m.get("features") or {}).values())
-    step_at, _func_at = _declaration_sites(m)
-    return {"name": name, "sites": sites, "scenarios": scenarios,
-            "features": sorted({row[0] for row in scenarios}),
-            "routes": _routes_reached(m, {f for f, _n in walked}),
+    total = sum(len(file_path.get("scenarios") or ())
+                for file_path in (map_doc.get("features") or {}).values())
+    step_at, _func_at = _declaration_sites(map_doc)
+    return {"name": symbol_name, "sites": sites, "scenarios": scenarios,
+            "features": sorted({map_row[0] for map_row in scenarios}),
+            "routes": _routes_reached(map_doc, {file_entry for file_entry, _n in walked}),
             "pytest": cases, "steps": steps, "unbound": unbound,
             "total_scenarios": total, "map_steps": len(step_at),
             "partial": sorted(set(partial)),
             # Declared under a root of its own, on a map whose call graph
             # never leaves the repository root. Then this answer is a fact
             # about the map and not about the tests, and it has to say so.
-            "offside": bool(sites) and not crosses_roots(m) and all(
+            "offside": bool(sites) and not crosses_roots(map_doc) and all(
                 os.path.isabs(rel) for rel, _s, _e, _k, _m in sites),
-            "no_edges": edge_count(m) == 0}
+            "no_edges": edge_count(map_doc) == 0}
 
 
-def reaches_summary(result: dict, limit: int) -> str:
+def reaches_summary(outcome: dict, limit: int) -> str:
     """The first line of a `reaches` answer: what was found and under what."""
-    name = result["name"]
-    if not result["sites"]:
-        return (f"no declaration of {name!r} in the map, so nothing here "
+    symbol_name = outcome["name"]
+    if not outcome["sites"]:
+        return (f"no declaration of {symbol_name!r} in the map, so nothing here "
                 "reaches it")
-    head = (f"`{name}` is declared in "
-            f"{_plural(len(result['sites']), 'file')} and reached by "
-            f"{len(result['scenarios'])} of {result['total_scenarios']} "
-            f"scenarios, {_plural(len(result['features']), 'feature file')}, "
-            f"{_plural(len(result['pytest']), 'pytest case')}, "
-            f"{_plural(len(result['routes']), 'route')}, through "
-            f"{_plural(len(result['steps']), 'step function')}. Walked "
+    heading = (f"`{symbol_name}` is declared in "
+            f"{_plural(len(outcome['sites']), 'file')} and reached by "
+            f"{len(outcome['scenarios'])} of {outcome['total_scenarios']} "
+            f"scenarios, {_plural(len(outcome['features']), 'feature file')}, "
+            f"{_plural(len(outcome['pytest']), 'pytest case')}, "
+            f"{_plural(len(outcome['routes']), 'route')}, through "
+            f"{_plural(len(outcome['steps']), 'step function')}. Walked "
             f"upward over the calls rows to any depth, {limit} characters.")
-    if result["offside"]:
-        head += (" This name is declared under a root of its own, and no "
+    if outcome["offside"]:
+        heading += (" This name is declared under a root of its own, and no "
                  "calls row in this map names a file outside the repository "
                  "root: the call graph is extracted from the files under "
                  "--repo and from no other root, so nothing here can reach "
                  "it whatever the tests do.")
-    if result["partial"]:
+    if outcome["partial"]:
         # The count below is a floor, and saying so is the difference between
         # "no test drives this class" and "this map cannot tell you".
-        head += (" The parser did not find where this class stops and `spans`"
+        heading += (" The parser did not find where this class stops and `spans`"
                  " records no method of it by name, so the walk covered the "
                  "class's own name and nothing declared inside it: the counts"
                  " above are a floor.")
-    if not result["map_steps"]:
-        head += (" This map holds no step function at all, so no scenario "
+    if not outcome["map_steps"]:
+        heading += (" This map holds no step function at all, so no scenario "
                  "can be named here whatever the code does.")
-    elif result["unbound"]:
-        head += (f" {result['unbound']} of {result['total_scenarios']} "
+    elif outcome["unbound"]:
+        heading += (f" {outcome['unbound']} of {outcome['total_scenarios']} "
                  "scenarios hold no step this map binds to a step function.")
-    if result["no_edges"]:
-        head += NO_EDGES
-    return head
+    if outcome["no_edges"]:
+        heading += NO_EDGES
+    return heading
 
 
-def reaches_lines(result: dict, block: str) -> list:
+def reaches_lines(outcome: dict, block: str) -> list:
     """One `reaches` block's rows, whole, before anything is cut."""
     if block == "sites":
-        out = []
-        for rel, start, end, kind, members in result["sites"]:
-            line = f"- `{rel}:{start}-{end or '?'}` {kind}"
+        collected = []
+        for rel, start, end, kind, members in outcome["sites"]:
+            text_line = f"- `{rel}:{start}-{end or '?'}` {kind}"
             if kind == "class":
                 # What the class owns, because that is what was walked from
                 # and there is no other way for a reader to see the join.
-                line += (", " + _plural(len(members), "member") + " walked"
+                text_line += (", " + _plural(len(members), "member") + " walked"
                          + (": " + ", ".join(members) if members else
                             " (its extent is unknown and `spans` names none "
                             "of them)"))
-            out.append(line)
-        return out
+            collected.append(text_line)
+        return collected
     if block == "scenarios":
-        out = []
-        for rel, name, line, why, chain in result["scenarios"]:
-            out.append(f"- `{rel}:{line}` {name}, {why}")
+        collected = []
+        for rel, symbol_name, text_line, why, chain in outcome["scenarios"]:
+            collected.append(f"- `{rel}:{text_line}` {symbol_name}, {why}")
             if chain:
-                out.append(f"  chain: {chain}")
-        return out
+                collected.append(f"  chain: {chain}")
+        return collected
     if block == "pytest":
-        return [f"- `{rel}::{name}`, {_plural(hop, 'hop')}"
-                for rel, name, hop in result["pytest"]]
+        return [f"- `{rel}::{symbol_name}`, {_plural(hop, 'hop')}"
+                for rel, symbol_name, hop in outcome["pytest"]]
     if block == "routes":
-        return [f"- {route}" for route in result["routes"]]
+        return [f"- {route}" for route in outcome["routes"]]
     return []
 
 
@@ -2195,8 +2195,8 @@ UNREACHED_BLOCKS = (
     ("set_aside", ("## Files the map names as suite, so nothing declared in "
                   "them is counted above"), 25),
 )
-UNREACHED_NAMES = tuple(name for name, _head, _pct in UNREACHED_BLOCKS)
-UNREACHED_HEADS = {name: head for name, head, _pct in UNREACHED_BLOCKS}
+UNREACHED_NAMES = tuple(symbol_name for symbol_name, _head, _pct in UNREACHED_BLOCKS)
+UNREACHED_HEADS = {symbol_name: heading for symbol_name, heading, _pct in UNREACHED_BLOCKS}
 
 # How many definitions one `unreached` answer ranks and prints by default.
 # The map's `rank` key holds the top 200, so past this a definition has no
@@ -2204,7 +2204,7 @@ UNREACHED_HEADS = {name: head for name, head, _pct in UNREACHED_BLOCKS}
 UNREACHED_LIMIT = 200
 
 
-def unreached(m: dict, limit: int = UNREACHED_LIMIT) -> dict:
+def unreached(map_doc: dict, limit: int = UNREACHED_LIMIT) -> dict:
     """Product definitions with no call path up to anything that starts a test.
 
     The same walk as `affected` and `reaches`, run once and the other way
@@ -2224,15 +2224,15 @@ def unreached(m: dict, limit: int = UNREACHED_LIMIT) -> dict:
     test path, are out: the runtime calls one and the other is scaffolding,
     and neither is what a reader means by untested product.
     """
-    root = m.get("repo") or ""
+    root = map_doc.get("repo") or ""
     limit = max(1, int(limit))
-    defs = _definitions(m)
+    defs = _definitions(map_doc)
     by_file = _by_file(defs)
-    suite = suite_files(m)
+    suite = suite_files(map_doc)
 
-    seeds, counts = entry_points(m, defs)
-    walked = _climb(m, seeds, None, up=False) if seeds else {}
-    hit = set(walked)
+    seeds, counts = entry_points(map_doc, defs)
+    walked = _climb(map_doc, seeds, None, up=False) if seeds else {}
+    matched = set(walked)
 
     product = {rel for rel in (_rank_graph.relative(holder, root)
                                for holder, _start in defs)
@@ -2242,9 +2242,9 @@ def unreached(m: dict, limit: int = UNREACHED_LIMIT) -> dict:
     # what it hands back whole came from somewhere else.
     base = {"limit": limit, "entry": counts, "entries": len(seeds),
             "product_files": len(product), "suite": sorted(suite),
-            "suite_files": len(suite), "rate": _rate(m), "skipped": 0,
-            "crosses": crosses_roots(m),
-            "no_edges": edge_count(m) == 0,
+            "suite_files": len(suite), "rate": _rate(map_doc), "skipped": 0,
+            "crosses": crosses_roots(map_doc),
+            "no_edges": edge_count(map_doc) == 0,
             "outside": sorted(rel for rel in product if os.path.isabs(rel))}
     # With no entry point there is nothing to be unreached from, and a list
     # of every definition under a head that says so would be read as the
@@ -2253,46 +2253,46 @@ def unreached(m: dict, limit: int = UNREACHED_LIMIT) -> dict:
         return dict(base, definitions=[], unreached=0, total=0)
 
     scores: dict = {}
-    for row in m.get("rank") or ():
-        scores.setdefault((row.get("file"), row.get("name")),
-                          row.get("score"))
+    for map_row in map_doc.get("rank") or ():
+        scores.setdefault((map_row.get("file"), map_row.get("name")),
+                          map_row.get("score"))
 
-    rows, total, skipped = [], 0, 0
-    for (holder, start), (name, kind, end) in defs.items():
+    map_rows, total, skipped = [], 0, 0
+    for (holder, start), (symbol_name, kind, end) in defs.items():
         rel = _rank_graph.relative(holder, root)
         if rel in suite:
             continue
-        if name in ENTRY_POINTS or _is_test_path(rel):
+        if symbol_name in ENTRY_POINTS or _is_test_path(rel):
             skipped += 1
             continue
         total += 1
-        if (holder, name) in hit:
+        if (holder, symbol_name) in matched:
             continue
         if kind == "class" and any(
-                (holder, member) in hit
-                for member in _members(m, defs, by_file, holder, name, start=start,
+                (holder, member) in matched
+                for member in _members(map_doc, defs, by_file, holder, symbol_name, start=start,
                                        end=end)[0]):
             continue
-        rows.append((rel, start, name, kind, scores.get((holder, name))))
+        map_rows.append((rel, start, symbol_name, kind, scores.get((holder, symbol_name))))
 
     # Grouped by file, and the files ordered by the best rank in each, so a
     # reader works down from the file the repository is most built around.
     # An unranked definition sorts below every ranked one: the map's `rank`
     # holds 200 names and past that there is no score to order by.
-    def order(row):
-        score = row[4]
-        return (-(score if score is not None else -1.0), row[1], row[2])
+    def order(map_row):
+        score = map_row[4]
+        return (-(score if score is not None else -1.0), map_row[1], map_row[2])
 
     best: dict = {}
-    for row in rows:
-        keep = order(row)[0]
-        best[row[0]] = min(best.get(row[0], keep), keep)
-    rows.sort(key=lambda row: (best[row[0]], row[0], *order(row)))
-    return dict(base, definitions=rows[:limit], unreached=len(rows),
+    for map_row in map_rows:
+        keep = order(map_row)[0]
+        best[map_row[0]] = min(best.get(map_row[0], keep), keep)
+    map_rows.sort(key=lambda map_row: (best[map_row[0]], map_row[0], *order(map_row)))
+    return dict(base, definitions=map_rows[:limit], unreached=len(map_rows),
                 total=total, skipped=skipped)
 
 
-def unreached_summary(result: dict) -> str:
+def unreached_summary(outcome: dict) -> str:
     """The first line of an `unreached` answer, with what it cannot know.
 
     The resolution rate is in it because the whole answer turns on it: a
@@ -2302,53 +2302,53 @@ def unreached_summary(result: dict) -> str:
     was made is a row of the block below, where it can be cut without taking
     the caveat with it.
     """
-    gap = ("" if result["crosses"] or not result["outside"] else
+    gap = ("" if outcome["crosses"] or not outcome["outside"] else
            " No calls row names a file outside the repository root, so this "
            "walk never crosses into the product checked out beside the suite"
-           f" ({_plural(len(result['outside']), 'file')}) and every name in "
+           f" ({_plural(len(outcome['outside']), 'file')}) and every name in "
            "it is below.")
     # Beside the rate rather than after the gap: the rate is the caveat this
     # line exists to carry, and an empty graph is the extreme case of it. A
     # map can read 100 percent resolved and hold no edge, which is the one
     # combination where the rate alone reassures a reader wrongly.
-    rate = result["rate"] + (NO_EDGES if result["no_edges"] else "")
-    if not result["entries"]:
+    rate = outcome["rate"] + (NO_EDGES if outcome["no_edges"] else "")
+    if not outcome["entries"]:
         return ("This map names no step function and no test case, so there "
                 "is nothing to reach from and nothing here can be called "
                 "unreached. " + rate + gap)
-    if not result["total"]:
+    if not outcome["total"]:
         return ("Every file with a declaration is one this map names as "
                 "suite, so there is no product side here to be unreached. "
                 + rate + gap)
-    one = result["unreached"] == 1
-    return (f"Unreached: {result['unreached']} of {result['total']} product "
+    one = outcome["unreached"] == 1
+    return (f"Unreached: {outcome['unreached']} of {outcome['total']} product "
             f"definitions {'has' if one else 'have'} no path up to a test. "
             + rate
             + " A name below can be one the walk could not place rather "
               "than one nothing tests." + gap)
 
 
-def unreached_lines(result: dict, block: str) -> list:
+def unreached_lines(outcome: dict, block: str) -> list:
     """One `unreached` block's rows, whole, before anything is cut."""
     if block == "definitions":
-        out = []
-        for rel, line, name, kind, score in result["definitions"]:
+        skipped = []
+        for rel, text_line, symbol_name, kind, score in outcome["definitions"]:
             rank = "unranked" if score is None else f"rank {score:.9f}"
-            out.append(f"- `{rel}:{line}` {name} ({kind}), {rank}")
-        return out
+            skipped.append(f"- `{rel}:{text_line}` {symbol_name} ({kind}), {rank}")
+        return skipped
     if block == "set_aside":
-        return [f"- `{rel}`" for rel in result["suite"]]
+        return [f"- `{rel}`" for rel in outcome["suite"]]
     if block != "counted":
         return []
-    entry = result["entry"]
-    out = [(f"- entry points: {_plural(entry['steps'], 'step function')}, "
-           f"{_plural(entry['pytest'], 'pytest case')}, "
-           f"{_plural(entry['runners'], 'declaration')} in the files another "
+    map_entry = outcome["entry"]
+    skipped = [(f"- entry points: {_plural(map_entry['steps'], 'step function')}, "
+           f"{_plural(map_entry['pytest'], 'pytest case')}, "
+           f"{_plural(map_entry['runners'], 'declaration')} in the files another "
            "runner holds its cases in (the map records those cases by title "
            "rather than by function, so every declaration in them counts)"),
            ("- product: every file with a declaration the map does not name "
-           f"as suite, {result['product_files']} of "
-           f"{result['product_files'] + result['suite_files']}, and the "
+           f"as suite, {outcome['product_files']} of "
+           f"{outcome['product_files'] + outcome['suite_files']}, and the "
            "precision of that split is the precision of the map's own suite "
            "heuristics"),
            ("- kinds counted: function and class; a const bound to an arrow "
@@ -2359,12 +2359,12 @@ def unreached_lines(result: dict, block: str) -> list:
            "and by containment in the class's range"),
            "- not counted: a definition named "
            + " or ".join((", ".join(ENTRY_POINTS[:-1]), ENTRY_POINTS[-1]))
-           + f", and any file on a test path ({result.get('skipped', 0)} "
+           + f", and any file on a test path ({outcome.get('skipped', 0)} "
              "left out this way)",
            (f"- ranked by the map's own rank, showing "
-           f"{len(result['definitions'])} of {result['unreached']}")]
-    if not result["crosses"] and result["outside"]:
-        out.append("- the call graph is extracted from the files under the "
+           f"{len(outcome['definitions'])} of {outcome['unreached']}")]
+    if not outcome["crosses"] and outcome["outside"]:
+        skipped.append("- the call graph is extracted from the files under the "
                    "repository root and from no other root, so no edge "
                    "crosses into a product checked out beside the suite")
-    return out
+    return skipped

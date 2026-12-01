@@ -273,10 +273,10 @@ def hashed_this_build() -> set[str]:
     return _HASHED_THIS_BUILD
 
 
-def replace_parse_cache(entries: dict[str, dict[str, object]]) -> None:
+def replace_parse_cache(entry_list: dict[str, dict[str, object]]) -> None:
     """Make the parse cache hold exactly `entries`."""
     _PARSE_CACHE.clear()
-    _PARSE_CACHE.update(entries)
+    _PARSE_CACHE.update(entry_list)
 
 
 def keep_hashes_over(loaded: dict[str, dict[str, object]]) -> None:

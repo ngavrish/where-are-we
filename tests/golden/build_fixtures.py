@@ -35,15 +35,15 @@ def normalised_map(out_dir: str, filename: str, root: str) -> str:
     when. Both are replaced by fixed markers so a map built here and a map
     built by `regen.py` a month ago compare byte for byte.
     """
-    text = open(os.path.join(out_dir, filename), encoding="utf-8").read()
-    text = text.replace(root, "<root>")
+    content = open(os.path.join(out_dir, filename), encoding="utf-8").read()
+    content = content.replace(root, "<root>")
     if filename.endswith(".json"):
-        m = json.loads(text)
-        for key in ("fingerprint", "repo"):
-            if key in m:
-                m[key] = "<" + key + ">"
-        text = json.dumps(m, indent=2)
-    return text
+        map_doc = json.loads(content)
+        for lookup_key in ("fingerprint", "repo"):
+            if lookup_key in map_doc:
+                map_doc[lookup_key] = "<" + lookup_key + ">"
+        content = json.dumps(map_doc, indent=2)
+    return content
 
 _STEP_COUNT = 40  # steps/pay_steps.py: step_pay_1..40, each calling page.click_N()
 _CLICK_COUNT = 40  # pages/checkout.py: CheckoutPage.click_1..40
@@ -59,13 +59,13 @@ def _write(path: str, content: str) -> None:
     # check built on top of that would never actually be warm.
     os.makedirs(os.path.dirname(path), exist_ok=True)
     try:
-        with open(path, encoding="utf-8") as fh:
-            if fh.read() == content:
+        with open(path, encoding="utf-8") as handle:
+            if handle.read() == content:
                 return
     except OSError:
         pass
-    with open(path, "w", encoding="utf-8") as fh:
-        fh.write(content)
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(content)
 
 
 def _build_suite(repo: str) -> None:
@@ -113,12 +113,12 @@ Feature: Log in
         "page = CheckoutPage()",
         "",
     ]
-    for i in range(1, _STEP_COUNT + 1):
+    for index in range(1, _STEP_COUNT + 1):
         pay_lines += [
             "",
-            f'@step("pay step {i}")',
-            f"def step_pay_{i}(context):",
-            f"    page.click_{i}()",
+            f'@step("pay step {index}")',
+            f"def step_pay_{index}(context):",
+            f"    page.click_{index}()",
         ]
     _write(os.path.join(repo, "steps", "pay_steps.py"), "\n".join(pay_lines) + "\n")
 
@@ -160,10 +160,10 @@ def step_login_error(context):
         "class CheckoutPage:",
         '    """Page object for the checkout flow."""',
     ]
-    for i in range(1, _CLICK_COUNT + 1):
+    for index in range(1, _CLICK_COUNT + 1):
         page_lines += [
             "",
-            f"    def click_{i}(self):",
+            f"    def click_{index}(self):",
             "        pass",
         ]
     _write(os.path.join(repo, "pages", "checkout.py"), "\n".join(page_lines) + "\n")
@@ -346,15 +346,15 @@ def build_all(root: str) -> dict:
     for the reason above, and says so here rather than being an exception the
     default quietly makes for it.
     """
-    saved_env = {k: os.environ.get(k)
-                 for k in ("AGENT_REPO", "PRODUCT_SRC", "WAWE_JUNIT_DIRS")}
+    saved_env = {entry_key: os.environ.get(entry_key)
+                 for entry_key in ("AGENT_REPO", "PRODUCT_SRC", "WAWE_JUNIT_DIRS")}
     outs = {}
     try:
-        for name in FIXTURES:
-            repo = os.path.join(root, name, "repo")
-            out_dir = os.path.join(root, name, "out")
+        for symbol_name in FIXTURES:
+            repo = os.path.join(root, symbol_name, "repo")
+            out_dir = os.path.join(root, symbol_name, "out")
             os.makedirs(repo, exist_ok=True)
-            _BUILDERS[name](repo)
+            _BUILDERS[symbol_name](repo)
 
             os.environ["AGENT_REPO"] = repo
             # A fixture has no product checked out beside it; without this,
@@ -375,21 +375,21 @@ def build_all(root: str) -> dict:
             # (main() creates out_dir the same way, before its own build()
             # call, for the same reason).
             os.makedirs(out_dir, exist_ok=True)
-            m = mapper.build(repo, out_dir=out_dir, redact_lines=False)
+            map_doc = mapper.build(repo, out_dir=out_dir, redact_lines=False)
             with open(os.path.join(out_dir, "framework_map.json"), "w",
-                      encoding="utf-8") as fh:
-                json.dump(m, fh, indent=2)
+                      encoding="utf-8") as handle:
+                json.dump(map_doc, handle, indent=2)
             with open(os.path.join(out_dir, "framework_map.md"), "w",
-                      encoding="utf-8") as fh:
-                fh.write(mapper.digest(m))
+                      encoding="utf-8") as handle:
+                handle.write(mapper.digest(map_doc))
             with open(os.path.join(out_dir, "framework_map_brief.md"), "w",
-                      encoding="utf-8") as fh:
-                fh.write(mapper.brief(m))
-            outs[name] = out_dir
+                      encoding="utf-8") as handle:
+                handle.write(mapper.brief(map_doc))
+            outs[symbol_name] = out_dir
     finally:
-        for k, v in saved_env.items():
-            if v is None:
-                os.environ.pop(k, None)
+        for entry_key, entry_value in saved_env.items():
+            if entry_value is None:
+                os.environ.pop(entry_key, None)
             else:
-                os.environ[k] = v
+                os.environ[entry_key] = entry_value
     return outs

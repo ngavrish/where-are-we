@@ -79,7 +79,7 @@ MIN_NAME_LENGTH = 2
 MIN_PHRASE_LENGTH = 2
 
 
-def index_lines(path: str, body: str) -> None:
+def index_lines(path: str, body_text: str) -> None:
     """Keep this file's lines, redacted, for a phrase search that does not
     touch disk.
 
@@ -106,18 +106,18 @@ def index_lines(path: str, body: str) -> None:
     all when `state.REDACT_LINES` was off for the build, which is the branch
     below.
     """
-    lines = body.splitlines()
+    lines = body_text.splitlines()
     if not state.REDACT_LINES:
         LINES[path] = lines
         return
 
     def _diff():
-        return [[i, new] for i, (old, new)
+        return [[index, new] for index, (old, new)
                 in enumerate(zip(lines, _redact_lines(lines), strict=False)) if old != new]
 
-    for i, replacement in _cached(path, "redactions", _diff):
-        if i < len(lines):
-            lines[i] = replacement
+    for index, replacement in _cached(path, "redactions", _diff):
+        if index < len(lines):
+            lines[index] = replacement
     LINES[path] = lines
 
 
@@ -159,11 +159,11 @@ def find_text(out_dir: str, phrase: str, limit: int = 40,
     if len(phrase) < MIN_PHRASE_LENGTH:
         return "give me something longer than a character to look for"
     try:
-        with open(os.path.join(out_dir, "framework_map.json"), encoding="utf-8") as fh:
-            doc = json.load(fh) or {}
+        with open(os.path.join(out_dir, "framework_map.json"), encoding="utf-8") as file_handle:
+            document = json.load(file_handle) or {}
     except (OSError, ValueError) as exc:
         return f"no map in {out_dir}: {exc}"
-    lines = source.bodies(doc)
+    lines = source.bodies(document)
     if not lines:
         return ("this map has no line index — it was built by a version that did "
                 "not keep one, or the walk found nothing")
@@ -183,38 +183,38 @@ def find_text(out_dir: str, phrase: str, limit: int = 40,
     # tens of milliseconds — against a round trip through a model at a hundred
     # and fifty thousand tokens of context. There is no version of that trade
     # where stopping early wins.
-    words = [w for w in re.split(r"[^A-Za-z0-9_]+", phrase) if len(w) > 1]
+    words = [word for word in re.split(r"[^A-Za-z0-9_]+", phrase) if len(word) > 1]
     whole = re.compile(r"(?<![A-Za-z0-9_])" + re.escape(needle)
                        + r"(?![A-Za-z0-9_])")
-    dead = set(doc.get("dead_files") or ())
+    dead = set(document.get("dead_files") or ())
     hits, scanned = [], 0
-    for path, rows in lines.items():
+    for path, map_rows in lines.items():
         low_path = path.lower()
         # A path that carries the other words of the question is the file being
         # asked about; the same phrase in an unrelated module is a coincidence.
-        path_bonus = sum(1 for w in words if w.lower() in low_path)
-        for number, text in enumerate(rows, 1):
+        path_bonus = sum(1 for word_text in words if word_text.lower() in low_path)
+        for number, content in enumerate(map_rows, 1):
             scanned += 1
-            low = text.lower()
+            low = content.lower()
             if needle not in low:
                 continue
             score = 1.0 + 0.75 * path_bonus
             if whole.search(low):
                 score += 2.0        # `reset`, not `resetForm`
-            if phrase in text:
+            if phrase in content:
                 score += 0.5        # the case they typed
-            if _DECLARES.search(text):
+            if _DECLARES.search(content):
                 score += 2.5        # where it is defined beats where it is used
             if path in dead:
                 score -= 2.0        # the map already thinks nobody imports this
             # A match in a long line is diluted: minified bundles and generated
             # tables match everything and mean nothing.
-            score -= min(1.0, len(text) / 400.0)
-            hits.append((score, path, number, text.strip()[:160]))
+            score -= min(1.0, len(content) / 400.0)
+            hits.append((score, path, number, content.strip()[:160]))
     if not hits:
         return (f"no line holds {phrase!r}. searched {len(lines)} files, "
                 f"{scanned} lines")
-    hits.sort(key=lambda h: -h[0])
+    hits.sort(key=lambda heading: -heading[0])
     # No single file may take the whole answer. Forty hits from one generated
     # table is the same as no answer, and the second-best file is often the one
     # that was wanted.
@@ -224,16 +224,16 @@ def find_text(out_dir: str, phrase: str, limit: int = 40,
     # into it we are when the limit stops us, and a `more:find:` handle
     # carries that number so the next call starts on the next hit.
     per_file, capped = {}, []
-    for _score, path, number, text in hits:
+    for _score, path, number, content in hits:
         if per_file.get(path, 0) >= _PER_FILE_CAP:
             continue
         per_file[path] = per_file.get(path, 0) + 1
-        capped.append(f"- {path}:{number}: {text}")
+        capped.append(f"- {path}:{number}: {content}")
     if offset >= len(capped):
         return (f"no such handle in this map: {len(capped)} lines hold "
                 f"{phrase!r} once no one file may take the whole answer, "
                 f"and this handle asks for number {offset + 1}")
-    def block(n: int, form: int = 0) -> str:
+    def block(node_count: int, form: int = 0) -> str:
         """`n` hits from `offset`, with the line that says what is left.
 
         `form` is what that line gives up as the room runs out: 0 is the
@@ -242,7 +242,7 @@ def find_text(out_dir: str, phrase: str, limit: int = 40,
         tail and the "more sections match" note: the handle is the last thing
         to go, because it is the only part a reader can act on.
         """
-        kept = capped[offset:offset + n]
+        kept = capped[offset:offset + node_count]
         reached = offset + len(kept)
         if len(hits) <= reached:
             return "\n".join(kept)
@@ -268,10 +268,10 @@ def find_text(out_dir: str, phrase: str, limit: int = 40,
     # and call it the fifth.
     most = min(limit, len(capped) - offset)
     for form in (0, 1, 2):
-        for n in range(most, 0, -1):
-            out = block(n, form)
-            if len(out) <= room:
-                return out
+        for node_count in range(most, 0, -1):
+            collected = block(node_count, form)
+            if len(collected) <= room:
+                return collected
     # Not even the first hit fits whole. `_cut_row` is what every other
     # `more:` chain in this project does in the same corner: print that one
     # hit cut, mark how much of it was taken off, and put the handle on the
@@ -281,7 +281,7 @@ def find_text(out_dir: str, phrase: str, limit: int = 40,
     # row of 152 characters; the refusal was itself 111 characters, so the
     # answer broke the budget on its way to saying it could not fit.
     cut = _cut_row("", capped[offset], room,
-                   lambda got: f"more:find:{_encode(phrase)}:{got}",
+                   lambda received: f"more:find:{_encode(phrase)}:{received}",
                    offset, total=len(capped))
     if cut:
         return cut
@@ -312,7 +312,7 @@ TS_END_BY_EXT = {".ts": "typescript", ".tsx": "tsx", ".js": "javascript",
                  ".cjs": "javascript", ".go": "go"}
 
 
-def _regex_declared_names(body: str, ext: str) -> list:
+def _regex_declared_names(body_text: str, ext: str) -> list:
     """(name, 1-based line) pairs `body` declares, by the patterns for `ext`.
 
     The matching rules `index_declarations` and `declarations_in` both need:
@@ -324,7 +324,7 @@ def _regex_declared_names(body: str, ext: str) -> list:
     """
     patterns = DECLARATIONS.get(ext) or DECLARATIONS["*"]
     compiled = [re.compile(pattern) for pattern in patterns]
-    out = []
+    collected = []
     # Line by line, and the number is the loop counter.
     #
     # Computed from a match offset instead, it was wrong for one name in nine:
@@ -334,19 +334,19 @@ def _regex_declared_names(body: str, ext: str) -> list:
     # and twenty pointed at a blank line — which is worse than not indexing at
     # all, because the reader opens the file, sees nothing, and stops trusting
     # the map.
-    for number, text in enumerate(body.splitlines(), 1):
+    for number, content in enumerate(body_text.splitlines(), 1):
         for pattern in compiled:
-            found = pattern.match(text) or pattern.search(text)
-            if not found:
+            matches = pattern.match(content) or pattern.search(content)
+            if not matches:
                 continue
-            name = found.group(1).strip()
-            if len(name) >= MIN_NAME_LENGTH and name in text:
-                out.append((name, number))
+            symbol_name = matches.group(1).strip()
+            if len(symbol_name) >= MIN_NAME_LENGTH and symbol_name in content:
+                collected.append((symbol_name, number))
             break
-    return out
+    return collected
 
 
-def _line_for_name(lines: list, name: str, start: int, end: int = 0) -> int:
+def _line_for_name(lines: list, symbol_name: str, start: int, end: int = 0) -> int:
     """The 1-based line to credit a declaration spanning `start` to `end` to.
 
     A parse tree says where a declaration begins, which is not always where
@@ -362,7 +362,7 @@ def _line_for_name(lines: list, name: str, start: int, end: int = 0) -> int:
     happened to mention it, which for a name declared twice was the first
     declaration both times.
     """
-    whole_word = re.compile(r"(?<![A-Za-z0-9_])" + re.escape(name)
+    whole_word = re.compile(r"(?<![A-Za-z0-9_])" + re.escape(symbol_name)
                             + r"(?![A-Za-z0-9_])")
     last = max(start, end or start)
     for number in range(start, min(last, len(lines)) + 1):
@@ -371,7 +371,7 @@ def _line_for_name(lines: list, name: str, start: int, end: int = 0) -> int:
     return start
 
 
-def _declared_names(body: str, ext: str, path: str = "") -> list:
+def _declared_names(body_text: str, ext: str, path: str = "") -> list:
     """(name, 1-based line) pairs `body` (the text of `path`) declares.
 
     The first two fields of `_declared_spans`, which is the one pass over a
@@ -380,8 +380,8 @@ def _declared_names(body: str, ext: str, path: str = "") -> list:
     passes with two cache entries, and the second stored the first's answer
     again under another key.
     """
-    return [(name, start) for name, start, _end, _kind
-            in _spans_of(body, ext, path)]
+    return [(symbol_name, start) for symbol_name, start, _end, _kind
+            in _spans_of(body_text, ext, path)]
 
 
 # What word introduced a declaration, and what that makes it. The closed set of
@@ -407,7 +407,7 @@ _WORDS = re.compile(r"[A-Za-z_]+")
 _CONSTANT_NAME = re.compile(r"^[A-Z][A-Z0-9_]{2,}$")
 
 
-def _kind_of(text: str, name: str) -> str:
+def _kind_of(content: str, symbol_name: str) -> str:
     """What kind of thing this line declares, from the words before the name.
 
     The declaring keyword is the last word before the name, not the first word
@@ -421,14 +421,14 @@ def _kind_of(text: str, name: str) -> str:
     constant. `name` is what is left, and is honest: something is declared
     here and the pattern that found it did not say what.
     """
-    where = text.find(name)
-    for word in reversed(_WORDS.findall(text[:where] if where > 0 else "")):
+    where = content.find(symbol_name)
+    for word in reversed(_WORDS.findall(content[:where] if where > 0 else "")):
         kind = _KIND_BY_WORD.get(word.lower())
         if kind:
             return kind
-    if where >= 0 and text[where + len(name):].lstrip().startswith("("):
+    if where >= 0 and content[where + len(symbol_name):].lstrip().startswith("("):
         return "function"
-    return "constant" if _CONSTANT_NAME.match(name) else "name"
+    return "constant" if _CONSTANT_NAME.match(symbol_name) else "name"
 
 
 def _py_spans(path: str) -> dict:
@@ -465,41 +465,41 @@ def _py_spans(path: str) -> dict:
         # this module, so a module-level import back would be circular.
         from where_are_we._mapper.build import _parse_source
         from where_are_we._mapper.walk import _slurp_source
-        out: dict = {}
+        collected: dict = {}
         quoted: list = []
         tree = _parse_source(path)
         if tree is None:
-            return {"spans": out, "quoted": quoted}
+            return {"spans": collected, "quoted": quoted}
         _text, was_cut = _slurp_source(path)
         deepest = 0
-        for node in ast.walk(tree):
-            deepest = max(deepest, getattr(node, "end_lineno", 0) or 0)
+        for tree_node in ast.walk(tree):
+            deepest = max(deepest, getattr(tree_node, "end_lineno", 0) or 0)
             # The lines strictly inside a string, not the lines that open and
             # close it: a declaration can share the line that opens one
             # (`SRC = """def f():` is not something anyone writes, but
             # `x = f("""` is), and the closing line holds only the quotes.
-            if isinstance(node, (ast.Constant, ast.JoinedStr)):
-                start = getattr(node, "lineno", 0) or 0
-                end = getattr(node, "end_lineno", 0) or 0
+            if isinstance(tree_node, (ast.Constant, ast.JoinedStr)):
+                start = getattr(tree_node, "lineno", 0) or 0
+                end = getattr(tree_node, "end_lineno", 0) or 0
                 if end > start + 1:
                     quoted.append([start + 1, end - 1])
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                out[f"{node.name}\x1e{node.lineno}"] = [node.end_lineno, "function"]
-            elif isinstance(node, ast.ClassDef):
-                out[f"{node.name}\x1e{node.lineno}"] = [node.end_lineno, "class"]
-            elif isinstance(node, (ast.Assign, ast.AnnAssign)):
-                targets = (node.targets if isinstance(node, ast.Assign)
-                           else [node.target])
+            if isinstance(tree_node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                collected[f"{tree_node.name}\x1e{tree_node.lineno}"] = [tree_node.end_lineno, "function"]
+            elif isinstance(tree_node, ast.ClassDef):
+                collected[f"{tree_node.name}\x1e{tree_node.lineno}"] = [tree_node.end_lineno, "class"]
+            elif isinstance(tree_node, (ast.Assign, ast.AnnAssign)):
+                targets = (tree_node.targets if isinstance(tree_node, ast.Assign)
+                           else [tree_node.target])
                 for target in targets:
                     if (isinstance(target, ast.Name) and target.col_offset == 0
                             and _CONSTANT_NAME.match(target.id)):
-                        out[f"{target.id}\x1e{target.lineno}"] = [node.end_lineno,
+                        collected[f"{target.id}\x1e{target.lineno}"] = [tree_node.end_lineno,
                                                                   "constant"]
         if was_cut:
-            for key, row in out.items():
-                if row[0] >= deepest:
-                    out[key] = [None, row[1]]
-        return {"spans": out, "quoted": quoted}
+            for lookup_key, map_row in collected.items():
+                if map_row[0] >= deepest:
+                    collected[lookup_key] = [None, map_row[1]]
+        return {"spans": collected, "quoted": quoted}
 
     return _cached(path, "py_spans_2", _compute)
 
@@ -533,7 +533,7 @@ _SHIFT_CONTEXT = re.compile(
     r"(?:let\b|(?:declare|typeset|local)\s+-[a-zA-Z]*i)")
 
 
-def _heredoc_opener(text: str):
+def _heredoc_opener(content: str):
     """`(delimiter, quoted)` if `text` opens a heredoc, else `None`.
 
     `quoted` says the delimiter was written `'EOF'` or `"EOF"`, which is
@@ -541,16 +541,16 @@ def _heredoc_opener(text: str):
     the ambiguous form and the caller asks for its terminator before believing
     it.
     """
-    found = _HEREDOC_START.search(text)
-    if not found:
+    matches = _HEREDOC_START.search(content)
+    if not matches:
         return None
-    if _SHIFT_CONTEXT.search(text[:found.start()]):
+    if _SHIFT_CONTEXT.search(content[:matches.start()]):
         return None
-    word = found.group("sq") or found.group("dq")
-    return (word, True) if word else (found.group("bare"), False)
+    word = matches.group("sq") or matches.group("dq")
+    return (word, True) if word else (matches.group("bare"), False)
 
 
-def _heredoc_lines(body: str) -> tuple:
+def _heredoc_lines(body_text: str) -> tuple:
     """`(ranges, unterminated)`: the `[from, to]` line ranges of `body` that
     are heredoc bodies, and the delimiter of one that is never closed.
 
@@ -572,11 +572,11 @@ def _heredoc_lines(body: str) -> tuple:
     `## This map is incomplete`, because a map that quietly stops indexing
     half a file is the one thing this key must not do.
     """
-    lines = body.splitlines()
-    out, term, start = [], None, 0
-    for number, text in enumerate(lines, 1):
+    lines = body_text.splitlines()
+    collected, term, start = [], None, 0
+    for number, content in enumerate(lines, 1):
         if term is None:
-            opened = _heredoc_opener(text)
+            opened = _heredoc_opener(content)
             if not opened:
                 continue
             word, quoted = opened
@@ -585,18 +585,18 @@ def _heredoc_lines(body: str) -> tuple:
                 continue
             term, start = word, number + 1
             continue
-        if text.strip() == term:
+        if content.strip() == term:
             if number > start:
-                out.append([start, number - 1])
+                collected.append([start, number - 1])
             term = None
     if term is not None:
         if len(lines) >= start:
-            out.append([start, len(lines)])
-        return out, term
-    return out, None
+            collected.append([start, len(lines)])
+        return collected, term
+    return collected, None
 
 
-def note_unterminated_heredoc(path: str, body: str, ext: str) -> None:
+def note_unterminated_heredoc(path: str, body_text: str, ext: str) -> None:
     """Name a file whose heredoc never closes in `## This map is incomplete`.
 
     Called from `index_declarations`, which runs for every file on every
@@ -605,7 +605,7 @@ def note_unterminated_heredoc(path: str, body: str, ext: str) -> None:
     """
     if ext not in _HEREDOC_EXTS:
         return
-    _ranges, term = _heredoc_lines(body)
+    _ranges, term = _heredoc_lines(body_text)
     if term is None:
         return
     note = (f"a heredoc opened with {term} in {path} is never closed: the rest "
@@ -614,7 +614,7 @@ def note_unterminated_heredoc(path: str, body: str, ext: str) -> None:
         TRUNCATED.append(note)
 
 
-def _not_code_lines(body: str, ext: str, exact: dict) -> set:
+def _not_code_lines(body_text: str, ext: str, exact: dict) -> set:
     """The lines of `body` that hold text rather than this file's own code.
 
     A string literal in Python and a heredoc body in a shell script or a
@@ -626,14 +626,14 @@ def _not_code_lines(body: str, ext: str, exact: dict) -> set:
     """
     ranges = list(exact.get("quoted") or ())
     if ext in _HEREDOC_EXTS:
-        ranges += _heredoc_lines(body)[0]
-    out: set = set()
+        ranges += _heredoc_lines(body_text)[0]
+    collected: set = set()
     for start, end in ranges:
-        out.update(range(start, end + 1))
-    return out
+        collected.update(range(start, end + 1))
+    return collected
 
 
-def _declared_spans(body: str, ext: str, path: str = "") -> list:
+def _declared_spans(body_text: str, ext: str, path: str = "") -> list:
     """`[name, start, end, kind]` for every declaration in `path`.
 
     One list, and the only pass over a file this module makes: `definitions`,
@@ -652,54 +652,54 @@ def _declared_spans(body: str, ext: str, path: str = "") -> list:
     seen the first line of a declaration and nothing that says where it stops.
     """
     ts_lang = TS_LANG_BY_EXT.get(ext)
-    lines = body.splitlines()
+    lines = body_text.splitlines()
     if ts_lang and path and _tree_sitter(ts_lang) is not None:
-        rows = _ts_symbols(path, ts_lang)
-        if rows:
-            out = []
-            for name, start, end, kind in rows:
-                line = _line_for_name(lines, name, start, end or start)
-                out.append([name, line,
-                            end if end and end >= line else None,
-                            kind or _kind_of(lines[line - 1]
-                                             if 0 < line <= len(lines) else "",
-                                             name)])
-            return out
-    pairs = _regex_declared_names(body, ext)
+        map_rows = _ts_symbols(path, ts_lang)
+        if map_rows:
+            collected = []
+            for symbol_name, start, end, kind in map_rows:
+                text_line = _line_for_name(lines, symbol_name, start, end or start)
+                collected.append([symbol_name, text_line,
+                            end if end and end >= text_line else None,
+                            kind or _kind_of(lines[text_line - 1]
+                                             if 0 < text_line <= len(lines) else "",
+                                             symbol_name)])
+            return collected
+    pairs = _regex_declared_names(body_text, ext)
     parsed = _py_spans(path) if path and ext in (".py", ".pyi") else {}
     exact = parsed.get("spans") or {}
     # What the file quotes is not what it declares.
-    quoted = _not_code_lines(body, ext, parsed)
+    quoted = _not_code_lines(body_text, ext, parsed)
     if quoted:
-        pairs = [(name, start) for name, start in pairs if start not in quoted]
+        pairs = [(symbol_name, start) for symbol_name, start in pairs if start not in quoted]
     from_tree: dict = {}
     end_lang = TS_END_BY_EXT.get(ext)
     if not exact and end_lang and path and _tree_sitter(end_lang) is not None:
-        for row in _ts_symbols(path, end_lang):
+        for map_row in _ts_symbols(path, end_lang):
             # By name and start line where the two passes agree, by name alone
             # where they do not: the pattern credited the declaration to a
             # line, and the grammar is only being asked how far it runs.
-            from_tree.setdefault(f"{row[0]}\x1e{row[1]}", row)
-            from_tree.setdefault(row[0], row)
-    out = []
-    for name, start in pairs:
+            from_tree.setdefault(f"{map_row[0]}\x1e{map_row[1]}", map_row)
+            from_tree.setdefault(map_row[0], map_row)
+    collected = []
+    for symbol_name, start in pairs:
         end, kind = None, ""
-        known = exact.get(f"{name}\x1e{start}")
+        known = exact.get(f"{symbol_name}\x1e{start}")
         if known:
             end, kind = known[0], known[1]
         else:
-            row = from_tree.get(f"{name}\x1e{start}") or from_tree.get(name)
-            if row:
-                end = row[2] if row[2] and row[2] >= start else None
-                kind = row[3]
+            map_row = from_tree.get(f"{symbol_name}\x1e{start}") or from_tree.get(symbol_name)
+            if map_row:
+                end = map_row[2] if map_row[2] and map_row[2] >= start else None
+                kind = map_row[3]
         if not kind:
-            text = lines[start - 1] if 0 < start <= len(lines) else ""
-            kind = _kind_of(text, name)
-        out.append([name, start, end, kind])
-    return out
+            content = lines[start - 1] if 0 < start <= len(lines) else ""
+            kind = _kind_of(content, symbol_name)
+        collected.append([symbol_name, start, end, kind])
+    return collected
 
 
-def _spans_of(body: str, ext: str, path: str = "") -> list:
+def _spans_of(body_text: str, ext: str, path: str = "") -> list:
     """`_declared_spans`, computed once per file per build.
 
     Routed through `_cached`, keyed on `path`, the same as every other real
@@ -707,16 +707,16 @@ def _spans_of(body: str, ext: str, path: str = "") -> list:
     means "always recompute, never persist" rather than a crash.
     """
     return _cached(path, f"spans:{ext}",
-                   lambda: _declared_spans(body, ext, path))
+                   lambda: _declared_spans(body_text, ext, path))
 
 
-def record_span(name: str, path: str, start, end, kind: str) -> None:
+def record_span(symbol_name: str, path: str, start, end, kind: str) -> None:
     """Note one declaration site of `name`, for the map's `spans` key.
 
     Every place that fills `DEFINITIONS` calls this beside it, so a name in
     `definitions` is always a name `spans` holds a home for.
     """
-    SPANS.setdefault(name, []).append([path, start, end, kind])
+    SPANS.setdefault(symbol_name, []).append([path, start, end, kind])
 
 
 def spans_index() -> dict:
@@ -727,17 +727,17 @@ def spans_index() -> dict:
     is one home however many passes saw it. A site whose end is known wins the
     duplicate, since it is the more complete answer to the same question.
     """
-    out = {}
-    for name in sorted(SPANS):
-        rows, seen = [], set()
+    collected = {}
+    for symbol_name in sorted(SPANS):
+        map_rows, visited = [], set()
         for path, start, end, kind in sorted(
-                SPANS[name], key=lambda r: (r[0], r[1], r[2] is None, r[2] or 0, r[3])):
-            if (path, start) in seen:
+                SPANS[symbol_name], key=lambda outcome: (outcome[0], outcome[1], outcome[2] is None, outcome[2] or 0, outcome[3])):
+            if (path, start) in visited:
                 continue
-            seen.add((path, start))
-            rows.append({"file": path, "start": start, "end": end, "kind": kind})
-        out[name] = rows
-    return out
+            visited.add((path, start))
+            map_rows.append({"file": path, "start": start, "end": end, "kind": kind})
+        collected[symbol_name] = map_rows
+    return collected
 
 
 # A byte order mark is the only thing in a source file that says which of
@@ -751,7 +751,7 @@ _BOMS = (
 )
 
 
-def _mostly_printable(text: str, sample: int = 2048) -> bool:
+def _mostly_printable(content: str, sample: int = 2048) -> bool:
     """Is this decoded text, or a binary file that happened to start FF FE?
 
     The NUL test cannot answer that once a byte order mark has been honoured:
@@ -772,15 +772,15 @@ def _mostly_printable(text: str, sample: int = 2048) -> bool:
     gate is 97 per cent: twelve points clear of the noise and three points of
     slack for a real file with something odd in it.
     """
-    head = text[:sample]
-    if not head:
+    heading = content[:sample]
+    if not heading:
         return True
-    good = sum(1 for ch in head
-               if (ch in "\t\n\r") or (ch.isprintable() and ch != "\ufffd"))
-    return good * 100 >= len(head) * 97
+    good = sum(1 for character in heading
+               if (character in "\t\n\r") or (character.isprintable() and character != "\ufffd"))
+    return good * 100 >= len(heading) * 97
 
 
-def _decode(raw: bytes):
+def _decode(raw_text: bytes):
     """This file's bytes as text, or None if it is not text at all.
 
     UTF-16 source is half NUL bytes, so reading it as UTF-8 and then calling
@@ -796,13 +796,13 @@ def _decode(raw: bytes):
     reached through a mark has to read as text as well.
     """
     for bom, encoding in _BOMS:
-        if raw.startswith(bom):
+        if raw_text.startswith(bom):
             try:
-                text = raw.decode(encoding, errors="replace")
+                content = raw_text.decode(encoding, errors="replace")
             except (UnicodeDecodeError, LookupError):
                 return None
-            return text if _mostly_printable(text) else None
-    return raw.decode("utf-8", errors="replace")
+            return content if _mostly_printable(content) else None
+    return raw_text.decode("utf-8", errors="replace")
 
 
 def _read_for_declarations(path: str):
@@ -814,14 +814,14 @@ def _read_for_declarations(path: str):
     try:
         if os.path.getsize(path) > 2 * 1024 * 1024:
             return None  # a generated bundle is names nobody asks about, by the ton
-        with open(path, "rb") as fh:
-            raw = fh.read()
+        with open(path, "rb") as handle:
+            raw_text = handle.read()
     except OSError:
         return None
-    body = _decode(raw)
-    if body is None or "\x00" in body[:2048]:
+    body_text = _decode(raw_text)
+    if body_text is None or "\x00" in body_text[:2048]:
         return None  # binary
-    return body
+    return body_text
 
 
 def declarations_in(path: str) -> list:
@@ -833,10 +833,10 @@ def declarations_in(path: str) -> list:
     and filtering them back down to one path.
     """
     ext = os.path.splitext(path)[1].lower()
-    body = _read_for_declarations(path)
-    if body is None:
+    body_text = _read_for_declarations(path)
+    if body_text is None:
         return []
-    return _declared_names(body, ext, path)
+    return _declared_names(body_text, ext, path)
 
 
 def index_declarations(path: str, label: str = "") -> None:
@@ -848,24 +848,24 @@ def index_declarations(path: str, label: str = "") -> None:
     and spent forty turns grepping for something the map had never looked for.
     """
     ext = os.path.splitext(path)[1].lower()
-    body = _read_for_declarations(path)
-    if body is None:
+    body_text = _read_for_declarations(path)
+    if body_text is None:
         return
     INDEXED[label or ext] = INDEXED.get(label or ext, 0) + 1
-    index_lines(path, body)
-    note_unterminated_heredoc(path, body, ext)
+    index_lines(path, body_text)
+    note_unterminated_heredoc(path, body_text, ext)
     # One list for both tables. `_declared_spans` keeps `_declared_names`'
     # order and its start lines, so `definitions` is the same index it was
     # before spans existed: the first site of each name, in walk order.
-    for name, number, end, kind in _spans_of(body, ext, path):
-        DEFINITIONS.setdefault(name, f"{path}:{number}")
-        record_span(name, path, number, end, kind)
+    for symbol_name, number, end, kind in _spans_of(body_text, ext, path):
+        DEFINITIONS.setdefault(symbol_name, f"{path}:{number}")
+        record_span(symbol_name, path, number, end, kind)
 
 
 def _step_texts(path: str) -> list[str]:
     """The step phrases a steps module declares, from its decorators."""
     def _parse():
-        out: list[str] = []
+        collected: list[str] = []
         defs: list[tuple] = []
         spans: list[list] = []
         # The same bound and the same retreat every other parse in this
@@ -878,23 +878,23 @@ def _step_texts(path: str) -> list[str]:
         from where_are_we._mapper.build import _parse_source
         tree = _parse_source(path)
         if tree is None:
-            return {"texts": out, "defs": defs, "spans": spans}
-        for node in ast.walk(tree):
-            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            return {"texts": collected, "defs": defs, "spans": spans}
+        for tree_node in ast.walk(tree):
+            if not isinstance(tree_node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
-            for dec in node.decorator_list:
+            for dec in tree_node.decorator_list:
                 if not isinstance(dec, ast.Call) or not dec.args:
                     continue
-                name = getattr(dec.func, "id", "") or getattr(dec.func, "attr", "")
-                if name.lower() not in STEP_DECORATORS:
+                symbol_name = getattr(dec.func, "id", "") or getattr(dec.func, "attr", "")
+                if symbol_name.lower() not in STEP_DECORATORS:
                     continue
                 arg = dec.args[0]
                 if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
-                    out.append(arg.value)
-                    spans.append([arg.value, node.lineno, node.end_lineno,
+                    collected.append(arg.value)
+                    spans.append([arg.value, tree_node.lineno, tree_node.end_lineno,
                                   "step"])
-                    spans.append([f"def {node.name}", node.lineno,
-                                  node.end_lineno, "function"])
+                    spans.append([f"def {tree_node.name}", tree_node.lineno,
+                                  tree_node.end_lineno, "function"])
                     # Where it is, not only that it exists.
                     #
                     # An agent that has been told a phrase exists still has to
@@ -904,18 +904,18 @@ def _step_texts(path: str) -> list[str]:
                     # answered "this step is in that module" and grep answers
                     # "line 214". Same question, and only one of the two
                     # answers ends the search.
-                    defs.append((arg.value, f"{path}:{node.lineno}"))
-                    defs.append((f"def {node.name}", f"{path}:{node.lineno}"))
-        return {"texts": out, "defs": defs, "spans": spans}
+                    defs.append((arg.value, f"{path}:{tree_node.lineno}"))
+                    defs.append((f"def {tree_node.name}", f"{path}:{tree_node.lineno}"))
+        return {"texts": collected, "defs": defs, "spans": spans}
 
-    result = _cached(path, "step_texts", _parse)
-    for name, loc in result["defs"]:
-        DEFINITIONS.setdefault(name, loc)
+    outcome = _cached(path, "step_texts", _parse)
+    for symbol_name, loc in outcome["defs"]:
+        DEFINITIONS.setdefault(symbol_name, loc)
     # A step phrase is a declared name like any other, so it gets a home in
     # `spans` like any other: `ast` knows where the decorated function ends.
-    for name, start, end, kind in result.get("spans") or ():
-        record_span(name, path, start, end, kind)
-    return result["texts"]
+    for symbol_name, start, end, kind in outcome.get("spans") or ():
+        record_span(symbol_name, path, start, end, kind)
+    return outcome["texts"]
 
 
 _TS_PARSERS: dict = {}
@@ -976,9 +976,9 @@ def _ts_symbols(path: str, lang: str) -> list:
         return []
 
     def _parse():
-        text = _slurp(path)
+        content = _slurp(path)
         try:
-            tree = parser.parse(text.encode())
+            tree = parser.parse(content.encode())
         except (OSError, RuntimeError, TypeError, ValueError):
             return []
         wanted = {"function_declaration", "class_declaration", "method_definition",
@@ -999,23 +999,23 @@ def _ts_symbols(path: str, lang: str) -> list:
         # definition, so gating on `export_statement` here would just drop every
         # name in every file.
         no_export_keyword = {"go", "rust", "kotlin", "c_sharp", "ruby"}
-        out = []
+        collected = []
 
-        def walk(node, *, exported=False):
-            if node.type == "export_statement":
+        def walk(tree_node, *, exported=False):
+            if tree_node.type == "export_statement":
                 exported = True
-            if node.type in wanted:
-                for child in node.children:
+            if tree_node.type in wanted:
+                for child in tree_node.children:
                     if child.type in ("identifier", "type_identifier",
                                        "property_identifier", "simple_identifier",
                                        "constant"):
-                        name = child.text.decode(errors="replace")
+                        symbol_name = child.text.decode(errors="replace")
                         if exported or lang in no_export_keyword:
-                            out.append([name, node.start_point[0] + 1,
-                                        node.end_point[0] + 1,
-                                        _TS_KIND.get(node.type, "")])
+                            collected.append([symbol_name, tree_node.start_point[0] + 1,
+                                        tree_node.end_point[0] + 1,
+                                        _TS_KIND.get(tree_node.type, "")])
                         break
-            for child in node.children:
+            for child in tree_node.children:
                 walk(child, exported=exported)
 
         walk(tree.root_node)
@@ -1023,9 +1023,9 @@ def _ts_symbols(path: str, lang: str) -> list:
         # the parse tree is one whose end is the read limit rather than the
         # file's own. The same rule `_py_spans` applies to a cut Python file:
         # no end at all, rather than a confident wrong one.
-        if len(text) >= SLURP_LIMIT:
+        if len(content) >= SLURP_LIMIT:
             deepest = tree.root_node.end_point[0] + 1
-            out = [[n, s, (e if e < deepest else None), k] for n, s, e, k in out]
+            collected = [[number, string_item, (error if error < deepest else None), entry_key] for number, string_item, error, entry_key in collected]
         # No cap: the regex path this stands in for has none either, and a file
         # with more than a handful of declarations silently losing the ones past
         # some count is exactly the "indexed here, not there" gap this project
@@ -1035,6 +1035,6 @@ def _ts_symbols(path: str, lang: str) -> list:
         #
         # Sorted by name, then by where it is, so the list is the same list on
         # every run and a name declared twice in one file keeps both rows.
-        return sorted(out, key=lambda r: (r[0], r[1], r[2] is None, r[2] or 0))
+        return sorted(collected, key=lambda outcome: (outcome[0], outcome[1], outcome[2] is None, outcome[2] or 0))
 
     return _cached(path, f"ts:{lang}", _parse)
