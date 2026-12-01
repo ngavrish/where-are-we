@@ -7,8 +7,10 @@ count what didn't" — the definitions block, a section's matching rows, and
 below it is naming what goes in and out.
 """
 
+import collections
 import hashlib
 import json
+import math
 import os
 import re
 from datetime import UTC, datetime
@@ -568,7 +570,7 @@ def _defined_here(exact: list, room: int, words: str = "",
     head = "## Defined here\n"
     slug = _encode(words) if words else ""
 
-    def tail_for(dropped: int, got: int, handles: bool) -> str:
+    def tail_for(dropped: int, got: int, *, handles: bool) -> str:
         if not dropped:
             return ""
         scoped = f":{sfield}" if sfield else ""
@@ -620,9 +622,6 @@ def _rank(blocks, terms, half=None):
     matches through an expansion never outranks one that matches the words
     themselves.
     """
-    import collections
-    import math
-
     half = half or ()
     docs = []
     for head, body in blocks:
@@ -757,7 +756,7 @@ def _rows_by_match(body: list, terms: list) -> tuple:
 
 def _definitions_block(map_path: str, terms: list, room: int,
                        extra: list | None = None, words: str = "",
-                       scope: dict | None = None) -> str:
+                       *, scope: dict | None = None) -> str:
     """`## Defined here`, bounded to `room`; empty when nothing was defined
     under these terms.
 
@@ -775,7 +774,7 @@ def _definitions_block(map_path: str, terms: list, room: int,
 
 
 def _tail_line(dropped: int, unmatched: int, sec: str, words: str,
-               offset: int, kind: str = "rows", sfield: str = "") -> str:
+               offset: int, *, kind: str = "rows", sfield: str = "") -> str:
     """The one line under a section that says what was left out, with the
     handle that fetches it when `sec` and `words` are given.
 
@@ -811,7 +810,7 @@ def _tail_line(dropped: int, unmatched: int, sec: str, words: str,
 
 
 def _rows_chunk(head: str, rows: list, unmatched: int, room: int,
-                sec: str = "", words: str = "", base: int = 0,
+                sec: str = "", *, words: str = "", base: int = 0,
                 kind: str = "rows", sfield: str = "") -> tuple:
     """`head` plus as many of `rows` as fit in `room`, grouped by directory,
     with the tail that says what was left and how to ask for it.
@@ -841,16 +840,16 @@ def _rows_chunk(head: str, rows: list, unmatched: int, room: int,
     fit and prints a directory head (``- `steps/` ``) that is not a row, so a
     handle counting output lines would skip one row per link of a chain.
     """
-    def tail_for(dropped: int, got: int, handles: bool) -> str:
+    def tail_for(dropped: int, got: int, *, handles: bool) -> str:
         # `sfield` rides in the closure, not through `_fit_chunk`: the fitter
         # is shared with `context`, which has no scope, and a tail builder is
         # exactly where the two callers are allowed to differ.
         return _tail_line(dropped, unmatched, sec if handles else "",
-                          words if handles else "", got, kind,
-                          sfield if handles else "")
+                          words if handles else "", got, kind=kind,
+                          sfield=sfield if handles else "")
 
     chunk, reached, lines, tail = _fit_chunk(head, rows, room, RESERVE_TAIL,
-                                             tail_for, _group_dirs, base)
+                                             tail_for, render=_group_dirs, base=base)
     if not lines:
         # This section's head alone would overrun; skip it, not every section
         # after it.
@@ -862,7 +861,7 @@ def _rows_chunk(head: str, rows: list, unmatched: int, room: int,
 
 
 def _fit_chunk(head: str, rows: list, room: int, reserve: int, tail_for,
-               render=None, base: int = 0) -> tuple:
+               *, render=None, base: int = 0) -> tuple:
     """`head` plus as many of `rows` as fit in `room`, and the tail that says
     what was left out.
 
@@ -893,16 +892,16 @@ def _fit_chunk(head: str, rows: list, room: int, reserve: int, tail_for,
     if budget <= len(head):
         return "", base, 0, ""
 
-    def build(give: int, handles: bool) -> tuple:
+    def build(give: int, *, handles: bool) -> tuple:
         idx = fit_indices(rows, budget - len(head) - give)
         got = base + _first_gap(len(rows), idx)
         kept = [rows[i] for i in idx]
         body = [head] + (render(kept) if render else kept)
-        line = tail_for(len(rows) - len(idx), got, handles)
+        line = tail_for(len(rows) - len(idx), got, handles=handles)
         return "\n".join(body + ([line] if line else [])), got, len(body), line
 
     give, most = 0, budget - len(head)
-    chunk, reached, lines, tail = build(0, True)
+    chunk, reached, lines, tail = build(0, handles=True)
     for _ in range(4):
         if len(chunk) <= room:
             return chunk, reached, lines, tail
@@ -913,20 +912,20 @@ def _fit_chunk(head: str, rows: list, room: int, reserve: int, tail_for,
         # at a time frees no row at all and the four goes run out with the
         # handles still unaffordable. Measured on `## How a feature file is
         # written here` at 262 characters, where the chain lost the section.
-        plain = build(give, False)[3]
+        plain = build(give, handles=False)[3]
         give = min(most, max(give + len(chunk) - room,
                              len(tail) - len(plain)))
-        chunk, reached, lines, tail = build(give, True)
+        chunk, reached, lines, tail = build(give, handles=True)
     if len(chunk) > room:
         # The handles still overrun the ceiling. Print the tail without them:
         # that is what this line said before handles existed, and the reserve
         # is the room already set aside for it.
-        chunk, reached, lines, tail = build(0, False)
+        chunk, reached, lines, tail = build(0, handles=False)
     return chunk, reached, lines, tail
 
 
 def _section_answer(head: str, body: list, terms: list, room: int,
-                    words: str = "", scope: dict | None = None) -> tuple:
+                    words: str = "", *, scope: dict | None = None) -> tuple:
     """One section's answer: matching rows, grouped by directory, with a tail
     saying what didn't fit or didn't match.
 
@@ -950,7 +949,7 @@ def _section_answer(head: str, body: list, terms: list, room: int,
     matching = _files_first(matching, scope)
     chunk, attempted, _reached, handed = _rows_chunk(
         head, matching, unmatched, room,
-        _head_slug(head) if words else "", _encode(words) if words else "",
+        _head_slug(head) if words else "", words=_encode(words) if words else "",
         kind="rows", sfield=_scope_field(scope))
     return chunk, attempted, handed
 
@@ -1091,7 +1090,7 @@ MAP_CALL_GRAPH_KEYS = 60
 MAP_STEP_GRAPH_KEYS = 120
 
 
-def _impact_caveat(target: str, depth: int, how: bool = False) -> str:
+def _impact_caveat(target: str, depth: int, *, how: bool = False) -> str:
     """The first line of every `impact` reply: how to read the rest of it.
 
     Unconditional, and not only when the key data happens to show an
@@ -1197,7 +1196,7 @@ def impact(map_json_path: str, name: str, depth: int = 3) -> str:
     how_by_edge = _resolutions(m)
     how_by_hop: list = []
     has_rows = bool(m.get("xrefs"))
-    caveat = _impact_caveat(target, depth, has_rows)
+    caveat = _impact_caveat(target, depth, how=has_rows)
 
     hops, notes, gave = [], [], {}
     seen_keys = set(_keys_named(m, target))
@@ -1367,7 +1366,7 @@ def _skipped_line(name: str, offset: int, limit: int) -> str:
 
 
 def _more_note(room: int, words: str = "", offset: int = 0,
-               unshown: bool = True, sfield: str = "") -> str:
+               *, unshown: bool = True, sfield: str = "") -> str:
     """The "more sections match" note, only if it fits: a note that says
     "more" when there is no more, or that pushes the answer past its limit,
     is the defect this guards.
@@ -1376,13 +1375,13 @@ def _more_note(room: int, words: str = "", offset: int = 0,
     unshown. When that longer note does not fit but the plain one does, the
     plain one goes out: half the note is still true.
     """
-    for form in _note_forms(words, offset, unshown, sfield):
+    for form in _note_forms(words, offset, unshown=unshown, sfield=sfield):
         if len(form) + 2 <= room:
             return form
     return ""
 
 
-def _note_forms(words: str, offset: int, unshown: bool = True,
+def _note_forms(words: str, offset: int, *, unshown: bool = True,
                 sfield: str = "") -> list:
     """The note under an answer that could not finish, longest first.
 
@@ -1435,7 +1434,7 @@ def _handle_kinds(blocks: list) -> set:
 
 
 def _assemble(map_path: str, terms: list, expanded: list, candidates: list,
-              words: str, scored: list, room: int, hold: int,
+              words: str, *, scored: list, room: int, hold: int,
               scope: dict | None = None) -> tuple:
     """The answer's blocks, in order, with `hold` characters kept back from
     everything above the "more sections match" note so the note can still be
@@ -1453,7 +1452,7 @@ def _assemble(map_path: str, terms: list, expanded: list, candidates: list,
     start = room
     room -= hold
     def_block = _definitions_block(map_path, terms, room, candidates, words,
-                                   scope)
+                                   scope=scope)
     if def_block:
         out.append(def_block)
         room -= len(def_block) + 2
@@ -1461,7 +1460,7 @@ def _assemble(map_path: str, terms: list, expanded: list, candidates: list,
     first_unshown = len(scored)
     for i, (_hits, h, b) in enumerate(scored):
         chunk, attempted, handed = _section_answer(h, b, expanded, room, words,
-                                                   scope)
+                                                   scope=scope)
         if attempted:
             seen += 1
         # Where a `more:sections:` handle resumes: the first section this
@@ -1485,8 +1484,8 @@ def _assemble(map_path: str, terms: list, expanded: list, candidates: list,
         # without the handle for what it cut, and only if the note itself
         # fits: a note that says "more" when there is no more, or that pushes
         # the answer past its limit, is the defect this guards.
-        note = _more_note(room, words, first_unshown, seen < len(scored),
-                          _scope_field(scope))
+        note = _more_note(room, words, first_unshown, unshown=seen < len(scored),
+                          sfield=_scope_field(scope))
         if note:
             out.append(note)
             room -= len(note) + 2
@@ -1547,7 +1546,7 @@ def ask(map_path: str, words: str, limit: int = 12000, files=()) -> str:
     scored = _rank(blocks, expanded, half)
     if not scored:
         block = _definitions_block(map_path, terms, limit - note_room,
-                                   candidates, words, scope)
+                                   candidates, words, scope=scope)
         if block:
             return _also_matched(block, [], terms, candidates) + block
         cblock = _callers_block(map_path, words, limit)
@@ -1577,8 +1576,8 @@ def ask(map_path: str, words: str, limit: int = 12000, files=()) -> str:
 
     scored.sort(key=lambda x: -round(x[0], 2))  # same rounding as _rank's own sort, so this no-op re-sort cannot undo it
     room = limit - note_room
-    args = (map_path, terms, expanded, candidates, words, scored)
-    built = _assemble(*args, room, 0, scope)
+    args = (map_path, terms, expanded, candidates, words)
+    built = _assemble(*args, scored=scored, room=room, hold=0, scope=scope)
     if built[3] and "more:sections:" not in built[4]:
         # A section went unshown and the note that says so did not fit, or fit
         # only in the form that cannot say where to look. Buy it back with
@@ -1593,12 +1592,12 @@ def ask(map_path: str, words: str, limit: int = 12000, files=()) -> str:
         # which are a different list. And it must not come out of the whole
         # `## Defined here` block, because where a name was declared is the
         # question this tool is asked most.
-        for form in _note_forms(words, len(scored), built[5],
-                                _scope_field(scope)):
+        for form in _note_forms(words, len(scored), unshown=built[5],
+                                sfield=_scope_field(scope)):
             if built[4] and ("more:sections:" in built[4]
                              or "more:sections:" not in form):
                 break
-            retry = _assemble(*args, room, len(form) + 2, scope)
+            retry = _assemble(*args, scored=scored, room=room, hold=len(form) + 2, scope=scope)
             if not retry[4] or ("more:sections:" in form
                                 and "more:sections:" not in retry[4]):
                 continue
@@ -1750,10 +1749,10 @@ def more(map_path: str, handle: str, limit: int = 4000) -> str:
             return f"more:ctx:{block}:{fields[1]}:{got}"
 
         chunk, reached = _context_chunk(CONTEXT_HEADS[block], lines[offset:],
-                                        limit, block, fields[1], offset)
+                                        limit, block, fields[1], base=offset)
         if reached == offset:
             return _cut_row(CONTEXT_HEADS[block], lines[offset], limit,
-                            ctx_handle, offset, len(lines)) or chunk
+                            ctx_handle, offset, total=len(lines)) or chunk
         return chunk
 
     if kind == "aff":
@@ -1790,7 +1789,7 @@ def more(map_path: str, handle: str, limit: int = 4000) -> str:
                                       offset)
         if reached == offset:
             return _cut_row(head, lines[offset], limit, aff_handle, offset,
-                            len(lines)) or chunk
+                            total=len(lines)) or chunk
         return chunk
 
     if kind in _GRAPH_MORE:
@@ -1829,7 +1828,7 @@ def more(map_path: str, handle: str, limit: int = 4000) -> str:
             return _cut_row(
                 "## Defined here", rows[offset], limit,
                 lambda got: f"more:defs:{_encode(words)}:{got}{scoped}",
-                offset, len(rows)) or block
+                offset, total=len(rows)) or block
         return block
 
     try:
@@ -1856,7 +1855,7 @@ def more(map_path: str, handle: str, limit: int = 4000) -> str:
         out, room, reached = [], limit - hold, offset
         for i, (_hits, h, b) in enumerate(scored[offset:], offset):
             chunk, attempted, handed = _section_answer(h, b, expanded, room,
-                                                       words, scope)
+                                                       words, scope=scope)
             if not attempted:
                 break
             if chunk and not handed and i > offset:
@@ -1886,13 +1885,13 @@ def more(map_path: str, handle: str, limit: int = 4000) -> str:
             # the normal path below has as `reached < len(scored)`; without
             # it the last section printed a handle for an offset one past
             # the end, and following it was refused.
-            note = (_more_note(limit - len(line) - 1, words, offset + 1, True,
-                               sfield)
+            note = (_more_note(limit - len(line) - 1, words, offset + 1, unshown=True,
+                               sfield=sfield)
                     if offset + 1 < len(scored) else "")
             return "\n".join([line] + ([note.strip()] if note else []))
         room += hold
         if reached < len(scored):
-            note = _more_note(room, words, reached, True, sfield)
+            note = _more_note(room, words, reached, unshown=True, sfield=sfield)
             if note:
                 out.append(note)
         return "\n\n".join(out) or (
@@ -1910,15 +1909,15 @@ def more(map_path: str, handle: str, limit: int = 4000) -> str:
                           f"{what} for {words!r}, and this handle asks for "
                           f"number {offset + 1}")
         chunk, _attempted, reached, _handed = _rows_chunk(
-            h, rows[offset:], 0, limit, fields[0], _encode(words), offset, kind,
-            sfield)
+            h, rows[offset:], 0, limit, fields[0], words=_encode(words), base=offset, kind=kind,
+            sfield=sfield)
         if reached == offset:
             scoped = f":{sfield}" if sfield else ""
             return _cut_row(
                 h, rows[offset], limit,
                 lambda got, scoped=scoped: (f"more:{kind}:{fields[0]}:{_encode(words)}:"
                              f"{got}{scoped}"),
-                offset, len(rows)) or chunk
+                offset, total=len(rows)) or chunk
         return chunk
     return _stale(f"no section called {fields[0]!r} mentions {words!r}")
 
@@ -2295,15 +2294,15 @@ def at(map_path: str, target: str, limit: int = AT_BUDGET,
     most = len(rest)
     field = _encode(target)
 
-    def tail(count: int, handle: bool) -> str:
+    def tail(count: int, *, handle: bool) -> str:
         left = most - count
         if not left:
             return ""
         with_handle = f" (more:at:{field}:{offset + count})" if handle else ""
         return f"\n… {left} more lines{with_handle}"
 
-    def block(count: int, handle: bool) -> str:
-        return "\n".join([head, *rest[:count]]) + tail(count, handle)
+    def block(count: int, *, handle: bool) -> str:
+        return "\n".join([head, *rest[:count]]) + tail(count, handle=handle)
 
     # How long the block would be, without building it. `at` is asked about a
     # definition, and a definition can be eleven thousand lines: joining the
@@ -2313,28 +2312,28 @@ def at(map_path: str, target: str, limit: int = AT_BUDGET,
     # once, at the end.
     grown = list(accumulate((len(row) + 1 for row in rest), initial=0))
 
-    def size(count: int, handle: bool) -> int:
-        return len(head) + grown[count] + len(tail(count, handle))
+    def size(count: int, *, handle: bool) -> int:
+        return len(head) + grown[count] + len(tail(count, handle=handle))
 
     for handle in (True, False):
         # A handle only where at least one line came back: a tail pointing at
         # the offset it was given is a chain that never advances.
         low, high = (1 if handle else 0), most
-        if size(low, handle) > limit:
+        if size(low, handle=handle) > limit:
             continue
         while low < high:
             mid = (low + high + 1) // 2
-            if size(mid, handle) <= limit:
+            if size(mid, handle=handle) <= limit:
                 low = mid
             else:
                 high = mid - 1
         # The bisection is over the lines, which only grow; the tail shrinks by
         # a digit or two as the count rises, so the found count can be one or
         # two long. Walked back, never far.
-        while low > (1 if handle else 0) and size(low, handle) > limit:
+        while low > (1 if handle else 0) and size(low, handle=handle) > limit:
             low -= 1
-        if size(low, handle) <= limit:
-            return block(low, handle)
+        if size(low, handle=handle) <= limit:
+            return block(low, handle=handle)
     return head
 
 
@@ -2471,7 +2470,7 @@ ROW_CUT = "… (row cut to fit; {} of {} characters)"
 
 
 def _cut_row(head: str, row: str, room: int, handle_at, offset: int,
-             total: int) -> str:
+             *, total: int) -> str:
     """The one row at `offset`, cut to `room`, with the marker and a handle
     past it.
 
@@ -2522,7 +2521,7 @@ def _cut_row(head: str, row: str, room: int, handle_at, offset: int,
 
 
 def _context_chunk(head: str, lines: list, room: int, block: str,
-                   field: str, base: int) -> tuple:
+                   field: str, *, base: int) -> tuple:
     """One `context` block, cut to `room`, with its `more:ctx:` handle."""
     return _block_chunk(head, lines, room,
                         lambda got: f"more:ctx:{block}:{field}:{got}", base)
@@ -2550,11 +2549,11 @@ def _block_chunk(head: str, lines: list, room: int, handle_at, base: int) -> tup
     and `affected` a `more:aff:`. Everything else about the cut, the tail and
     the floor below is the same for both, so both are the same code.
     """
-    def tail_for(left: int, got: int, handle: bool) -> str:
+    def tail_for(left: int, got: int, *, handles: bool) -> str:
         if not left:
             return ""
         plural = "" if left == 1 else "s"
-        if handle:
+        if handles:
             return f"… {left} more line{plural} ({handle_at(got)})"
         # No room for the handle beside the count. Say that, rather than
         # print a count of lines with nothing that fetches them: a reader
@@ -2571,7 +2570,7 @@ def _block_chunk(head: str, lines: list, room: int, handle_at, base: int) -> tup
 
     chunk, reached, _lines, _tail = _fit_chunk(head, lines, room,
                                                RESERVE_CONTEXT, tail_for,
-                                               None, base)
+                                               render=None, base=base)
     return chunk, reached
 
 
@@ -2728,7 +2727,7 @@ def context(map_path: str, name: str, limit: int = CONTEXT_BUDGET) -> str:
             if not rooms[block]:
                 continue
             chunk, _reached = _context_chunk(bhead, lines[block],
-                                             rooms[block], block, field, 0)
+                                             rooms[block], block, field, base=0)
             if chunk:
                 out.append(chunk)
     return "\n\n".join(out)
@@ -2872,7 +2871,7 @@ def affected_answer(map_path: str, files, depth: int = DEFAULT_DEPTH,
 
 
 def _blocked_answer(head: str, blocks: tuple, lines: dict, handle_for,
-                    limit: int, first: str = "") -> str:
+                    limit: int, *, first: str = "") -> str:
     """A first line and a set of blocks, cut to `limit` and never past it.
 
     The shape every graph answer in this project has: `affected`, `path`,
@@ -3285,5 +3284,5 @@ def _graph_more(map_path: str, kind: str, fields: list, offset: int,
                                   offset)
     if reached == offset:
         return _cut_row(head, lines[offset], limit, handle_at, offset,
-                        len(lines)) or chunk
+                        total=len(lines)) or chunk
     return chunk

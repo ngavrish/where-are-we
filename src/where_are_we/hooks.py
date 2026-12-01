@@ -436,7 +436,7 @@ def _install_gemini(repo: str) -> str:
 
 
 def install(repo: str, kind: str, product: str, out: str, agent_file: str,
-            home: str | None = None) -> str:
+            *, home: str | None = None) -> str:
     """Wire the map into something that already runs. See the module
     docstring for what each kind does; `home` overrides `~` so tests never
     touch a real home directory. Only cursor, codex and gemini pre-build the

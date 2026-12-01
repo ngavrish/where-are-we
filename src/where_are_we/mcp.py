@@ -597,7 +597,7 @@ def _text(body: str) -> dict:
     return {"content": [{"type": "text", "text": _hide(body)}]}
 
 
-def _dispatch(mapper, out_dir: str, map_path: str, method, ident, params) -> None:
+def _dispatch(mapper, out_dir: str, map_path: str, method, ident, *, params) -> None:
     """One request, fully validated before anything is read or written.
 
     Raises `_BadParams` for a malformed request (the caller replies -32602)
@@ -946,7 +946,7 @@ def serve(out_dir: str) -> int:
             if params is None:
                 params = {}
             try:
-                _dispatch(mapper, out_dir, map_path, method, ident, params)
+                _dispatch(mapper, out_dir, map_path, method, ident=ident, params=params)
             except _BadParams as exc:
                 _reply_error(-32602, str(exc), ident)
             except BrokenPipeError:

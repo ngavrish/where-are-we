@@ -346,7 +346,7 @@ def _http_opener() -> urllib.request.OpenerDirector:
 
 
 def build(repo: str, out_dir: str | None = None,
-          keep_indexes: bool = False, force: bool = False,
+          *, keep_indexes: bool = False, force: bool = False,
           redact_lines: bool = True) -> dict:
     # Nothing this build accumulates may come from the build before it. Read
     # `state.reset` for what that covers and why `--also` is the one caller
@@ -2126,7 +2126,7 @@ def build(repo: str, out_dir: str | None = None,
         return ""
 
     def _edge(lang: str, rel: str, func: str, name: str, where,
-              resolution: str, line) -> None:
+              *, resolution: str, line) -> None:
         """One cross-file edge: the row it writes, and the counter it moves.
 
         The row is the edge; `call_graph_files` is rendered from the rows
@@ -2760,8 +2760,8 @@ def build(repo: str, out_dir: str | None = None,
                                                      name, where)
                             if len(through) == 1:
                                 where, resolution = through, "re_export"
-                _edge("python", rel, func_name, name, where, resolution,
-                      at_here.get(name))
+                _edge("python", rel, func_name, name, where, resolution=resolution,
+                      line=at_here.get(name))
 
     # Same call graph for TypeScript, JavaScript and Go: there is no AST here,
     # so a definition is found by pattern and a call graph body by matching
@@ -2893,8 +2893,8 @@ def build(repo: str, out_dir: str | None = None,
                     hits = _spec_homes(imported.get(callee) or "", rel, where)
                     if len(hits) == 1:
                         where, resolution = hits, "import_line"
-                _edge(lang, rel, name, callee, where, resolution,
-                      first[callee])
+                _edge(lang, rel, name, callee, where, resolution=resolution,
+                      line=first[callee])
 
     # `call_graph_files`, from the rows the two passes wrote. One cap across
     # both languages, tie-broken by key so ties do not depend on os.walk

@@ -15,6 +15,7 @@ worth a human's time.
 
 from __future__ import annotations
 
+import argparse
 import ast
 import os
 import pathlib
@@ -127,8 +128,6 @@ def main(argv: list | None = None) -> int:
     Until 0.12.3 this entry point parsed no arguments at all - `--help` ran it,
     and with AGENT_REPO set it wrote files into that tree without a word.
     """
-    import argparse
-
     ap = argparse.ArgumentParser(
         prog="wawe-readmes",
         description="Draft a README.md for every directory that lacks one, from what "

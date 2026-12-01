@@ -22,12 +22,15 @@ import json
 import os
 import re
 import sys
+import time
 
 # Two-way imports, as everywhere else in this package: relative when there is a
 # package around this file, plain when `mapper.py` is being run by path and
 # `src/where_are_we` is itself the import root.
 from where_are_we import ask as _ask
 from where_are_we import effects, graph, hooks, lsp, mcp, specs
+from where_are_we import readmes as _readmes
+from where_are_we import semantic as _sem
 from where_are_we._mapper import state
 from where_are_we._mapper.build import build, declares_rows, sort_xrefs
 from where_are_we._mapper.declare import spans_index
@@ -267,7 +270,7 @@ def init_manifest(repo: str, m: dict) -> str:
     return f"wrote {path}"
 
 
-def propose_docs(repo: str, m: dict, apply: bool = False) -> list:
+def propose_docs(repo: str, m: dict, *, apply: bool = False) -> list:
     """Offer the repository the documentation it is missing.
 
     A map handed to an agent is a good turn; a repository that explains itself
@@ -281,7 +284,6 @@ def propose_docs(repo: str, m: dict, apply: bool = False) -> list:
     tool that edits a repository it was asked to read is a tool nobody runs
     twice.
     """
-    from where_are_we import readmes as _readmes
 
     planned = []
 
@@ -1476,7 +1478,6 @@ def main() -> int:
         return 0
 
     if args.watch:
-        import time as _t
         last, last_root = "", None
         print(f"watching {repo}, every {args.watch}s — Ctrl-C to stop")
         while True:
@@ -1523,7 +1524,7 @@ def main() -> int:
                 print(f"rebuild failed, still watching: {type(exc).__name__}: {exc}",
                       file=sys.stderr, flush=True)
                 last, last_root = "", None
-            _t.sleep(args.watch)
+            time.sleep(args.watch)
 
     if args.install_hook:
         msg = install_hook(repo, args.install_hook, args.product, args.out,
@@ -1696,7 +1697,6 @@ def main() -> int:
     # the keyword ask stands alone then, exactly as it always did.
     sem_line = ""
     if not args.no_semantic:
-        from where_are_we import semantic as _sem
         corpora = [("map", os.path.join(out_dir, "framework_map.md"))]
         spec_md = os.path.join(out_dir, "spec_map.md")
         if os.path.exists(spec_md):

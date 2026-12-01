@@ -286,7 +286,7 @@ def keep_hashes_over(loaded: dict[str, dict[str, object]]) -> None:
     _HASH_CACHE.update(merged)
 
 
-def reset(keep_indexes: bool = False) -> None:
+def reset(*, keep_indexes: bool = False) -> None:
     """Clear what one build accumulated, so the next one starts from nothing.
 
     Everything above is module-level by design, and that design assumed one

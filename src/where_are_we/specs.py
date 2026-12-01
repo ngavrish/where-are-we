@@ -175,7 +175,7 @@ def _github_owner_repo(repo: str) -> str:
 
 
 def walk(command: str, roots: list[str], depth: int = DEFAULT_DEPTH,
-         limit: int = DEFAULT_LIMIT, say=None, key_re: re.Pattern = KEY,
+         limit: int = DEFAULT_LIMIT, say=None, *, key_re: re.Pattern = KEY,
          stdin: str | Callable[[str], str] | None = None) -> dict[str, Any]:
     """Everything within `depth` hops of the roots, fetched once each.
 

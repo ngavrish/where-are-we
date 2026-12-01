@@ -347,7 +347,7 @@ def _pick(map_path: str, pools: dict, n: int, seed: int,
 
 
 def evaluate(out_dir: str, n: int, budgets: list, seed: int,
-             max_calls: int = 400, tool: str = "ask") -> dict:
+             max_calls: int = 400, *, tool: str = "ask") -> dict:
     """The deterministic report: per budget, what the first answer holds and
     what the first answer plus its handles holds, against the whole answer.
 
@@ -1069,7 +1069,7 @@ def _scored(answer: str, expected: list) -> bool:
 
 
 def _one_arm(client, model: str, tools: list, run_tool, question: dict,
-             max_turns: int) -> dict:
+             *, max_turns: int) -> dict:
     """One question, one tool set, until the model stops calling tools."""
     messages = [{"role": "user", "content": question["question"]}]
     tokens_in = tokens_out = calls = 0
@@ -1100,7 +1100,7 @@ def _one_arm(client, model: str, tools: list, run_tool, question: dict,
 
 
 def run_agent(out_dir: str, repo: str, n: int, seed: int, model: str,
-              json_path: str, max_turns: int) -> int:
+              *, json_path: str, max_turns: int) -> int:
     """The A/B: the same questions asked with the map tools and with grep."""
     if not ANTHROPIC_API_KEY:
         print("wawe-eval --agent calls the Claude API and found no key: set "
@@ -1129,7 +1129,7 @@ def run_agent(out_dir: str, repo: str, n: int, seed: int, model: str,
     results = []
     for question in questions:
         for arm, tools, run_tool in arms:
-            row = _one_arm(client, model, tools, run_tool, question, max_turns)
+            row = _one_arm(client, model, tools, run_tool, question, max_turns=max_turns)
             row.update({"arm": arm, "kind": question["kind"],
                         "key": question["key"], "question": question["question"],
                         "expected": question["expected"]})
@@ -1140,10 +1140,10 @@ def run_agent(out_dir: str, repo: str, n: int, seed: int, model: str,
         # `asked` says how far the file got, so a partial file reads as a
         # partial run rather than a complete one with a suspicious total.
         _write_agent_json(json_path, model, out_dir, repo, seed,
-                          len(questions), results, arms)
+                          planned=len(questions), results=results, arms=arms)
 
     summaries = _write_agent_json(json_path, model, out_dir, repo, seed,
-                                  len(questions), results, arms)
+                                  planned=len(questions), results=results, arms=arms)
     headers = ("arm", "questions", "correct", "accuracy", "tokens_in",
                "tokens_out", "tool_calls")
     widths = {h: max(len(h), *(len(str(r[h])) for r in summaries)) for h in headers}
@@ -1155,7 +1155,7 @@ def run_agent(out_dir: str, repo: str, n: int, seed: int, model: str,
 
 
 def _write_agent_json(json_path: str, model: str, out_dir: str, repo: str,
-                      seed: int, planned: int, results: list, arms) -> list:
+                      seed: int, *, planned: int, results: list, arms) -> list:
     """The report as it stands, written to a temporary and renamed into
     place, the way every other artefact this project writes is: a reader
     that opens the file mid-run sees the previous whole one, never half of
@@ -1259,7 +1259,7 @@ def main(argv: list | None = None) -> int:
         if not repo:
             parser.error("--agent needs --repo: the repository the map was built from")
         return run_agent(out_dir, repo, args.questions, args.seed, args.model,
-                         args.agent_json, args.max_turns)
+                         json_path=args.agent_json, max_turns=args.max_turns)
 
     try:
         budgets = [int(b) for b in str(args.budgets).split(",") if b.strip()]
@@ -1274,7 +1274,7 @@ def main(argv: list | None = None) -> int:
         print("this build has no context tool", file=sys.stderr)
         return 2
     report = evaluate(out_dir, args.questions, budgets, args.seed,
-                      args.max_more, args.tool)
+                      args.max_more, tool=args.tool)
 
     if args.json:
         print(json.dumps(report, indent=2, sort_keys=True))

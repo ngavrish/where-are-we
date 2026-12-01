@@ -7,12 +7,15 @@ last build", and the rest of the package is built on those answers.
 """
 
 import contextlib
+import fnmatch
+import glob
 import hashlib
 import json
 import os
 import re
 import stat
 import subprocess
+import tomllib
 
 from where_are_we._mapper import state
 from where_are_we._mapper.state import (
@@ -74,8 +77,6 @@ def _drop_if_dead(tmp: str, stem_len: int) -> None:
 
 def _sweep_stale(path: str) -> None:
     """Remove temporaries a killed writer left beside `path`."""
-    import glob
-
     for tmp in glob.glob(f"{glob.escape(path)}.*.tmp"):
         _drop_if_dead(tmp, len(path))
 
@@ -100,8 +101,6 @@ def sweep_out_dir(out_dir: str) -> None:
     `--pointer` call that never came back. Sweeping the whole known set once
     per build is the only thing that clears those.
     """
-    import glob
-
     if not os.path.isdir(out_dir):
         return
     for name in ARTEFACTS:
@@ -494,7 +493,6 @@ def _config(repo: str) -> dict:
     # that is not configuration, and an unbounded read of a path a repository
     # chooses the contents of is a hole whatever the file is called.
     body = _slurp(path, 64 * 1024)
-    import tomllib
     try:
         data = tomllib.loads(body)
     except (tomllib.TOMLDecodeError, RecursionError):
@@ -691,7 +689,7 @@ def _redact_bare(m):
 _CONTIGUOUS_KEY = "lines"
 
 
-def redact(value, contiguous: bool = False):
+def redact(value, *, contiguous: bool = False):
     """Never carry a credential into the map.
 
     The map is written into files that get committed and pasted into prompts,
@@ -741,7 +739,7 @@ def redact(value, contiguous: bool = False):
         # nested section ever named `lines` would take both, and would have to
         # be renamed or given its own test here.
         return {k: (v if k == _CONTIGUOUS_KEY and state.LINES_REDACTED
-                    else redact(v, contiguous or k == _CONTIGUOUS_KEY))
+                    else redact(v, contiguous=contiguous or k == _CONTIGUOUS_KEY))
                 for k, v in value.items()}
     return value
 
@@ -1022,7 +1020,6 @@ def _tree(root: str):
 
 
 def _ignored(rel: str, pats: list) -> bool:
-    import fnmatch
     for p in pats:
         # A leading "/" anchors the pattern at the root, as in a .gitignore.
         # Read literally it matched no relative path at all, so the suite's

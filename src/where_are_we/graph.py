@@ -144,7 +144,7 @@ def _plural(count: int, word: str) -> str:
     return f"{count} {word}" if count == 1 else f"{count} {word}s"
 
 
-def _climb(m: dict, seeds, depth=None, up: bool = True,
+def _climb(m: dict, seeds, depth=None, *, up: bool = True,
            goal=None) -> dict:
     """The one walk over the map's `calls` rows, in whichever direction.
 
@@ -197,7 +197,7 @@ def _climb(m: dict, seeds, depth=None, up: bool = True,
         hop += 1
         found = []
         for node in frontier:
-            for reached, row in _next_nodes(index, node, up):
+            for reached, row in _next_nodes(index, node, up=up):
                 if reached in seen:
                     continue
                 seen[reached] = (hop, row, node)
@@ -208,7 +208,7 @@ def _climb(m: dict, seeds, depth=None, up: bool = True,
     return seen
 
 
-def _next_nodes(index: dict, node: tuple, up: bool):
+def _next_nodes(index: dict, node: tuple, *, up: bool):
     """The nodes one hop from `node`, with the row that gets there."""
     holder, name = node
     if up:
@@ -268,7 +268,7 @@ def affected(m: dict, files, depth: int = DEFAULT_DEPTH) -> dict:
             seeds.append((subject_file, row.get("object")))
 
     seen = _climb(m, seeds, depth)
-    return _blocks_from(m, root, wanted, depth, seen, set(subjects))
+    return _blocks_from(m, root, wanted, depth, seen, subjects=set(subjects))
 
 
 def _declaration_sites(m: dict) -> tuple:
@@ -357,7 +357,7 @@ def _steps_reached(m: dict, root: str, seen: dict) -> tuple:
 
 
 def _blocks_from(m: dict, root: str, wanted: list, depth: int, seen: dict,
-                 subjects: set) -> dict:
+                 *, subjects: set) -> dict:
     """The reached nodes turned into the lists the answer prints.
 
     Split out of `affected()` because the walk is one idea and reading the
@@ -1929,7 +1929,7 @@ def _by_file(defs: dict) -> dict:
 
 
 def _members(m: dict, defs: dict, by_file: dict, holder: str, name: str,
-             start, end) -> tuple:
+             *, start, end) -> tuple:
     """`(members, extent)`: the names one class owns, and whether it is whole.
 
     Two joins, because `spans` records no owner and either of them can be
@@ -2072,8 +2072,8 @@ def reaches(m: dict, name: str) -> dict:
             seeds.add((holder, chosen[0]))
         members: list = []
         if kind == "class":
-            members, extent = _members(m, defs, by_file, holder, name, start,
-                                       site.get("end"))
+            members, extent = _members(m, defs, by_file, holder, name, start=start,
+                                       end=site.get("end"))
             for member in members:
                 seeds.add((holder, member))
             if not extent:
@@ -2270,8 +2270,8 @@ def unreached(m: dict, limit: int = UNREACHED_LIMIT) -> dict:
             continue
         if kind == "class" and any(
                 (holder, member) in hit
-                for member in _members(m, defs, by_file, holder, name, start,
-                                       end)[0]):
+                for member in _members(m, defs, by_file, holder, name, start=start,
+                                       end=end)[0]):
             continue
         rows.append((rel, start, name, kind, scores.get((holder, name))))
 

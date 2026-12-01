@@ -9,7 +9,9 @@ of the files a previous build left behind.
 import contextlib
 import json
 import os
+import subprocess
 
+from where_are_we import semantic as _sem
 from where_are_we._mapper import state
 from where_are_we._mapper.state import TRUNCATED
 from where_are_we._mapper.walk import _write_atomic
@@ -902,8 +904,6 @@ def changed_since(repo: str, out_dir: str) -> list[str]:
     itself is atomic, so a reader can no longer catch the file empty and
     take the "nothing recorded yet" branch by accident.
     """
-    import subprocess
-
     def _git(*args: str) -> str | None:
         try:
             # The codec is named, and it replaces: two of these three calls
@@ -1061,7 +1061,6 @@ def meaning_tail(out_dir: str, words: str, already: str, k: int = 4,
     """The 'Related by meaning' section, deduplicated against an answer
     already built by keywords. Empty string when there is no index, no
     library, or nothing new to add - the keyword answer stands alone."""
-    from where_are_we import semantic as _sem
     hits = _sem.search(out_dir, words, k=k + 2)
     kept = [h for h in hits if h["title"] not in already][:k]
     if not kept:
@@ -1261,14 +1260,13 @@ def _token_counter():
     later; see `semantic.token_counter` for why none of the extras carries
     one that can be reached without paying for a model download.
     """
-    from where_are_we import semantic as _sem
     try:
         return _sem.token_counter()
     except Exception:  # noqa: BLE001 - an optional extra is never fatal here
         return None
 
 
-def cost(map_path: str, threshold: int = 0, as_json: bool = False) -> str:
+def cost(map_path: str, threshold: int = 0, *, as_json: bool = False) -> str:
     """What each section of the map costs to carry, heaviest first.
 
     `wawe-measure --ask-log` reports what answers cost; nothing reported what

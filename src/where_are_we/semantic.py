@@ -293,7 +293,7 @@ def _embed_with_cache(cache_path: str, texts: list):
 
 
 def search(out_dir: str, query: str, k: int = 6,
-           rerank: bool = True) -> list[dict]:
+           *, rerank: bool = True) -> list[dict]:
     """Top-k chunks for the query: bi-encoder recall, cross-encoder precision.
 
     Returns [] when there is no index or no library - the caller's keyword

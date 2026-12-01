@@ -281,7 +281,7 @@ def find_text(out_dir: str, phrase: str, limit: int = 40,
     # answer broke the budget on its way to saying it could not fit.
     cut = _cut_row("", capped[offset], room,
                    lambda got: f"more:find:{_encode(phrase)}:{got}",
-                   offset, len(capped))
+                   offset, total=len(capped))
     if cut:
         return cut
     # Under about the length of the cut marker alone there is nothing to
@@ -1004,7 +1004,7 @@ def _ts_symbols(path: str, lang: str) -> list:
         no_export_keyword = {"go", "rust", "kotlin", "c_sharp", "ruby"}
         out = []
 
-        def walk(node, exported=False):
+        def walk(node, *, exported=False):
             if node.type == "export_statement":
                 exported = True
             if node.type in wanted:
@@ -1019,7 +1019,7 @@ def _ts_symbols(path: str, lang: str) -> list:
                                         _TS_KIND.get(node.type, "")])
                         break
             for child in node.children:
-                walk(child, exported)
+                walk(child, exported=exported)
 
         walk(tree.root_node)
         # `_slurp` reads a prefix of a large file, so the last declaration in
