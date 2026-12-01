@@ -3786,7 +3786,7 @@ jobs:
                       word = hit.group(1).lower()
                       said = WORDS.get(word, int(word) if word.isdigit() else None)
                       if said is None or said < 5:
-                          continue  # "two tools", "three tools" is prose about a pair
+                          continue
                       checked += 1
                       if said != served:
                           wrong.append(f"{doc}:{n}: says {said}, the server serves {served}")
