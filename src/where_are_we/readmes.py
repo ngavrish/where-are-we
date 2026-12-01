@@ -45,7 +45,11 @@ def describe(dir_name: str) -> str | None:
              "     below with one sentence a newcomer needs; the rest is derived. -->",
              "", "TODO: one sentence on what this directory is for.", ""]
 
-    phrases, classes, docs, usages, scenarios = [], [], [], [], []
+    phrases: list[tuple[str, str]] = []
+    classes: list[tuple[str, str]] = []
+    docs: list[tuple[str, str]] = []
+    usages: list[tuple[str, str]] = []
+    scenarios: list[tuple[str, int]] = []
     for file_path in files:
         path_item = os.path.join(dir_name, file_path)
         if file_path.endswith(".py"):
@@ -96,8 +100,8 @@ def describe(dir_name: str) -> str | None:
         lines.append("")
     if usages:
         lines += ["## Scripts", ""]
-        for file_path, usage_list in usages[:20]:
-            lines.append(f"- `{file_path}` — {usage_list}")
+        for file_path, usage_line in usages[:20]:
+            lines.append(f"- `{file_path}` — {usage_line}")
         lines.append("")
     if docs:
         lines += ["## Module docstrings, first line", ""]
@@ -107,7 +111,7 @@ def describe(dir_name: str) -> str | None:
     return "\n".join(lines)
 
 
-def main(argv: list | None = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     arg_parser = argparse.ArgumentParser(
         prog="wawe-readmes",
         description="Draft a README.md for every directory that lacks one, from what "

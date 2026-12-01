@@ -8,10 +8,12 @@ import re
 import shlex
 import signal
 import subprocess
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+
+    from where_are_we.model import JsonValue, SpecMap
 
 DEFAULT_DEPTH = int(os.getenv("WAWE_SPEC_DEPTH", "2"))
 
@@ -32,7 +34,7 @@ LINEAR_QUERY = (
 
 
 def fetch(command: str, lookup_key: str, timeout: int = 60,
-          stdin: str | None = None) -> dict[str, Any] | None:
+          stdin: str | None = None) -> JsonValue:
     full_command = command.replace("{key}", shlex.quote(lookup_key))
     try:
         proc = subprocess.Popen(
@@ -51,17 +53,18 @@ def fetch(command: str, lookup_key: str, timeout: int = 60,
     if proc.returncode != 0:
         return {"key": lookup_key, "error": (stderr or stdout).strip()[:300]}
     try:
-        return json.loads(stdout)
+        fetched: JsonValue = json.loads(stdout)
     except ValueError:
         return {"key": lookup_key, "error": "the fetcher did not return JSON"}
+    return fetched
 
 
-def links_of(ticket: dict[str, Any], key_re: re.Pattern = TICKET_KEY) -> list[str]:
+def links_of(ticket: JsonValue, key_re: re.Pattern[str] = TICKET_KEY) -> list[str]:
     content = json.dumps(ticket, ensure_ascii=False)
     return sorted({map_doc.group(0) for map_doc in key_re.finditer(content)})
 
 
-def command_for(source: str, repo: str) -> tuple[str, re.Pattern]:
+def command_for(source: str, repo: str) -> tuple[str, re.Pattern[str]]:
     if source == "github":
         owner_repo = _github_owner_repo(repo)
         cmd = (f"gh issue view {{key}} --repo {shlex.quote(owner_repo)} "
@@ -93,9 +96,10 @@ def _github_owner_repo(repo: str) -> str:
 
 
 def walk(command: str, roots: list[str], depth: int = DEFAULT_DEPTH,
-         limit: int = DEFAULT_LIMIT, say=None, *, key_re: re.Pattern = TICKET_KEY,
-         stdin: str | Callable[[str], str] | None = None) -> dict[str, Any]:
-    visited: dict[str, Any] = {}
+         limit: int = DEFAULT_LIMIT, say: Callable[[str], None] | None = None, *,
+         key_re: re.Pattern[str] = TICKET_KEY,
+         stdin: str | Callable[[str], str] | None = None) -> SpecMap:
+    visited: dict[str, JsonValue] = {}
     edges: dict[str, list[str]] = {}
     invalid_roots = [entry_key for entry_key in roots if not key_re.fullmatch(entry_key)]
     frontier = [(key_item, 0) for key_item in roots if key_re.fullmatch(key_item)]
@@ -135,7 +139,7 @@ def walk(command: str, roots: list[str], depth: int = DEFAULT_DEPTH,
             "invalid_roots": sorted(set(invalid_roots))}
 
 
-def digest(spec: dict[str, Any]) -> str:
+def digest(spec: SpecMap) -> str:
     tickets = spec["tickets"]
     lines = [
         "# Spec map",
@@ -159,7 +163,8 @@ def digest(spec: dict[str, Any]) -> str:
         if ticket.get("error"):
             lines.append(f"- `{lookup_key}` — could not be read: {ticket['error']}")
             continue
-        fields = ticket.get("fields") if isinstance(ticket.get("fields"), dict) else ticket
+        nested_fields = ticket.get("fields")
+        fields = nested_fields if isinstance(nested_fields, dict) else ticket
         summary = str(fields.get("summary") or ticket.get("summary") or "").strip()
         status = fields.get("status")
         if isinstance(status, dict):

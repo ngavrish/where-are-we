@@ -8,14 +8,35 @@ import json
 import os
 import re
 import sys
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from where_are_we import ask as _ask
 from where_are_we import mapper as _mapper
 from where_are_we import mcp as _mcp
+from where_are_we.model import (
+    AgentOutcome,
+    AgentQuestion,
+    AgentRow,
+    ArmSummary,
+    CountByName,
+    EvalBudget,
+    EvalLoss,
+    EvalReport,
+    GraphComparison,
+    GraphReport,
+    GraphRow,
+    GraphTreeSitter,
+    JsonObject,
+    JsonValue,
+    ToolArguments,
+)
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator, Sequence
+
+    from anthropic.types import MessageParam, ToolResultBlockParam
+
+    from where_are_we._mapper.declare import TsNode
 
 try:
     import anthropic
@@ -54,10 +75,12 @@ def handles_available() -> bool:
     return hasattr(_ask, "more")
 
 
-def ordered_rows(answer: str) -> list:
-    collected, visited, directory = [], set(), None
+def ordered_rows(answer: str) -> list[str]:
+    collected: list[str] = []
+    visited: set[str] = set()
+    directory: str | None = None
 
-    def add(map_row):
+    def add(map_row: str) -> None:
         if map_row not in visited:
             visited.add(map_row)
             collected.append(map_row)
@@ -78,11 +101,11 @@ def ordered_rows(answer: str) -> list:
     return collected
 
 
-def row_set(answer: str) -> set:
+def row_set(answer: str) -> set[str]:
     return set(ordered_rows(answer))
 
 
-def handles(answer: str) -> list:
+def handles(answer: str) -> list[str]:
     return list(dict.fromkeys(_HANDLE.findall(answer)))
 
 
@@ -91,7 +114,7 @@ def _chaseable(handle: str) -> bool:
     return kind not in _SKIP_KINDS
 
 
-def _distinctive(phrase: str, frequency: collections.Counter) -> str:
+def _distinctive(phrase: str, frequency: collections.Counter[str]) -> str:
     words = [word for word in re.split(r"[^A-Za-z0-9_]+", phrase.lower())
              if len(word) > 1 and word not in _STOPWORDS]
     if not words:
@@ -114,32 +137,43 @@ def _longest_word(heading: str) -> str:
 KINDS = ("name", "step", "heading")
 
 
-def question_pool(out_dir: str) -> dict:
-    map_path = os.path.join(out_dir, "framework_map.md")
+def _object_or_empty(json_value: JsonValue) -> JsonObject:
+    if isinstance(json_value, dict):
+        return json_value
+    return {}
+
+
+def _read_map_object(out_dir: str) -> JsonObject:
     try:
         with open(os.path.join(out_dir, "framework_map.json"), encoding="utf-8") as handle:
-            map_doc = json.load(handle) or {}
+            map_doc: JsonValue = json.load(handle)
     except (OSError, ValueError):
-        map_doc = {}
+        return {}
+    return _object_or_empty(map_doc)
 
-    pool = {kind: set() for kind in KINDS}
-    visited = set()
 
-    def add(kind, word):
+def question_pool(out_dir: str) -> dict[str, list[str]]:
+    map_path = os.path.join(out_dir, "framework_map.md")
+    map_doc = _read_map_object(out_dir)
+
+    pool: dict[str, set[str]] = {kind: set() for kind in KINDS}
+    visited: set[str] = set()
+
+    def add(kind: str, word: str) -> None:
         if word not in visited:
             visited.add(word)
             pool[kind].add(word)
 
-    for raw_name in (map_doc.get("definitions") or {}):
+    for raw_name in _object_or_empty(map_doc.get("definitions")):
         symbol_name = str(raw_name).strip()
         if len(symbol_name) > 1:
             add("name", symbol_name)
 
-    phrases = []
-    for entry_value in (map_doc.get("steps") or {}).values():
+    phrases: list[str] = []
+    for entry_value in _object_or_empty(map_doc.get("steps")).values():
         if isinstance(entry_value, list):
             phrases += [str(path_item) for path_item in entry_value]
-    frequency = collections.Counter()
+    frequency: collections.Counter[str] = collections.Counter()
     for phrase in phrases:
         for word_text in set(re.split(r"[^A-Za-z0-9_]+", phrase.lower())):
             if len(word_text) > 1:
@@ -160,14 +194,15 @@ def question_pool(out_dir: str) -> dict:
     return {kind: sorted(words) for kind, words in pool.items()}
 
 
-def _shuffled(item_list: list, seed: int) -> list:
+def _shuffled[Shuffled](item_list: list[Shuffled], seed: int) -> list[Shuffled]:
     return sorted(item_list, key=lambda shuffled_item: hashlib.sha256(f"{seed}:{shuffled_item!r}".encode()).digest())
 
 
-def _chase(map_path: str, answer: str, budget: int, max_calls: int) -> tuple:
+def _chase(map_path: str, answer: str, budget: int, max_calls: int) -> tuple[set[str], int, bool]:
     pending = [heading for heading in handles(answer) if _chaseable(heading)]
     visited = set(pending)
-    matches, calls = set(), 0
+    matches: set[str] = set()
+    calls = 0
     while pending and calls < max_calls:
         handle = pending.pop(0)
         calls += 1
@@ -180,7 +215,7 @@ def _chase(map_path: str, answer: str, budget: int, max_calls: int) -> tuple:
     return matches, calls, bool(pending)
 
 
-_ANSWERS: dict = {}
+_ANSWERS: dict[tuple[str, str, int, str], str] = {}
 
 
 def answer_for(map_path: str, words: str, budget: int,
@@ -193,12 +228,16 @@ def answer_for(map_path: str, words: str, budget: int,
     return _ANSWERS[lookup_key]
 
 
-def _pick(map_path: str, pools: dict, number: int, seed: int,
-          tool: str = "ask") -> tuple:
+def _pick(map_path: str, pools: dict[str, list[str]], number: int, seed: int,
+          tool: str = "ask") -> tuple[list[str], dict[str, list[str]], collections.Counter[str], int]:
     quota = max(1, -(-number // 3))
-    asked, references, per_kind, leftovers, skipped = [], {}, collections.Counter(), [], 0
+    asked: list[str] = []
+    references: dict[str, list[str]] = {}
+    per_kind: collections.Counter[str] = collections.Counter()
+    leftovers: list[tuple[str, str]] = []
+    skipped = 0
 
-    def take(word):
+    def take(word: str) -> bool:
         reference = ordered_rows(answer_for(map_path, word, 10 ** 9, tool))
         if not reference:
             return False
@@ -225,8 +264,8 @@ def _pick(map_path: str, pools: dict, number: int, seed: int,
     return asked, references, per_kind, skipped
 
 
-def evaluate(out_dir: str, number: int, budgets: list, seed: int,
-             max_calls: int = 400, *, tool: str = "ask") -> dict:
+def evaluate(out_dir: str, number: int, budgets: list[int], seed: int,
+             max_calls: int = 400, *, tool: str = "ask") -> EvalReport:
     map_path = os.path.join(out_dir, "framework_map.md")
     have = handles_available()
     pools = question_pool(out_dir)
@@ -235,25 +274,29 @@ def evaluate(out_dir: str, number: int, budgets: list, seed: int,
                  for kind, words in pools.items()}
     asked, references, per_kind, skipped = _pick(map_path, pools, number, seed, tool)
 
-    report = {
-        "map": out_dir,
-        "tool": tool,
-        "seed": seed,
-        "pool": sum(len(entry_value) for entry_value in pools.values()),
-        "pool_by_kind": {kind: len(pools.get(kind) or []) for kind in KINDS},
-        "questions": len(asked),
-        "questions_by_kind": {kind: per_kind[kind] for kind in KINDS},
-        "skipped_no_rows": skipped,
-        "handles": have,
-        "budgets": [],
-        "losses": [],
-    }
+    report = EvalReport(
+        map=out_dir,
+        tool=tool,
+        seed=seed,
+        pool=sum(len(entry_value) for entry_value in pools.values()),
+        pool_by_kind={kind: len(pools.get(kind) or []) for kind in KINDS},
+        questions=len(asked),
+        questions_by_kind={kind: per_kind[kind] for kind in KINDS},
+        skipped_no_rows=skipped,
+        handles=have,
+        budgets=[],
+        losses=[],
+    )
 
     for budget in budgets:
-        first_recalls, full_recalls, sizes, top5 = [], [], [], []
+        first_recalls: list[float] = []
+        full_recalls: list[float] = []
+        sizes: list[int] = []
+        top5: list[float] = []
         pooled_hit, pooled_total = 0, 0
         worst_calls, truncated = 0, 0
-        oversize_total, oversize_by_question = 0, {}
+        oversize_total = 0
+        oversize_by_question: CountByName = {}
         for word in asked:
             reference = references[word]
             wanted = set(reference)
@@ -282,31 +325,31 @@ def evaluate(out_dir: str, number: int, budgets: list, seed: int,
             recall = len(full & fits) / len(fits)
             full_recalls.append(recall)
             if recall < 1.0:
-                report["losses"].append({
-                    "budget": budget, "words": word,
-                    "recall": round(recall, 4),
-                    "missing": len(fits) - len(full & fits),
-                    "reference_rows": len(wanted),
-                    "rows_that_fit": len(fits),
-                    "rows_over_budget": len(oversize),
-                })
-        report["budgets"].append({
-            "budget": budget,
-            "questions": len(asked),
-            "first_answer_recall": round(_mean(first_recalls), 4),
-            "pooled_recall": round(pooled_hit / pooled_total, 4) if pooled_total else 0.0,
-            "top5_recall": round(_mean(top5), 4),
-            "recall_with_handles": (round(_mean(full_recalls), 4) if have else None),
-            "rows_over_budget": oversize_total,
-            "rows_over_budget_by_question": dict(sorted(oversize_by_question.items())),
-            "mean_bytes": round(_mean(sizes), 1),
-            "max_more_calls": worst_calls if have else None,
-            "chains_cut_short": truncated if have else None,
-        })
+                report["losses"].append(EvalLoss(
+                    budget=budget, words=word,
+                    recall=round(recall, 4),
+                    missing=len(fits) - len(full & fits),
+                    reference_rows=len(wanted),
+                    rows_that_fit=len(fits),
+                    rows_over_budget=len(oversize),
+                ))
+        report["budgets"].append(EvalBudget(
+            budget=budget,
+            questions=len(asked),
+            first_answer_recall=round(_mean(first_recalls), 4),
+            pooled_recall=round(pooled_hit / pooled_total, 4) if pooled_total else 0.0,
+            top5_recall=round(_mean(top5), 4),
+            recall_with_handles=(round(_mean(full_recalls), 4) if have else None),
+            rows_over_budget=oversize_total,
+            rows_over_budget_by_question=dict(sorted(oversize_by_question.items())),
+            mean_bytes=round(_mean(sizes), 1),
+            max_more_calls=worst_calls if have else None,
+            chains_cut_short=truncated if have else None,
+        ))
     return report
 
 
-def _mean(value_list: list) -> float:
+def _mean(value_list: Sequence[float]) -> float:
     return (sum(value_list) / len(value_list)) if value_list else 0.0
 
 
@@ -315,19 +358,26 @@ _COLUMNS = ("budget", "questions", "first_answer_recall", "pooled_recall",
             "mean_bytes")
 
 
-def print_table(report: dict) -> None:
-    rows_out = [{candidate: ("-" if map_row.get(candidate) is None else map_row.get(candidate)) for candidate in _COLUMNS}
-                for map_row in report["budgets"]]
-    widths = {candidate: len(candidate) for candidate in _COLUMNS}
-    for map_row in rows_out:
-        for candidate in _COLUMNS:
-            widths[candidate] = max(widths[candidate], len(str(map_row[candidate])))
-    print("  ".join(candidate.rjust(widths[candidate]) for candidate in _COLUMNS))
-    for map_row in rows_out:
-        print("  ".join(str(map_row[candidate]).rjust(widths[candidate]) for candidate in _COLUMNS))
+def _budget_cells(budget_row: EvalBudget) -> list[str]:
+    recall_with_handles = budget_row["recall_with_handles"]
+    return [str(budget_row["budget"]), str(budget_row["questions"]),
+            str(budget_row["first_answer_recall"]), str(budget_row["pooled_recall"]),
+            str(budget_row["top5_recall"]),
+            "-" if recall_with_handles is None else str(recall_with_handles),
+            str(budget_row["rows_over_budget"]), str(budget_row["mean_bytes"])]
+
+
+def print_table(report: EvalReport) -> None:
+    rows_out = [_budget_cells(budget_row) for budget_row in report["budgets"]]
+    widths = [len(column) for column in _COLUMNS]
+    for cells in rows_out:
+        widths = [max(width, len(cell)) for width, cell in zip(widths, cells, strict=True)]
+    print("  ".join(column.rjust(width) for column, width in zip(_COLUMNS, widths, strict=True)))
+    for cells in rows_out:
+        print("  ".join(cell.rjust(width) for cell, width in zip(cells, widths, strict=True)))
     by_kind = ", ".join(f"{kind} {report['questions_by_kind'][kind]}"
                         f"/{report['pool_by_kind'][kind]}" for kind in KINDS)
-    print(f"map: {report['map']}  tool: {report.get('tool', 'ask')}  "
+    print(f"map: {report['map']}  tool: {report['tool']}  "
           f"questions: {report['questions']} "
           f"of {report['pool']} in the pool ({by_kind})  seed: {report['seed']}")
     if not report["handles"]:
@@ -349,20 +399,28 @@ def _rate(piece: int, whole: int) -> float:
     return round(piece / whole, 4) if whole else 0.0
 
 
-def _graph_row(lang: str, counts: dict) -> dict:
-    sites = int(counts.get("sites") or 0)
-    resolved = int(counts.get("resolved") or 0)
-    ambiguous = int(counts.get("ambiguous") or 0)
-    return {"language": lang, "sites": sites, "resolved": resolved,
-            "ambiguous": ambiguous,
-            "edges": int(counts.get("edges") or 0),
-            "marked": int(counts.get("marked") or 0),
-            "resolution_rate": _rate(resolved, sites),
-            "ambiguous_share": _rate(ambiguous, sites)}
+def _count_of(counts: JsonObject, count_name: str) -> int:
+    count_value = counts.get(count_name)
+    if isinstance(count_value, (int, float, str)) and count_value:
+        return int(count_value)
+    return 0
 
 
-def _walk_source(repo: str) -> list:
-    collected, visited = [], 0
+def _graph_row(lang: str, counts: JsonObject) -> GraphRow:
+    sites = _count_of(counts, "sites")
+    resolved = _count_of(counts, "resolved")
+    ambiguous = _count_of(counts, "ambiguous")
+    return GraphRow(language=lang, sites=sites, resolved=resolved,
+                    ambiguous=ambiguous,
+                    edges=_count_of(counts, "edges"),
+                    marked=_count_of(counts, "marked"),
+                    resolution_rate=_rate(resolved, sites),
+                    ambiguous_share=_rate(ambiguous, sites))
+
+
+def _walk_source(repo: str) -> list[str]:
+    collected: list[str] = []
+    visited = 0
     for root, dirs, files in os.walk(repo):
         dirs[:] = sorted(dir_name for dir_name in dirs if dir_name not in _mapper.SKIP_DIRS
                          and not dir_name.startswith("."))
@@ -375,14 +433,23 @@ def _walk_source(repo: str) -> list:
     return sorted(collected)
 
 
-def _ts_functions(tree_node) -> list:
-    matches = []
+class TreeSitterStats(NamedTuple):
+    skipped: str | None
+    languages: dict[str, CountByName]
 
-    def named(node_count):
+
+def _node_text(tree_node: TsNode, source_bytes: bytes) -> str:
+    return source_bytes[tree_node.start_byte:tree_node.end_byte].decode("utf-8", "replace")
+
+
+def _ts_functions(tree_node: TsNode, source_bytes: bytes) -> list[tuple[str, TsNode]]:
+    matches: list[tuple[str, TsNode]] = []
+
+    def named(node_count: TsNode) -> str:
         field = node_count.child_by_field_name("name")
-        return field.text.decode("utf-8", "replace") if field is not None else ""
+        return _node_text(field, source_bytes) if field is not None else ""
 
-    def walk(number):
+    def walk(number: TsNode) -> None:
         if number.type in _FUNC_NODES:
             symbol_name = named(number)
             if symbol_name:
@@ -399,20 +466,20 @@ def _ts_functions(tree_node) -> list:
     return matches
 
 
-def _ts_callees(tree_node) -> set:
-    names = set()
+def _ts_callees(tree_node: TsNode, source_bytes: bytes) -> set[str]:
+    names: set[str] = set()
 
-    def walk(number):
+    def walk(number: TsNode) -> None:
         if number.type == "call_expression":
             function_node = number.child_by_field_name("function")
             if function_node is not None:
                 if function_node.type == "identifier":
-                    names.add(function_node.text.decode("utf-8", "replace"))
+                    names.add(_node_text(function_node, source_bytes))
                 else:
                     piece = (function_node.child_by_field_name("property")
                             or function_node.child_by_field_name("field"))
                     if piece is not None:
-                        names.add(piece.text.decode("utf-8", "replace"))
+                        names.add(_node_text(piece, source_bytes))
         for child in number.children:
             walk(child)
 
@@ -420,42 +487,43 @@ def _ts_callees(tree_node) -> set:
     return names
 
 
-def tree_sitter_stats(repo: str) -> dict:
+def tree_sitter_stats(repo: str) -> TreeSitterStats:
     if not repo or not os.path.isdir(repo):
-        return {"skipped": f"the map's repository is not readable here: {repo!r}"}
+        return TreeSitterStats(f"the map's repository is not readable here: {repo!r}", {})
     grammars = {}
     for ext, lang in sorted(_GRAMMAR_BY_EXT.items()):
         parser = _tree_sitter(lang)
         if parser is not None:
             grammars[ext] = parser
     if not grammars:
-        return {"skipped": "tree-sitter is not installed: "
-                           "pip install 'where-are-we[precise]'"}
+        return TreeSitterStats("tree-sitter is not installed: "
+                               "pip install 'where-are-we[precise]'", {})
 
-    homes: dict = {}
-    bodies: dict = {}
+    homes: dict[str, dict[str, set[str]]] = {}
+    bodies: dict[str, list[tuple[bytes, str, TsNode]]] = {}
     for path in _walk_source(repo):
         ext = os.path.splitext(path)[1]
         parser = grammars.get(ext)
         if parser is None:
             continue
         try:
-            tree = parser.parse(_slurp(path, AST_LIMIT).encode("utf-8"))
+            source_bytes = _slurp(path, AST_LIMIT).encode("utf-8")
+            tree = parser.parse(source_bytes)
         except (OSError, ValueError, TypeError, RuntimeError):
             tree = None
         if tree is None:
             continue
         group = _GROUP_BY_EXT[ext]
-        for symbol_name, tree_node in _ts_functions(tree.root_node):
+        for symbol_name, tree_node in _ts_functions(tree.root_node, source_bytes):
             homes.setdefault(group, {}).setdefault(symbol_name, set()).add(path)
-            bodies.setdefault(group, []).append((path, symbol_name, tree_node))
+            bodies.setdefault(group, []).append((source_bytes, symbol_name, tree_node))
 
-    stats: dict = {}
+    stats: dict[str, CountByName] = {}
     for group in sorted(bodies):
         map_row = {"sites": 0, "resolved": 0, "ambiguous": 0}
         table = homes.get(group) or {}
-        for _path, _name, tree_node in bodies[group]:
-            for callee in _ts_callees(tree_node):
+        for source_bytes, _name, tree_node in bodies[group]:
+            for callee in _ts_callees(tree_node, source_bytes):
                 map_row["sites"] += 1
                 where = table.get(callee) or set()
                 if where:
@@ -463,49 +531,43 @@ def tree_sitter_stats(repo: str) -> dict:
                 if len(where) > 1:
                     map_row["ambiguous"] += 1
         stats[group] = map_row
-    return stats
+    return TreeSitterStats(None, stats)
 
 
-def graph_report(out_dir: str) -> dict:
-    path = os.path.join(out_dir, "framework_map.json")
-    try:
-        with open(path, encoding="utf-8") as handle:
-            map_doc = json.load(handle) or {}
-    except (OSError, ValueError):
-        map_doc = {}
+def graph_report(out_dir: str) -> GraphReport:
+    map_doc = _read_map_object(out_dir)
     stats = map_doc.get("call_graph_stats")
     repo = str(map_doc.get("repo") or "")
-    report = {"map": out_dir, "repo": repo,
-              "has_call_graph_stats": isinstance(stats, dict),
-              "languages": [], "tree_sitter": {}}
-    stats = stats if isinstance(stats, dict) else {}
-    for lang in list(GRAPH_LANGS) + [entry_key for entry_key in sorted(stats) if entry_key not in GRAPH_LANGS]:
-        counts = stats.get(lang)
+    report = GraphReport(map=out_dir, repo=repo,
+                         has_call_graph_stats=isinstance(stats, dict),
+                         languages=[], tree_sitter={})
+    stats_by_language = _object_or_empty(stats)
+    for lang in list(GRAPH_LANGS) + [entry_key for entry_key in sorted(stats_by_language) if entry_key not in GRAPH_LANGS]:
+        counts = stats_by_language.get(lang)
         if isinstance(counts, dict):
             report["languages"].append(_graph_row(lang, counts))
 
     tree_sitter_report = tree_sitter_stats(repo)
-    if "skipped" in tree_sitter_report:
-        report["tree_sitter"] = {"skipped": tree_sitter_report["skipped"]}
+    if tree_sitter_report.skipped is not None:
+        report["tree_sitter"] = GraphTreeSitter(skipped=tree_sitter_report.skipped)
         return report
-    map_rows = []
-    for lang in sorted(set(tree_sitter_report) | {outcome["language"] for outcome in report["languages"]
+    map_rows: list[GraphComparison] = []
+    for lang in sorted(set(tree_sitter_report.languages) | {outcome["language"] for outcome in report["languages"]
                                   if outcome["language"] != "python"}):
-        parsed = _graph_row(lang, tree_sitter_report.get(lang) or {})
+        parsed = _graph_row(lang, dict(tree_sitter_report.languages.get(lang) or {}))
         regex = next((reply for reply in report["languages"] if reply["language"] == lang),
                      _graph_row(lang, {}))
-        map_rows.append({"language": lang,
-                     "regex": regex, "tree_sitter": parsed,
-                     "delta_sites": parsed["sites"] - regex["sites"],
-                     "delta_resolved": parsed["resolved"] - regex["resolved"],
-                     "delta_resolution_rate":
-                         round(parsed["resolution_rate"] - regex["resolution_rate"], 4)})
+        map_rows.append(GraphComparison(
+            language=lang, regex=regex, tree_sitter=parsed,
+            delta_sites=parsed["sites"] - regex["sites"],
+            delta_resolved=parsed["resolved"] - regex["resolved"],
+            delta_resolution_rate=round(parsed["resolution_rate"] - regex["resolution_rate"], 4)))
     if not map_rows:
-        report["tree_sitter"] = {
-            "skipped": "there is no TypeScript, JavaScript or Go under "
-                       f"{repo} to compare"}
+        report["tree_sitter"] = GraphTreeSitter(
+            skipped="there is no TypeScript, JavaScript or Go under "
+                    f"{repo} to compare")
         return report
-    report["tree_sitter"] = {"languages": map_rows}
+    report["tree_sitter"] = GraphTreeSitter(languages=map_rows)
     return report
 
 
@@ -513,20 +575,26 @@ _GRAPH_COLUMNS = ("language", "sites", "resolved", "ambiguous", "edges",
                   "marked", "resolution_rate", "ambiguous_share")
 
 
-def print_graph(report: dict) -> None:
+def _graph_cells(graph_row: GraphRow) -> list[str]:
+    return [graph_row["language"], str(graph_row["sites"]), str(graph_row["resolved"]),
+            str(graph_row["ambiguous"]), str(graph_row["edges"]), str(graph_row["marked"]),
+            str(graph_row["resolution_rate"]), str(graph_row["ambiguous_share"])]
+
+
+def print_graph(report: GraphReport) -> None:
     map_rows = report["languages"]
     if not map_rows:
         print(f"no call graph statistics in {report['map']}: the map has no "
               "Python, TypeScript, JavaScript or Go in it, or predates "
               "call_graph_stats")
         return
-    widths = {candidate: len(candidate) for candidate in _GRAPH_COLUMNS}
-    for map_row in map_rows:
-        for candidate in _GRAPH_COLUMNS:
-            widths[candidate] = max(widths[candidate], len(str(map_row[candidate])))
-    print("  ".join(candidate.rjust(widths[candidate]) for candidate in _GRAPH_COLUMNS))
-    for map_row in map_rows:
-        print("  ".join(str(map_row[candidate]).rjust(widths[candidate]) for candidate in _GRAPH_COLUMNS))
+    cell_rows = [_graph_cells(map_row) for map_row in map_rows]
+    widths = [len(column) for column in _GRAPH_COLUMNS]
+    for cells in cell_rows:
+        widths = [max(width, len(cell)) for width, cell in zip(widths, cells, strict=True)]
+    print("  ".join(column.rjust(width) for column, width in zip(_GRAPH_COLUMNS, widths, strict=True)))
+    for cells in cell_rows:
+        print("  ".join(cell.rjust(width) for cell, width in zip(cells, widths, strict=True)))
     print(f"map: {report['map']}  sites are callee names the walk looked at, "
           "one per function per name; resolved are the ones some indexed file "
           "declares; ambiguous are the ones several files declare; edges and "
@@ -536,9 +604,10 @@ def print_graph(report: dict) -> None:
           "the standard library are in the denominator and a call inside the "
           "caller's own file is in the numerator: it says how first-party the "
           "calls are, and the graph itself is edges and marked")
-    tree_sitter = report.get("tree_sitter") or {}
-    if tree_sitter.get("skipped"):
-        print(f"regex vs tree-sitter: not compared, {tree_sitter['skipped']}")
+    tree_sitter = report["tree_sitter"]
+    skipped = tree_sitter.get("skipped")
+    if skipped:
+        print(f"regex vs tree-sitter: not compared, {skipped}")
         return
     for map_row in tree_sitter.get("languages") or []:
         outcome, token_text = map_row["regex"], map_row["tree_sitter"]
@@ -559,74 +628,78 @@ def _relative(path: str, repo: str) -> str:
     return content
 
 
-def agent_questions(out_dir: str, repo: str, number: int, seed: int) -> list:
-    try:
-        with open(os.path.join(out_dir, "framework_map.json"), encoding="utf-8") as handle:
-            map_doc = json.load(handle) or {}
-    except (OSError, ValueError):
-        return []
+def _list_or_empty(json_value: JsonValue) -> list[JsonValue]:
+    if isinstance(json_value, list):
+        return json_value
+    return []
 
-    by_kind = collections.OrderedDict(
+
+def agent_questions(out_dir: str, repo: str, number: int, seed: int) -> list[AgentQuestion]:
+    map_doc = _read_map_object(out_dir)
+
+    by_kind: collections.OrderedDict[str, list[AgentQuestion]] = collections.OrderedDict(
         (entry_key, []) for entry_key in ("definition", "caller", "tag", "route"))
 
-    for symbol_name, where in sorted((map_doc.get("definitions") or {}).items()):
-        by_kind["definition"].append({
-            "kind": "definition", "key": symbol_name,
-            "question": f"Where is `{symbol_name}` defined in this repository? "
-                        "Answer with the file path and line number.",
-            "expected": [_relative(where, repo)],
-        })
+    for symbol_name, where in sorted(_object_or_empty(map_doc.get("definitions")).items()):
+        by_kind["definition"].append(AgentQuestion(
+            kind="definition", key=symbol_name,
+            question=f"Where is `{symbol_name}` defined in this repository? "
+                     "Answer with the file path and line number.",
+            expected=[_relative(str(where), repo)],
+        ))
 
-    callees = set()
-    for calls in (map_doc.get("call_graph_files") or {}).values():
-        for candidate in calls:
+    callees: set[str] = set()
+    for calls in _object_or_empty(map_doc.get("call_graph_files")).values():
+        for candidate in _list_or_empty(calls):
             callees.add(str(candidate).split(" (", 1)[0])
-    for calls in (map_doc.get("call_graph") or {}).values():
-        for candidate in calls:
+    for calls in _object_or_empty(map_doc.get("call_graph")).values():
+        for candidate in _list_or_empty(calls):
             callees.add(str(candidate))
     json_path = os.path.join(out_dir, "framework_map.json")
     for symbol_name in sorted(callees):
         hits = _ask.callers(json_path, symbol_name)
         if not hits:
             continue
-        by_kind["caller"].append({
-            "kind": "caller", "key": symbol_name,
-            "question": f"Which functions call `{symbol_name}`? Answer with every "
-                        "`<file>:<function>` that does.",
-            "expected": list(hits),
-        })
+        by_kind["caller"].append(AgentQuestion(
+            kind="caller", key=symbol_name,
+            question=f"Which functions call `{symbol_name}`? Answer with every "
+                     "`<file>:<function>` that does.",
+            expected=list(hits),
+        ))
 
-    features = map_doc.get("features") or {}
-    tagged = collections.defaultdict(list)
+    features = _object_or_empty(map_doc.get("features"))
+    tagged: collections.defaultdict[str, list[str]] = collections.defaultdict(list)
     for feature in sorted(features):
-        details = features.get(feature) or {}
-        for scenario in details.get("scenarios") or []:
-            symbol_name = scenario.get("name") if isinstance(scenario, dict) else None
-            for tag in (scenario.get("tags") if isinstance(scenario, dict) else None) or details.get("tags") or []:
-                if symbol_name:
-                    tagged[str(tag)].append(symbol_name)
+        details = _object_or_empty(features.get(feature))
+        for scenario in _list_or_empty(details.get("scenarios")):
+            if not isinstance(scenario, dict):
+                continue
+            scenario_name = scenario.get("name")
+            scenario_tags = _list_or_empty(scenario.get("tags") or details.get("tags"))
+            for tag in scenario_tags:
+                if scenario_name and isinstance(scenario_name, str):
+                    tagged[str(tag)].append(scenario_name)
     for tag in sorted(tagged):
-        by_kind["tag"].append({
-            "kind": "tag", "key": tag,
-            "question": f"Which scenarios are tagged {tag}? Answer with every "
-                        "scenario name.",
-            "expected": sorted(set(tagged[tag])),
-        })
+        by_kind["tag"].append(AgentQuestion(
+            kind="tag", key=tag,
+            question=f"Which scenarios are tagged {tag}? Answer with every "
+                     "scenario name.",
+            expected=sorted(set(tagged[tag])),
+        ))
 
-    for route in sorted(map_doc.get("routes_served") or []):
-        content = str(route)
-        if "(" not in content:
+    for route in sorted(str(served_route) for served_route in _list_or_empty(map_doc.get("routes_served"))):
+        if "(" not in route:
             continue
-        where, served = content.rsplit("(", 1)
-        by_kind["route"].append({
-            "kind": "route", "key": where.strip(),
-            "question": f"Which file serves the route {where.strip()}? "
-                        "Answer with the file name.",
-            "expected": [served.rstrip(")").strip()],
-        })
+        where, served = route.rsplit("(", 1)
+        by_kind["route"].append(AgentQuestion(
+            kind="route", key=where.strip(),
+            question=f"Which file serves the route {where.strip()}? "
+                     "Answer with the file name.",
+            expected=[served.rstrip(")").strip()],
+        ))
 
     queues = [_shuffled(item_list, seed) for item_list in by_kind.values() if item_list]
-    interleaved = []
+    interleaved: list[AgentQuestion] = []
     while queues:
         for queue in list(queues):
             interleaved.append(queue.pop(0))
@@ -635,15 +708,12 @@ def agent_questions(out_dir: str, repo: str, number: int, seed: int) -> list:
     return interleaved[:number]
 
 
-def _map_tools() -> list:
+def _map_tools() -> list[JsonObject]:
     return [{"name": tool["name"],
              "description": tool["description"],
              "input_schema": tool.get("inputSchema") or {"type": "object",
                                                          "properties": {}}}
-            for tool in _mcp.TOOLS]
-
-
-ToolArguments = dict[str, str | int | list[str] | None]
+            for tool in _mcp.TOOLS if isinstance(tool, dict)]
 
 
 def _wanted_names(arguments: ToolArguments) -> list[str]:
@@ -656,9 +726,21 @@ def _asked_number(arguments: ToolArguments, argument_name: str, fallback: int) -
     return int(asked) if isinstance(asked, int) else fallback
 
 
+def _whole_argument(arguments: ToolArguments, argument_name: str, fallback: int) -> int:
+    asked = arguments.get(argument_name)
+    if isinstance(asked, (int, str)) and asked:
+        return int(asked)
+    return fallback
+
+
+def _texts_of(arguments: ToolArguments, argument_name: str) -> list[str]:
+    asked = arguments.get(argument_name)
+    return _mcp.each_of(str(asked) if isinstance(asked, int) else asked)
+
+
 def _map_ask(arguments: ToolArguments, out_dir: str) -> str:
     map_path = os.path.join(out_dir, "framework_map.md")
-    asked = _mcp.each_of(arguments.get("words")) or [""]
+    asked = _texts_of(arguments, "words") or [""]
     room = _mcp.batch_share(_ANSWER_BUDGET, len(asked), 1500)
     spec = os.path.join(out_dir, "spec_map.md")
     each = room // 2 if os.path.exists(spec) else room
@@ -702,7 +784,7 @@ def _map_impact(arguments: ToolArguments, out_dir: str) -> str:
 
 
 def _map_find(arguments: ToolArguments, out_dir: str) -> str:
-    phrases = _mcp.each_of(arguments.get("phrase")) or [""]
+    phrases = _texts_of(arguments, "phrase") or [""]
     limit = _asked_number(arguments, "limit", _HIT_BUDGET)
     room = _mcp.batch_share(limit, len(phrases), 5)
     return _mcp.batch_joined([(phrase, _mapper.find_text(out_dir, phrase, room))
@@ -711,14 +793,14 @@ def _map_find(arguments: ToolArguments, out_dir: str) -> str:
 
 def _map_at(arguments: ToolArguments, out_dir: str) -> str:
     map_path = os.path.join(out_dir, "framework_map.md")
-    places = _mcp.each_of(arguments.get("place")) or [""]
+    places = _texts_of(arguments, "place") or [""]
     room = _mcp.batch_share(_ANSWER_BUDGET, len(places), 1500)
     return _mcp.batch_joined([(piece, _ask.definition_at(map_path, piece, room)) for piece in places])
 
 
 def _map_context(arguments: ToolArguments, out_dir: str) -> str:
     map_path = os.path.join(out_dir, "framework_map.md")
-    wanted = _mcp.each_of(arguments.get("name")) or [""]
+    wanted = _texts_of(arguments, "name") or [""]
     limit = _asked_number(arguments, "limit", _ANSWER_BUDGET)
     room = _mcp.batch_share(limit, len(wanted), 1500)
     return _mcp.batch_joined([(word, _ask.context(map_path, word, room)) for word in wanted])
@@ -760,7 +842,7 @@ def _run_map_tool(symbol_name: str, arguments: ToolArguments, out_dir: str) -> s
     return handler(arguments, out_dir)
 
 
-_GREP_TOOLS = [
+_GREP_TOOLS: list[JsonObject] = [
     {
         "name": "grep",
         "description": ("Search the repository for a regular expression. "
@@ -799,7 +881,7 @@ def _inside(repo: str, path: str) -> str | None:
     return full if full == root or full.startswith(root + os.sep) else None
 
 
-def _walk(root: str):
+def _walk(root: str) -> Iterator[str]:
     for base, dirs, files in os.walk(root):
         dirs[:] = sorted(dir_name for dir_name in dirs if dir_name not in (".git", "node_modules",
                                                       "__pycache__", ".venv"))
@@ -835,8 +917,8 @@ def _read_lines(arguments: ToolArguments, root: str) -> str:
     where = _inside(root, str(arguments.get("path") or ""))
     if where is None or not os.path.isfile(where):
         return "no such file in the repository"
-    start = max(1, int(arguments.get("start") or 1))
-    end = int(arguments.get("end") or (start + 200))
+    start = max(1, _whole_argument(arguments, "start", 1))
+    end = _whole_argument(arguments, "end", start + 200)
     try:
         with open(where, encoding="utf-8", errors="replace") as handle:
             lines = handle.readlines()
@@ -865,13 +947,31 @@ _SYSTEM = ("You answer questions about one repository. Use the tools to find "
            "If several answers apply, list them all.")
 
 
-def _scored(answer: str, expected: list) -> bool:
+def _scored(answer: str, expected: list[str]) -> bool:
     return all(str(error) in answer for error in expected)
 
 
-def _one_arm(client, model: str, tools: list, run_tool, question: dict,
-             *, max_turns: int) -> dict:
-    messages = [{"role": "user", "content": question["question"]}]
+def _tool_arguments(raw_input: object) -> ToolArguments:
+    arguments: ToolArguments = {}
+    if not isinstance(raw_input, dict):
+        return arguments
+    for argument_name, argument_value in raw_input.items():
+        if not isinstance(argument_name, str):
+            continue
+        if argument_value is None or isinstance(argument_value, (str, int)):
+            arguments[argument_name] = argument_value
+        elif isinstance(argument_value, list) and all(isinstance(list_element, str) for list_element in argument_value):
+            arguments[argument_name] = [str(list_element) for list_element in argument_value]
+    return arguments
+
+
+type Arm = tuple[str, list[JsonObject], Callable[[str, ToolArguments], str]]
+
+
+def _one_arm(client: anthropic.Anthropic, model: str, tools: list[JsonObject],
+             run_tool: Callable[[str, ToolArguments], str], question: AgentQuestion,
+             *, max_turns: int) -> AgentOutcome:
+    messages: list[MessageParam] = [{"role": "user", "content": question["question"]}]
     tokens_in = tokens_out = calls = 0
     content = ""
     for _ in range(max_turns):
@@ -888,15 +988,15 @@ def _one_arm(client, model: str, tools: list, run_tool, question: dict,
         if not uses:
             break
         messages.append({"role": "assistant", "content": response.content})
-        result_list = []
+        result_list: list[ToolResultBlockParam] = []
         for use in uses:
             calls += 1
-            body_text = run_tool(use.name, dict(use.input or {}))
+            body_text = run_tool(use.name, _tool_arguments(use.input))
             result_list.append({"type": "tool_result", "tool_use_id": use.id,
                             "content": body_text[:20000] or "(empty)"})
         messages.append({"role": "user", "content": result_list})
-    return {"answer": content, "correct": _scored(content, question["expected"]),
-            "tokens_in": tokens_in, "tokens_out": tokens_out, "tool_calls": calls}
+    return AgentOutcome(answer=content, correct=_scored(content, question["expected"]),
+                        tokens_in=tokens_in, tokens_out=tokens_out, tool_calls=calls)
 
 
 def run_agent(out_dir: str, repo: str, number: int, seed: int, model: str,
@@ -919,18 +1019,20 @@ def run_agent(out_dir: str, repo: str, number: int, seed: int, model: str,
         return 2
 
     client = anthropic.Anthropic()
-    arms = (
+    arms: tuple[Arm, ...] = (
         ("map", _map_tools(), lambda symbol_name, arguments: _run_map_tool(symbol_name, arguments, out_dir)),
         ("grep", _GREP_TOOLS, lambda entry_name, argument_list: _run_grep_tool(entry_name, argument_list, repo)),
     )
-    result_list = []
+    result_list: list[AgentRow] = []
     for question in questions:
         for arm, tools, run_tool in arms:
-            map_row = _one_arm(client, model, tools, run_tool, question, max_turns=max_turns)
-            map_row.update({"arm": arm, "kind": question["kind"],
-                        "key": question["key"], "question": question["question"],
-                        "expected": question["expected"]})
-            result_list.append(map_row)
+            outcome = _one_arm(client, model, tools, run_tool, question, max_turns=max_turns)
+            result_list.append(AgentRow(
+                answer=outcome["answer"], correct=outcome["correct"],
+                tokens_in=outcome["tokens_in"], tokens_out=outcome["tokens_out"],
+                tool_calls=outcome["tool_calls"], arm=arm, kind=question["kind"],
+                key=question["key"], question=question["question"],
+                expected=question["expected"]))
         _write_agent_json(json_path, model, out_dir, repo, seed,
                           planned=len(questions), result_list=result_list, arms=arms)
 
@@ -938,25 +1040,35 @@ def run_agent(out_dir: str, repo: str, number: int, seed: int, model: str,
                                   planned=len(questions), result_list=result_list, arms=arms)
     headers = ("arm", "questions", "correct", "accuracy", "tokens_in",
                "tokens_out", "tool_calls")
-    widths = {heading: max(len(heading), *(len(str(outcome[heading])) for outcome in summaries)) for heading in headers}
-    print("  ".join(heading_text.rjust(widths[heading_text]) for heading_text in headers))
-    for map_row in summaries:
-        print("  ".join(str(map_row[head_entry]).rjust(widths[head_entry]) for head_entry in headers))
+    summary_cells = [_summary_cells(summary) for summary in summaries]
+    widths = [max(len(heading), *(len(cells[column]) for cells in summary_cells))
+              for column, heading in enumerate(headers)]
+    print("  ".join(heading_text.rjust(width) for heading_text, width in zip(headers, widths, strict=True)))
+    for cells in summary_cells:
+        print("  ".join(cell.rjust(width) for cell, width in zip(cells, widths, strict=True)))
     print(f"wrote {json_path}")
     return 0
 
 
+def _summary_cells(summary: ArmSummary) -> list[str]:
+    return [summary["arm"], str(summary["questions"]), str(summary["correct"]),
+            str(summary["accuracy"]), str(summary["tokens_in"]),
+            str(summary["tokens_out"]), str(summary["tool_calls"])]
+
+
 def _write_agent_json(json_path: str, model: str, out_dir: str, repo: str,
-                      seed: int, *, planned: int, result_list: list, arms) -> list:
-    summaries = []
+                      seed: int, *, planned: int, result_list: list[AgentRow],
+                      arms: tuple[Arm, ...]) -> list[ArmSummary]:
+    summaries: list[ArmSummary] = []
     for arm, _, _ in arms:
         mine = [outcome for outcome in result_list if outcome["arm"] == arm]
         correct = sum(1 for reply in mine if reply["correct"])
-        summaries.append({"arm": arm, "questions": len(mine), "correct": correct,
-                          "accuracy": round(correct / len(mine), 4) if mine else 0.0,
-                          "tokens_in": sum(completed["tokens_in"] for completed in mine),
-                          "tokens_out": sum(outcome["tokens_out"] for outcome in mine),
-                          "tool_calls": sum(outcome["tool_calls"] for outcome in mine)})
+        summaries.append(ArmSummary(
+            arm=arm, questions=len(mine), correct=correct,
+            accuracy=round(correct / len(mine), 4) if mine else 0.0,
+            tokens_in=sum(completed["tokens_in"] for completed in mine),
+            tokens_out=sum(outcome["tokens_out"] for outcome in mine),
+            tool_calls=sum(outcome["tool_calls"] for outcome in mine)))
     report = {"model": model, "map": out_dir, "repo": repo, "seed": seed,
               "questions": planned, "asked": len(result_list) // max(1, len(arms)),
               "complete": len(result_list) == planned * len(arms),
@@ -968,7 +1080,7 @@ def _write_agent_json(json_path: str, model: str, out_dir: str, repo: str,
     return summaries
 
 
-def main(argv: list | None = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="wawe-eval",
         description="Does the budget lose answers? Recall of a budgeted map "
@@ -1027,11 +1139,11 @@ def main(argv: list | None = None) -> int:
         return 2
 
     if arguments.graph:
-        report = graph_report(out_dir)
+        graph = graph_report(out_dir)
         if arguments.json:
-            print(json.dumps(report, indent=2, sort_keys=True))
+            print(json.dumps(graph, indent=2, sort_keys=True))
         else:
-            print_graph(report)
+            print_graph(graph)
         return 0
 
     if arguments.agent:

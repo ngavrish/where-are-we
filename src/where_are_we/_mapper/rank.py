@@ -2,8 +2,11 @@
 import math
 import os
 import re
+from collections.abc import Collection, Iterable
+from typing import NamedTuple
 
 from where_are_we import source
+from where_are_we.model import LinesByFile, RankRow, SourceDocument, SpansByName
 
 IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
@@ -20,6 +23,21 @@ TOP = 200
 PERSONAL_BOOST = 100.0
 
 
+class Reference(NamedTuple):
+    target: str
+    symbol: str
+    weight: float
+
+
+class Definers(NamedTuple):
+    homes: dict[str, list[str]]
+    line_at: dict[tuple[str, str], int]
+    declared: dict[tuple[str, str], set[int]]
+
+
+type EdgesBySource = dict[str, list[Reference]]
+
+
 def relative(path: str, root: str) -> str:
     collected = path.replace(os.sep, "/")
     stem = (root or "").replace(os.sep, "/").rstrip("/")
@@ -28,7 +46,7 @@ def relative(path: str, root: str) -> str:
     return collected
 
 
-def matches(path: str, root: str, wanted) -> bool:
+def matches(path: str, root: str, wanted: Collection[str] | None) -> bool:
     if not wanted:
         return False
     rel = relative(path, root)
@@ -42,7 +60,7 @@ def matches(path: str, root: str, wanted) -> bool:
     return False
 
 
-def multiplier(symbol_name: str, declarers: int, asked) -> float:
+def multiplier(symbol_name: str, declarers: int, asked: Collection[str]) -> float:
     mul = 1.0
     if symbol_name.lower() in asked:
         mul *= 10.0
@@ -56,34 +74,35 @@ def multiplier(symbol_name: str, declarers: int, asked) -> float:
     return mul
 
 
-def _definers(spans: dict) -> tuple:
-    homes: dict = {}
-    line_at: dict = {}
-    declared: dict = {}
+def _definers(spans: SpansByName) -> Definers:
+    homes: dict[str, list[str]] = {}
+    line_at: dict[tuple[str, str], int] = {}
+    declared: dict[tuple[str, str], set[int]] = {}
     for symbol_name in sorted(spans):
         if not IDENT.fullmatch(symbol_name):
             continue
-        files = []
+        files: list[str] = []
         for site in spans[symbol_name] or ():
-            path = site.get("file")
+            path = site["file"]
             if not path:
                 continue
             if path not in files:
                 files.append(path)
             lookup_key = (path, symbol_name)
-            start = site.get("start") or 0
+            start = site["start"] or 0
             if lookup_key not in line_at or start < line_at[lookup_key]:
                 line_at[lookup_key] = start
             declared.setdefault(lookup_key, set()).add(start)
         if files:
             homes[symbol_name] = sorted(files)
-    return homes, line_at, declared
+    return Definers(homes, line_at, declared)
 
 
-def _references(lines: dict, wanted: set, declared: dict) -> dict:
-    collected: dict = {}
+def _references(lines: LinesByFile, wanted: set[str],
+                declared: dict[tuple[str, str], set[int]]) -> dict[str, dict[str, int]]:
+    collected: dict[str, dict[str, int]] = {}
     for path in sorted(lines):
-        counts: dict = {}
+        counts: dict[str, int] = {}
         for lineno, text_line in enumerate(lines[path] or (), 1):
             for matched in IDENT.finditer(text_line):
                 token = matched.group()
@@ -101,9 +120,10 @@ def _references(lines: dict, wanted: set, declared: dict) -> dict:
     return collected
 
 
-def _edges(homes: dict, refs: dict, asked) -> tuple:
-    nodes = set()
-    collected: dict = {}
+def _edges(homes: dict[str, list[str]], refs: dict[str, dict[str, int]],
+           asked: Collection[str]) -> tuple[list[str], EdgesBySource]:
+    nodes: set[str] = set()
+    collected: EdgesBySource = {}
     for source_text in sorted(refs):
         counts = refs[source_text]
         for symbol_name in sorted(counts):
@@ -115,13 +135,14 @@ def _edges(homes: dict, refs: dict, asked) -> tuple:
             for dst in files:
                 if dst == source_text:
                     continue
-                collected.setdefault(source_text, []).append((dst, symbol_name, weight))
+                collected.setdefault(source_text, []).append(Reference(dst, symbol_name, weight))
                 nodes.add(source_text)
                 nodes.add(dst)
     return sorted(nodes), collected
 
 
-def page_rank(nodes: list, out_edges: dict, personal: dict) -> dict:
+def page_rank(nodes: list[str], out_edges: EdgesBySource,
+              personal: dict[str, float]) -> dict[str, float]:
     rank = dict(personal)
     for _ in range(ITERATIONS):
         following = dict.fromkeys(nodes, 0.0)
@@ -147,7 +168,7 @@ def page_rank(nodes: list, out_edges: dict, personal: dict) -> dict:
     return rank
 
 
-def _personal(nodes: list, root: str, files) -> dict:
+def _personal(nodes: list[str], root: str, files: Collection[str] | None) -> dict[str, float]:
     weights = {tree_node: (PERSONAL_BOOST if matches(tree_node, root, files) else 1.0)
                for tree_node in nodes}
     total = 0.0
@@ -158,7 +179,8 @@ def _personal(nodes: list, root: str, files) -> dict:
     return {tree_node: weights[tree_node] / total for tree_node in nodes}
 
 
-def rows(map_obj: dict, files=(), words=(), limit: int = TOP) -> list:
+def rank_rows(map_obj: SourceDocument, files: Collection[str] | None = (),
+              words: Iterable[str] | None = (), limit: int = TOP) -> list[RankRow]:
     spans = map_obj.get("spans") or {}
     lines = source.bodies(map_obj)
     root = map_obj.get("repo") or ""
@@ -168,7 +190,7 @@ def rows(map_obj: dict, files=(), words=(), limit: int = TOP) -> list:
         return []
     refs = _references(lines, set(homes), declared)
     nodes, out_edges = _edges(homes, refs, asked)
-    scores: dict = {}
+    scores: dict[tuple[str, str], float] = {}
     if nodes:
         ranked = page_rank(nodes, out_edges, _personal(nodes, root, files))
         for source_text in nodes:
@@ -184,10 +206,11 @@ def rows(map_obj: dict, files=(), words=(), limit: int = TOP) -> list:
             for dst, symbol_name, weight in edges:
                 lookup_key = (dst, symbol_name)
                 scores[lookup_key] = scores.get(lookup_key, 0.0) + share * (weight / total)
-    collected = [{"name": symbol_name, "file": path,
-            "line": line_at.get((path, symbol_name), 0),
-            "score": round(scores.get((path, symbol_name), 0.0), DIGITS)}
-           for symbol_name in sorted(homes)
-           for path in homes[symbol_name]]
+    collected: list[RankRow] = [
+        {"name": symbol_name, "file": path,
+         "line": line_at.get((path, symbol_name), 0),
+         "score": round(scores.get((path, symbol_name), 0.0), DIGITS)}
+        for symbol_name in sorted(homes)
+        for path in homes[symbol_name]]
     collected.sort(key=lambda map_row: (-map_row["score"], map_row["file"], map_row["name"]))
     return collected[:limit] if limit and limit > 0 else collected

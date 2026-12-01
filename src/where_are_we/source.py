@@ -4,18 +4,21 @@ import os
 
 from where_are_we._mapper import walk as _walk
 from where_are_we._mapper.textfile import _read_for_declarations
+from where_are_we.model import LinesByFile, MapDocument, SourceDocument
 
-_cache: dict = {}
+type DocumentView = MapDocument | SourceDocument
+
+_cache: dict[str, tuple[tuple[str, float, int], list[str]]] = {}
 
 
-def paths(document: dict) -> list:
+def paths(document: DocumentView) -> list[str]:
     files = document.get("files")
     if isinstance(files, list):
         return files
     return sorted(document.get("lines") or {})
 
 
-def resolve(document: dict, path: str) -> str:
+def resolve(document: DocumentView, path: str) -> str:
     if os.path.isfile(path):
         return path
     root = str(document.get("repo") or "")
@@ -30,7 +33,7 @@ def resolve(document: dict, path: str) -> str:
     return path
 
 
-def body_lines(document: dict, path: str) -> list:
+def body_lines(document: DocumentView, path: str) -> list[str]:
     stored = document.get("lines")
     if isinstance(stored, dict) and stored:
         return stored.get(path) or []
@@ -45,13 +48,13 @@ def body_lines(document: dict, path: str) -> list:
     content = _read_for_declarations(real)
     if content is None:
         return []
-    map_rows = content.splitlines()
-    map_rows = _walk.redact(map_rows, contiguous=True)
+    map_rows: list[str] = content.splitlines()
+    map_rows = _walk.redact_text_lines(map_rows)
     _cache[real] = (lookup_key, map_rows)
     return map_rows
 
 
-def bodies(document: dict) -> dict:
+def bodies(document: DocumentView) -> LinesByFile:
     stored = document.get("lines")
     if isinstance(stored, dict) and stored:
         return stored

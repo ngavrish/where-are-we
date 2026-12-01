@@ -2,13 +2,15 @@
 import os
 import re
 
+from where_are_we._mapper.extract.context import Ctx
 from where_are_we._mapper.walk import _slurp
+from where_are_we.model import Extracted
 
 
-def coverage_by_file(ctx) -> dict:
+def coverage_by_file(ctx: Ctx) -> Extracted:
     _read = ctx.read
     code_files = ctx.code_files
-    coverage_by_file = {}
+    coverage_by_file: dict[str, str] = {}
     for rel in code_files:
         if os.path.basename(rel) not in ("coverage.xml", "lcov.info", "coverage-summary.json"):
             continue
@@ -23,10 +25,11 @@ def coverage_by_file(ctx) -> dict:
     return {"coverage_by_file": coverage_by_file}
 
 
-def performance_and_factories(ctx) -> dict:
+def performance_and_factories(ctx: Ctx) -> Extracted:
     code_files = ctx.code_files
     repo = ctx.repo
-    perf_suites, factories = {}, {}
+    perf_suites: dict[str, list[str]] = {}
+    factory_matches: dict[str, list[tuple[str, str]]] = {}
     for rel in code_files:
         low = rel.lower()
         body_text = _slurp(os.path.join(repo, rel))
@@ -37,7 +40,7 @@ def performance_and_factories(ctx) -> dict:
         elif "artillery" in low and low.endswith((".yml", ".yaml")):
             perf_suites.setdefault("artillery", []).append(rel)
         if re.search(r"factory_boy|class\s+\w+Factory\(|FactoryBot\.define", body_text):
-            factories[rel] = re.findall(r"class\s+(\w+Factory)|factory\s+:(\w+)", body_text)[:10]
+            factory_matches[rel] = re.findall(r"class\s+(\w+Factory)|factory\s+:(\w+)", body_text)[:10]
     perf_suites = {entry_key: entry_value[:12] for entry_key, entry_value in perf_suites.items()}
-    factories = {key_item: [first_item or block for first_item, block in value_item] for key_item, value_item in list(factories.items())[:20]}
+    factories = {key_item: [first_item or block for first_item, block in value_item] for key_item, value_item in list(factory_matches.items())[:20]}
     return {"factories": factories, "perf_suites": perf_suites}

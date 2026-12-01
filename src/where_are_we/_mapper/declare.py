@@ -5,6 +5,7 @@ import json
 import os
 import re
 from collections.abc import Callable
+from typing import NamedTuple, Protocol
 
 from where_are_we import source
 from where_are_we._mapper import state
@@ -12,9 +13,68 @@ from where_are_we._mapper.handles import _cut_row, _encode
 from where_are_we._mapper.parse import _parse_source
 from where_are_we._mapper.state import DEFINITIONS, INDEXED, LINES, SPANS, TRUNCATED
 from where_are_we._mapper.textfile import _read_for_declarations
-from where_are_we._mapper.walk import SLURP_LIMIT, _cached, _redact_lines, _slurp, _slurp_source
+from where_are_we._mapper.walk import SLURP_LIMIT, _cached, _slurp, _slurp_source, redact_text_lines
+from where_are_we.model import JsonValue, SourceDocument, Span, SpansByName
 
 STEP_DECORATORS = {"step", "given", "when", "then"}
+
+
+class DeclaredSpan(NamedTuple):
+    symbol_name: str
+    start: int
+    end: int | None
+    kind: str
+
+
+class SpanBounds(NamedTuple):
+    end: int | None
+    kind: str
+
+
+class PythonSpans(NamedTuple):
+    exact: dict[str, SpanBounds]
+    quoted: list[tuple[int, int]]
+
+
+class StepTexts(NamedTuple):
+    texts: list[str]
+    defs: list[tuple[str, str]]
+    spans: list[DeclaredSpan]
+
+
+class TsNode(Protocol):
+    type: str
+    children: list["TsNode"]
+    start_byte: int
+    end_byte: int
+    start_point: tuple[int, int]
+    end_point: tuple[int, int]
+
+    def child_by_field_name(self, field_name: str) -> "TsNode | None": ...
+
+
+class TsTree(Protocol):
+    root_node: TsNode
+
+
+class TsParser(Protocol):
+    def parse(self, content: bytes) -> TsTree: ...
+
+
+def _decoded_declared_spans(stored: JsonValue) -> list[DeclaredSpan]:
+    collected: list[DeclaredSpan] = []
+    if not isinstance(stored, list):
+        return collected
+    for stored_span in stored:
+        match stored_span:
+            case [str() as symbol_name, int() as start, None | int() as end, str() as kind]:
+                collected.append(DeclaredSpan(symbol_name, start, end, kind))
+    return collected
+
+
+def _encoded_declared_spans(spans: list[DeclaredSpan]) -> JsonValue:
+    encoded: list[JsonValue] = [[span.symbol_name, span.start, span.end, span.kind] for span in spans]
+    return encoded
 
 
 DECLARATIONS = {
@@ -73,13 +133,17 @@ def index_lines(path: str, body_text: str) -> None:
         LINES[path] = lines
         return
 
-    def _diff():
-        return [[index, new] for index, (old, new)
-                in enumerate(zip(lines, _redact_lines(lines), strict=False)) if old != new]
+    def _diff() -> JsonValue:
+        changed: list[JsonValue] = [[index, new] for index, (old, new)
+                                    in enumerate(zip(lines, redact_text_lines(lines), strict=False)) if old != new]
+        return changed
 
-    for index, replacement in _cached(path, "redactions", _diff):
-        if index < len(lines):
-            lines[index] = replacement
+    stored = _cached(path, "redactions", _diff)
+    if isinstance(stored, list):
+        for stored_change in stored:
+            match stored_change:
+                case [int() as index, str() as replacement] if index < len(lines):
+                    lines[index] = replacement
     LINES[path] = lines
 
 
@@ -91,6 +155,31 @@ _DECLARES = re.compile(
     re.IGNORECASE)
 
 
+def _source_document(stored_map: JsonValue) -> tuple[SourceDocument, set[str]]:
+    document: SourceDocument = {}
+    dead: set[str] = set()
+    if not isinstance(stored_map, dict):
+        return document, dead
+    files = stored_map.get("files")
+    if isinstance(files, list):
+        document["files"] = [file_name for file_name in files if isinstance(file_name, str)]
+    stored_lines = stored_map.get("lines")
+    if isinstance(stored_lines, dict):
+        document["lines"] = {
+            path: [text_line for text_line in file_lines if isinstance(text_line, str)]
+            for path, file_lines in stored_lines.items() if isinstance(file_lines, list)}
+    repo = stored_map.get("repo")
+    if isinstance(repo, str):
+        document["repo"] = repo
+    content_root = stored_map.get("content_root")
+    if isinstance(content_root, str):
+        document["content_root"] = content_root
+    dead_files = stored_map.get("dead_files")
+    if isinstance(dead_files, list):
+        dead = {file_name for file_name in dead_files if isinstance(file_name, str)}
+    return document, dead
+
+
 def find_text(out_dir: str, phrase: str, limit: int = 40,
               offset: int = 0, room: int = 0) -> str:
     phrase = (phrase or "").strip()
@@ -98,7 +187,7 @@ def find_text(out_dir: str, phrase: str, limit: int = 40,
         return "give me something longer than a character to look for"
     try:
         with open(os.path.join(out_dir, "framework_map.json"), encoding="utf-8") as file_handle:
-            document = json.load(file_handle) or {}
+            document, dead = _source_document(json.load(file_handle))
     except (OSError, ValueError) as exc:
         return f"no map in {out_dir}: {exc}"
     lines = source.bodies(document)
@@ -110,8 +199,8 @@ def find_text(out_dir: str, phrase: str, limit: int = 40,
     words = [word for word in re.split(r"[^A-Za-z0-9_]+", phrase) if len(word) > 1]
     whole = re.compile(r"(?<![A-Za-z0-9_])" + re.escape(needle)
                        + r"(?![A-Za-z0-9_])")
-    dead = set(document.get("dead_files") or ())
-    hits, scanned = [], 0
+    hits: list[tuple[float, str, int, str]] = []
+    scanned = 0
     for path, map_rows in lines.items():
         low_path = path.lower()
         path_bonus = sum(1 for word_text in words if word_text.lower() in low_path)
@@ -135,7 +224,8 @@ def find_text(out_dir: str, phrase: str, limit: int = 40,
         return (f"no line holds {phrase!r}. searched {len(lines)} files, "
                 f"{scanned} lines")
     hits.sort(key=lambda heading: -heading[0])
-    per_file, capped = {}, []
+    per_file: dict[str, int] = {}
+    capped: list[str] = []
     for _score, path, number, content in hits:
         if per_file.get(path, 0) >= _PER_FILE_CAP:
             continue
@@ -192,10 +282,10 @@ TS_END_BY_EXT = {".ts": "typescript", ".tsx": "tsx", ".js": "javascript",
                  ".cjs": "javascript", ".go": "go"}
 
 
-def _regex_declared_names(body_text: str, ext: str) -> list:
+def _regex_declared_names(body_text: str, ext: str) -> list[tuple[str, int]]:
     patterns = DECLARATIONS.get(ext) or DECLARATIONS["*"]
     compiled = [re.compile(pattern) for pattern in patterns]
-    collected = []
+    collected: list[tuple[str, int]] = []
     for number, content in enumerate(body_text.splitlines(), 1):
         for pattern in compiled:
             matches = pattern.match(content) or pattern.search(content)
@@ -208,7 +298,7 @@ def _regex_declared_names(body_text: str, ext: str) -> list:
     return collected
 
 
-def _line_for_name(lines: list, symbol_name: str, start: int, end: int = 0) -> int:
+def _line_for_name(lines: list[str], symbol_name: str, start: int, end: int = 0) -> int:
     whole_word = re.compile(r"(?<![A-Za-z0-9_])" + re.escape(symbol_name)
                             + r"(?![A-Za-z0-9_])")
     last = max(start, end or start)
@@ -218,9 +308,8 @@ def _line_for_name(lines: list, symbol_name: str, start: int, end: int = 0) -> i
     return start
 
 
-def _declared_names(body_text: str, ext: str, path: str = "") -> list:
-    return [(symbol_name, start) for symbol_name, start, _end, _kind
-            in _spans_of(body_text, ext, path)]
+def _declared_names(body_text: str, ext: str, path: str = "") -> list[tuple[str, int]]:
+    return [(span.symbol_name, span.start) for span in _spans_of(body_text, ext, path)]
 
 
 _KIND_BY_WORD = {
@@ -250,41 +339,61 @@ def _kind_of(content: str, symbol_name: str) -> str:
     return "constant" if _CONSTANT_NAME.match(symbol_name) else "name"
 
 
-def _py_spans(path: str) -> dict:
-    def _compute():
-        collected: dict = {}
-        quoted: list = []
+def _py_spans(path: str) -> PythonSpans:
+    def _compute() -> JsonValue:
+        bounds_by_key: dict[str, SpanBounds] = {}
+        quoted: list[JsonValue] = []
         tree = _parse_source(path)
-        if tree is None:
-            return {"spans": collected, "quoted": quoted}
-        _text, was_cut = _slurp_source(path)
-        deepest = 0
-        for tree_node in ast.walk(tree):
-            deepest = max(deepest, getattr(tree_node, "end_lineno", 0) or 0)
-            if isinstance(tree_node, (ast.Constant, ast.JoinedStr)):
-                start = getattr(tree_node, "lineno", 0) or 0
-                end = getattr(tree_node, "end_lineno", 0) or 0
-                if end > start + 1:
-                    quoted.append([start + 1, end - 1])
-            if isinstance(tree_node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                collected[f"{tree_node.name}\x1e{tree_node.lineno}"] = [tree_node.end_lineno, "function"]
-            elif isinstance(tree_node, ast.ClassDef):
-                collected[f"{tree_node.name}\x1e{tree_node.lineno}"] = [tree_node.end_lineno, "class"]
-            elif isinstance(tree_node, (ast.Assign, ast.AnnAssign)):
-                targets = (tree_node.targets if isinstance(tree_node, ast.Assign)
-                           else [tree_node.target])
-                for target in targets:
-                    if (isinstance(target, ast.Name) and target.col_offset == 0
-                            and _CONSTANT_NAME.match(target.id)):
-                        collected[f"{target.id}\x1e{target.lineno}"] = [tree_node.end_lineno,
-                                                                  "constant"]
-        if was_cut:
-            for lookup_key, map_row in collected.items():
-                if map_row[0] >= deepest:
-                    collected[lookup_key] = [None, map_row[1]]
-        return {"spans": collected, "quoted": quoted}
+        if tree is not None:
+            _text, was_cut = _slurp_source(path)
+            deepest = 0
+            for tree_node in ast.walk(tree):
+                deepest = max(deepest, getattr(tree_node, "end_lineno", 0) or 0)
+                if isinstance(tree_node, (ast.Constant, ast.JoinedStr)):
+                    start = getattr(tree_node, "lineno", 0) or 0
+                    end = getattr(tree_node, "end_lineno", 0) or 0
+                    if end > start + 1:
+                        quoted.append([start + 1, end - 1])
+                if isinstance(tree_node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    bounds_by_key[f"{tree_node.name}\x1e{tree_node.lineno}"] = SpanBounds(tree_node.end_lineno, "function")
+                elif isinstance(tree_node, ast.ClassDef):
+                    bounds_by_key[f"{tree_node.name}\x1e{tree_node.lineno}"] = SpanBounds(tree_node.end_lineno, "class")
+                elif isinstance(tree_node, (ast.Assign, ast.AnnAssign)):
+                    targets = (tree_node.targets if isinstance(tree_node, ast.Assign)
+                               else [tree_node.target])
+                    for target in targets:
+                        if (isinstance(target, ast.Name) and target.col_offset == 0
+                                and _CONSTANT_NAME.match(target.id)):
+                            bounds_by_key[f"{target.id}\x1e{target.lineno}"] = SpanBounds(tree_node.end_lineno,
+                                                                                 "constant")
+            if was_cut:
+                for lookup_key, bounds in bounds_by_key.items():
+                    if bounds.end is not None and bounds.end >= deepest:
+                        bounds_by_key[lookup_key] = SpanBounds(None, bounds.kind)
+        encoded: dict[str, JsonValue] = {span_key: [bounds.end, bounds.kind] for span_key, bounds in bounds_by_key.items()}
+        return {"spans": encoded, "quoted": quoted}
 
-    return _cached(path, "py_spans_2", _compute)
+    return _decoded_python_spans(_cached(path, "py_spans_2", _compute))
+
+
+def _decoded_python_spans(stored: JsonValue) -> PythonSpans:
+    exact: dict[str, SpanBounds] = {}
+    quoted: list[tuple[int, int]] = []
+    if not isinstance(stored, dict):
+        return PythonSpans(exact, quoted)
+    stored_spans = stored.get("spans")
+    if isinstance(stored_spans, dict):
+        for span_key, bounds in stored_spans.items():
+            match bounds:
+                case [None | int() as end, str() as kind]:
+                    exact[span_key] = SpanBounds(end, kind)
+    stored_quoted = stored.get("quoted")
+    if isinstance(stored_quoted, list):
+        for pair in stored_quoted:
+            match pair:
+                case [int() as first, int() as last]:
+                    quoted.append((first, last))
+    return PythonSpans(exact, quoted)
 
 
 _HEREDOC_EXTS = {".sh", ".bash", ".zsh", ".ksh", ".yml", ".yaml"}
@@ -303,7 +412,7 @@ _SHIFT_CONTEXT = re.compile(
     r"(?:let\b|(?:declare|typeset|local)\s+-[a-zA-Z]*i)")
 
 
-def _heredoc_opener(content: str):
+def _heredoc_opener(content: str) -> tuple[str, bool] | None:
     matches = _HEREDOC_START.search(content)
     if not matches:
         return None
@@ -313,9 +422,11 @@ def _heredoc_opener(content: str):
     return (word, True) if word else (matches.group("bare"), False)
 
 
-def _heredoc_lines(body_text: str) -> tuple:
+def _heredoc_lines(body_text: str) -> tuple[list[tuple[int, int]], str | None]:
     lines = body_text.splitlines()
-    collected, term, start = [], None, 0
+    collected: list[tuple[int, int]] = []
+    term: str | None = None
+    start = 0
     for number, content in enumerate(lines, 1):
         if term is None:
             opened = _heredoc_opener(content)
@@ -329,11 +440,11 @@ def _heredoc_lines(body_text: str) -> tuple:
             continue
         if content.strip() == term:
             if number > start:
-                collected.append([start, number - 1])
+                collected.append((start, number - 1))
             term = None
     if term is not None:
         if len(lines) >= start:
-            collected.append([start, len(lines)])
+            collected.append((start, len(lines)))
         return collected, term
     return collected, None
 
@@ -350,85 +461,88 @@ def note_unterminated_heredoc(path: str, body_text: str, ext: str) -> None:
         TRUNCATED.append(note)
 
 
-def _not_code_lines(body_text: str, ext: str, exact: dict) -> set:
-    ranges = list(exact.get("quoted") or ())
+def _not_code_lines(body_text: str, ext: str, quoted_ranges: list[tuple[int, int]]) -> set[int]:
+    ranges = list(quoted_ranges)
     if ext in _HEREDOC_EXTS:
         ranges += _heredoc_lines(body_text)[0]
-    collected: set = set()
+    collected: set[int] = set()
     for start, end in ranges:
         collected.update(range(start, end + 1))
     return collected
 
 
-def _declared_spans(body_text: str, ext: str, path: str = "") -> list:
+def _declared_spans(body_text: str, ext: str, path: str = "") -> list[DeclaredSpan]:
     ts_lang = TS_LANG_BY_EXT.get(ext)
     lines = body_text.splitlines()
     if ts_lang and path and _tree_sitter(ts_lang) is not None:
-        map_rows = _ts_symbols(path, ts_lang)
-        if map_rows:
-            collected = []
-            for symbol_name, start, end, kind in map_rows:
-                text_line = _line_for_name(lines, symbol_name, start, end or start)
-                collected.append([symbol_name, text_line,
-                            end if end and end >= text_line else None,
-                            kind or _kind_of(lines[text_line - 1]
-                                             if 0 < text_line <= len(lines) else "",
-                                             symbol_name)])
-            return collected
+        symbols = _ts_symbols(path, ts_lang)
+        if symbols:
+            from_symbols: list[DeclaredSpan] = []
+            for symbol in symbols:
+                text_line = _line_for_name(lines, symbol.symbol_name, symbol.start, symbol.end or symbol.start)
+                from_symbols.append(DeclaredSpan(
+                    symbol.symbol_name, text_line,
+                    symbol.end if symbol.end and symbol.end >= text_line else None,
+                    symbol.kind or _kind_of(lines[text_line - 1]
+                                            if 0 < text_line <= len(lines) else "",
+                                            symbol.symbol_name)))
+            return from_symbols
     pairs = _regex_declared_names(body_text, ext)
-    parsed = _py_spans(path) if path and ext in (".py", ".pyi") else {}
-    exact = parsed.get("spans") or {}
-    quoted = _not_code_lines(body_text, ext, parsed)
+    parsed = _py_spans(path) if path and ext in (".py", ".pyi") else PythonSpans({}, [])
+    exact = parsed.exact
+    quoted = _not_code_lines(body_text, ext, parsed.quoted)
     if quoted:
         pairs = [(symbol_name, start) for symbol_name, start in pairs if start not in quoted]
-    from_tree: dict = {}
+    from_tree: dict[str, DeclaredSpan] = {}
     end_lang = TS_END_BY_EXT.get(ext)
     if not exact and end_lang and path and _tree_sitter(end_lang) is not None:
-        for map_row in _ts_symbols(path, end_lang):
-            from_tree.setdefault(f"{map_row[0]}\x1e{map_row[1]}", map_row)
-            from_tree.setdefault(map_row[0], map_row)
-    collected = []
+        for symbol in _ts_symbols(path, end_lang):
+            from_tree.setdefault(f"{symbol.symbol_name}\x1e{symbol.start}", symbol)
+            from_tree.setdefault(symbol.symbol_name, symbol)
+    collected: list[DeclaredSpan] = []
     for symbol_name, start in pairs:
         end, kind = None, ""
         known = exact.get(f"{symbol_name}\x1e{start}")
         if known:
-            end, kind = known[0], known[1]
+            end, kind = known.end, known.kind
         else:
-            map_row = from_tree.get(f"{symbol_name}\x1e{start}") or from_tree.get(symbol_name)
-            if map_row:
-                end = map_row[2] if map_row[2] and map_row[2] >= start else None
-                kind = map_row[3]
+            from_tree_symbol = from_tree.get(f"{symbol_name}\x1e{start}") or from_tree.get(symbol_name)
+            if from_tree_symbol:
+                end = from_tree_symbol.end if from_tree_symbol.end and from_tree_symbol.end >= start else None
+                kind = from_tree_symbol.kind
         if not kind:
             content = lines[start - 1] if 0 < start <= len(lines) else ""
             kind = _kind_of(content, symbol_name)
-        collected.append([symbol_name, start, end, kind])
+        collected.append(DeclaredSpan(symbol_name, start, end, kind))
     return collected
 
 
-def _spans_of(body_text: str, ext: str, path: str = "") -> list:
-    return _cached(path, f"spans:{ext}",
-                   lambda: _declared_spans(body_text, ext, path))
+def _spans_of(body_text: str, ext: str, path: str = "") -> list[DeclaredSpan]:
+    return _decoded_declared_spans(_cached(
+        path, f"spans:{ext}",
+        lambda: _encoded_declared_spans(_declared_spans(body_text, ext, path))))
 
 
-def record_span(symbol_name: str, path: str, start, end, kind: str) -> None:
-    SPANS.setdefault(symbol_name, []).append([path, start, end, kind])
+def record_span(symbol_name: str, path: str, start: int, end: int | None, kind: str) -> None:
+    SPANS.setdefault(symbol_name, []).append({"file": path, "start": start, "end": end, "kind": kind})
 
 
-def spans_index() -> dict:
-    collected = {}
+def spans_index() -> SpansByName:
+    collected: SpansByName = {}
     for symbol_name in sorted(SPANS):
-        map_rows, visited = [], set()
-        for path, start, end, kind in sorted(
-                SPANS[symbol_name], key=lambda outcome: (outcome[0], outcome[1], outcome[2] is None, outcome[2] or 0, outcome[3])):
-            if (path, start) in visited:
+        map_rows: list[Span] = []
+        visited: set[tuple[str, int]] = set()
+        for span in sorted(
+                SPANS[symbol_name], key=lambda outcome: (outcome["file"], outcome["start"], outcome["end"] is None, outcome["end"] or 0, outcome["kind"])):
+            if (span["file"], span["start"]) in visited:
                 continue
-            visited.add((path, start))
-            map_rows.append({"file": path, "start": start, "end": end, "kind": kind})
+            visited.add((span["file"], span["start"]))
+            map_rows.append(span.copy())
         collected[symbol_name] = map_rows
     return collected
 
 
-def declarations_in(path: str) -> list:
+def declarations_in(path: str) -> list[tuple[str, int]]:
     ext = os.path.splitext(path)[1].lower()
     body_text = _read_for_declarations(path)
     if body_text is None:
@@ -444,16 +558,16 @@ def index_declarations(path: str, label: str = "") -> None:
     INDEXED[label or ext] = INDEXED.get(label or ext, 0) + 1
     index_lines(path, body_text)
     note_unterminated_heredoc(path, body_text, ext)
-    for symbol_name, number, end, kind in _spans_of(body_text, ext, path):
-        DEFINITIONS.setdefault(symbol_name, f"{path}:{number}")
-        record_span(symbol_name, path, number, end, kind)
+    for span in _spans_of(body_text, ext, path):
+        DEFINITIONS.setdefault(span.symbol_name, f"{path}:{span.start}")
+        record_span(span.symbol_name, path, span.start, span.end, span.kind)
 
 
 def _step_texts(path: str) -> list[str]:
-    def _parse():
-        collected: list[str] = []
-        defs: list[tuple] = []
-        spans: list[list] = []
+    def _parse() -> JsonValue:
+        collected: list[JsonValue] = []
+        defs: list[JsonValue] = []
+        spans: list[JsonValue] = []
         tree = _parse_source(path)
         if tree is None:
             return {"texts": collected, "defs": defs, "spans": spans}
@@ -473,22 +587,39 @@ def _step_texts(path: str) -> list[str]:
                                   "step"])
                     spans.append([f"def {tree_node.name}", tree_node.lineno,
                                   tree_node.end_lineno, "function"])
-                    defs.append((arg.value, f"{path}:{tree_node.lineno}"))
-                    defs.append((f"def {tree_node.name}", f"{path}:{tree_node.lineno}"))
+                    defs.append([arg.value, f"{path}:{tree_node.lineno}"])
+                    defs.append([f"def {tree_node.name}", f"{path}:{tree_node.lineno}"])
         return {"texts": collected, "defs": defs, "spans": spans}
 
-    outcome = _cached(path, "step_texts", _parse)
-    for symbol_name, loc in outcome["defs"]:
+    outcome = _decoded_step_texts(_cached(path, "step_texts", _parse))
+    for symbol_name, loc in outcome.defs:
         DEFINITIONS.setdefault(symbol_name, loc)
-    for symbol_name, start, end, kind in outcome.get("spans") or ():
-        record_span(symbol_name, path, start, end, kind)
-    return outcome["texts"]
+    for span in outcome.spans:
+        record_span(span.symbol_name, path, span.start, span.end, span.kind)
+    return outcome.texts
 
 
-_TS_PARSERS: dict = {}
+def _decoded_step_texts(stored: JsonValue) -> StepTexts:
+    texts: list[str] = []
+    defs: list[tuple[str, str]] = []
+    if not isinstance(stored, dict):
+        return StepTexts(texts, defs, [])
+    stored_texts = stored.get("texts")
+    if isinstance(stored_texts, list):
+        texts = [step_text for step_text in stored_texts if isinstance(step_text, str)]
+    stored_defs = stored.get("defs")
+    if isinstance(stored_defs, list):
+        for stored_def in stored_defs:
+            match stored_def:
+                case [str() as symbol_name, str() as loc]:
+                    defs.append((symbol_name, loc))
+    return StepTexts(texts, defs, _decoded_declared_spans(stored.get("spans")))
 
 
-def _tree_sitter(lang: str):
+_TS_PARSERS: dict[str, TsParser | None] = {}
+
+
+def _tree_sitter(lang: str) -> TsParser | None:
     if lang in _TS_PARSERS:
         return _TS_PARSERS[lang]
     parser = None
@@ -518,15 +649,16 @@ _TS_KIND = {
 }
 
 
-def _ts_symbols(path: str, lang: str) -> list:
+def _ts_symbols(path: str, lang: str) -> list[DeclaredSpan]:
     parser = _tree_sitter(lang)
     if parser is None:
         return []
 
-    def _parse():
+    def _parse() -> JsonValue:
         content = _slurp(path)
+        encoded_content = content.encode()
         try:
-            tree = parser.parse(content.encode())
+            tree = parser.parse(encoded_content)
         except (OSError, RuntimeError, TypeError, ValueError):
             return []
         wanted = {"function_declaration", "class_declaration", "method_definition",
@@ -539,9 +671,9 @@ def _ts_symbols(path: str, lang: str) -> list:
                   "method_declaration",
                   "method", "singleton_method", "class", "module"}
         no_export_keyword = {"go", "rust", "kotlin", "c_sharp", "ruby"}
-        collected = []
+        collected: list[DeclaredSpan] = []
 
-        def walk(tree_node, *, exported=False):
+        def walk(tree_node: TsNode, *, exported: bool = False) -> None:
             if tree_node.type == "export_statement":
                 exported = True
             if tree_node.type in wanted:
@@ -549,11 +681,12 @@ def _ts_symbols(path: str, lang: str) -> list:
                     if child.type in ("identifier", "type_identifier",
                                        "property_identifier", "simple_identifier",
                                        "constant"):
-                        symbol_name = child.text.decode(errors="replace")
+                        symbol_name = encoded_content[child.start_byte:child.end_byte].decode(errors="replace")
                         if exported or lang in no_export_keyword:
-                            collected.append([symbol_name, tree_node.start_point[0] + 1,
-                                        tree_node.end_point[0] + 1,
-                                        _TS_KIND.get(tree_node.type, "")])
+                            collected.append(DeclaredSpan(
+                                symbol_name, tree_node.start_point[0] + 1,
+                                tree_node.end_point[0] + 1,
+                                _TS_KIND.get(tree_node.type, "")))
                         break
             for child in tree_node.children:
                 walk(child, exported=exported)
@@ -561,7 +694,10 @@ def _ts_symbols(path: str, lang: str) -> list:
         walk(tree.root_node)
         if len(content) >= SLURP_LIMIT:
             deepest = tree.root_node.end_point[0] + 1
-            collected = [[number, string_item, (error if error < deepest else None), entry_key] for number, string_item, error, entry_key in collected]
-        return sorted(collected, key=lambda outcome: (outcome[0], outcome[1], outcome[2] is None, outcome[2] or 0))
+            collected = [DeclaredSpan(span.symbol_name, span.start,
+                                      span.end if span.end is not None and span.end < deepest else None,
+                                      span.kind) for span in collected]
+        collected.sort(key=lambda outcome: (outcome.symbol_name, outcome.start, outcome.end is None, outcome.end or 0))
+        return _encoded_declared_spans(collected)
 
-    return _cached(path, f"ts:{lang}", _parse)
+    return _decoded_declared_spans(_cached(path, f"ts:{lang}", _parse))

@@ -8,7 +8,7 @@ import os
 import re
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import NamedTuple, NoReturn
 
 from where_are_we import ask as _ask
@@ -20,7 +20,6 @@ from where_are_we._mapper.build import build, declares_rows, sort_xrefs
 from where_are_we._mapper.declare import spans_index
 from where_are_we._mapper.render import (
     CTAGS_NAME,
-    _as_dict,
     _cap_sections,
     brief,
     changed_since,
@@ -40,9 +39,10 @@ from where_are_we._mapper.walk import (
     _product_roots,
     _write_atomic,
     _write_atomic_group,
+    config_synonyms,
     content_root,
     fingerprint,
-    redact,
+    redact_document,
     skipped,
 )
 from where_are_we.ask import (
@@ -71,6 +71,7 @@ from where_are_we.ask import (
     unreached_answer,
 )
 from where_are_we.graph import UNREACHED_LIMIT
+from where_are_we.model import SURVIVABLE_FAILURES, IndexDocument, JsonValue, MapDocument
 
 EDGE_ENDS = 2
 
@@ -83,13 +84,20 @@ def _write_error(exc: OSError, fallback: str = "") -> int:
     return 1
 
 
-INDEX_SECTIONS = ("schema", "repo", "content_root", "fingerprint",
-                  "features", "steps", "feature_links", "testids", "helpers")
 INDEX_NAME = "framework_map_index.json"
 
 
-def map_index(map_doc: dict) -> dict:
-    return {entry_key: map_doc[entry_key] for entry_key in INDEX_SECTIONS if entry_key in map_doc}
+def map_index(map_doc: MapDocument) -> IndexDocument:
+    index: IndexDocument = {"schema": map_doc["schema"], "repo": map_doc["repo"],
+                            "content_root": map_doc["content_root"]}
+    if "fingerprint" in map_doc:
+        index["fingerprint"] = map_doc["fingerprint"]
+    index["features"] = map_doc["features"]
+    index["steps"] = map_doc["steps"]
+    index["feature_links"] = map_doc["feature_links"]
+    index["testids"] = map_doc["testids"]
+    index["helpers"] = map_doc["helpers"]
+    return index
 
 
 def _write_map_files(out_dir: str, json_text: str, md_text: str,
@@ -101,7 +109,7 @@ def _write_map_files(out_dir: str, json_text: str, md_text: str,
     ] + ([(os.path.join(out_dir, INDEX_NAME), index_text)] if index_text else []))
 
 
-def _write_artifacts(out_dir: str, map_doc: dict, arguments) -> None:
+def _write_artifacts(out_dir: str, map_doc: MapDocument, arguments: argparse.Namespace) -> None:
     os.makedirs(out_dir, exist_ok=True)
     map_json = json.dumps(map_doc, indent=2)
     map_md = digest(map_doc)
@@ -165,16 +173,16 @@ def _write_artifacts(out_dir: str, map_doc: dict, arguments) -> None:
         _write_atomic(arguments.agent_file, current)
 
 
-def init_manifest(repo: str, map_doc: dict) -> str:
+def init_manifest(repo: str, map_doc: MapDocument) -> str:
     path = os.path.join(repo, ".framework-map.json")
     if os.path.exists(path):
         return f"{path} exists, left alone"
     skeleton = {
         "name": os.path.basename(os.path.abspath(repo)),
         "purpose": "TODO: one sentence on what this suite tests.",
-        "layers": dict(_as_dict(map_doc.get("layers"))),
+        "layers": dict(map_doc.get("layers") or {}),
         "product_src": _product_roots(),
-        "entry_points": dict.fromkeys(list(_as_dict(map_doc.get("entry_points")).keys())[:6], "TODO: what this runs"),
+        "entry_points": dict.fromkeys(list((map_doc.get("entry_points") or {}).keys())[:6], "TODO: what this runs"),
         "conventions": ["TODO: the rules a newcomer must not break."],
         "notes": "",
     }
@@ -182,9 +190,8 @@ def init_manifest(repo: str, map_doc: dict) -> str:
     return f"wrote {path}"
 
 
-def propose_docs(repo: str, map_doc: dict, *, apply: bool = False) -> list:
-
-    planned = []
+def propose_docs(repo: str, map_doc: MapDocument, *, apply: bool = False) -> list[tuple[str, str, str]]:
+    planned: list[tuple[str, str, str]] = []
 
     for base, dirs, _files in os.walk(repo):
         dirs[:] = [dir_name for dir_name in dirs if not skipped(base, dir_name)]
@@ -294,14 +301,14 @@ def _row_limit(content: str) -> int:
     return entry_value
 
 
-def _say_unknown(map_path: str, files) -> None:
+def _say_unknown(map_path: str, files: list[str]) -> None:
     missing = _ask.unknown_files(map_path, files)
     if missing:
         print("nothing indexed under " + ", ".join(repr(map_doc) for map_doc in missing),
               file=sys.stderr)
 
 
-def _resolve_repo(given, collected):
+def _resolve_repo(given: str | None, collected: str | None) -> str:
     if given:
         return given
     env = os.getenv("AGENT_REPO")
@@ -317,8 +324,9 @@ def _resolve_repo(given, collected):
 
 def _reconfigure_streams() -> None:
     for stream in (sys.stdout, sys.stderr):
-        with contextlib.suppress(AttributeError, ValueError, OSError):
-            stream.reconfigure(errors="replace")
+        if isinstance(stream, io.TextIOWrapper):
+            with contextlib.suppress(ValueError, OSError):
+                stream.reconfigure(errors="replace")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -644,7 +652,7 @@ def build_parser() -> argparse.ArgumentParser:
     return arg_parser
 
 
-def _effects_command(arg_parser: argparse.ArgumentParser, argv: list) -> int:
+def _effects_command(arg_parser: argparse.ArgumentParser, argv: list[str]) -> int:
     cut = argv.index("--") if "--" in argv else len(argv)
     heading, remainder = argv[:cut], argv[cut + 1:]
     if not remainder:
@@ -676,8 +684,9 @@ EXPORT_EMPTY = ("--export needs a path, or `-` for stdout; "
                 "an empty one names no file")
 
 
-def _missing_parents(path: str) -> list:
-    missing, base = [], os.path.dirname(os.path.abspath(path))
+def _missing_parents(path: str) -> list[str]:
+    missing: list[str] = []
+    base = os.path.dirname(os.path.abspath(path))
     while base and not os.path.exists(base):
         missing.append(base)
         parent = os.path.dirname(base)
@@ -687,7 +696,7 @@ def _missing_parents(path: str) -> list:
     return list(reversed(missing))
 
 
-def _dry_run_answer(arguments) -> int:
+def _dry_run_answer(arguments: argparse.Namespace) -> int:
     out_dir = os.path.abspath(arguments.out)
     if arguments.specs:
         for symbol_name in ("spec_map.json", "spec_map.md"):
@@ -730,7 +739,7 @@ def _dry_run_answer(arguments) -> int:
     return 0
 
 
-def _dry_run(arguments, repo: str) -> int:
+def _dry_run(arguments: argparse.Namespace, repo: str) -> int:
     out_dir = os.path.abspath(arguments.out)
     if arguments.docs:
         if arguments.docs != "write":
@@ -957,8 +966,7 @@ def _impact_command(question: _Question) -> int:
 
 
 def _ask_command(question: _Question) -> int:
-    syn = _config(os.path.abspath(question.arguments.repo)).get("synonyms")
-    _ask.set_synonyms(syn if isinstance(syn, dict) else {})
+    _ask.set_synonyms(config_synonyms(os.path.abspath(question.arguments.repo)))
     spec_path = os.path.join(question.out_dir, "spec_map.md")
     scope = file_list(question.arguments.files, sys.stdin.read)
     _say_unknown(question.map_path, scope)
@@ -1024,7 +1032,7 @@ def _answer_question(arguments: argparse.Namespace) -> int:
 
 
 def _fetch_specs(arguments: argparse.Namespace) -> int:
-    key_re = specs.KEY
+    key_re = specs.TICKET_KEY
     spec_stdin = None
     if arguments.spec_source != "cmd":
         try:
@@ -1066,8 +1074,7 @@ def _fetch_specs(arguments: argparse.Namespace) -> int:
 
 def _serve_or_fetch(arguments: argparse.Namespace) -> int | None:
     if arguments.mcp:
-        syn = _config(os.path.abspath(arguments.repo)).get("synonyms")
-        _ask.set_synonyms(syn if isinstance(syn, dict) else {})
+        _ask.set_synonyms(config_synonyms(os.path.abspath(arguments.repo)))
         return mcp.serve(os.path.abspath(arguments.out))
     if arguments.lsp:
         return lsp.serve(os.path.abspath(arguments.out), os.path.abspath(arguments.repo))
@@ -1101,8 +1108,10 @@ def _checked_arguments(arguments: argparse.Namespace) -> int | None:
     return None
 
 
-def _list_config_values(entry_value: str | list[str]) -> str:
-    return ",".join(entry_value) if isinstance(entry_value, list) else entry_value
+def _list_config_values(entry_value: JsonValue) -> str:
+    if isinstance(entry_value, list):
+        return ",".join(str(element) for element in entry_value)
+    return entry_value if isinstance(entry_value, str) else ""
 
 
 def _apply_config(arguments: argparse.Namespace, repo: str) -> None:
@@ -1118,7 +1127,8 @@ def _apply_config(arguments: argparse.Namespace, repo: str) -> None:
     if not arguments.skip and conf.get("skip"):
         arguments.skip = _list_config_values(conf["skip"])
     if not arguments.max_lines and conf.get("max_lines"):
-        arguments.max_lines = int(conf["max_lines"])
+        max_lines = conf["max_lines"]
+        arguments.max_lines = int(max_lines) if isinstance(max_lines, (int, float, str)) else arguments.max_lines
     if arguments.product:
         os.environ["PRODUCT_SRC"] = arguments.product
     if arguments.rules:
@@ -1158,13 +1168,13 @@ def _watch_command(arguments: argparse.Namespace, repo: str, out_dir: str) -> No
             if now_fp != last or now_root != last_root:
                 last = now_fp
                 os.makedirs(out_dir, exist_ok=True)
-                rebuilt_map = redact(build(repo, out_dir=out_dir, force=arguments.force))
+                rebuilt_map = redact_document(build(repo, out_dir=out_dir, force=arguments.force))
                 rebuilt_map["fingerprint"] = now_fp
                 last_root = rebuilt_map.get("content_root")
                 _write_artifacts(out_dir, rebuilt_map, arguments)
                 new_counts = rebuilt_map["counts"]
                 print(f"rebuilt: {new_counts['steps']} steps, {new_counts['scenarios']} scenarios")
-        except Exception as exc:  # noqa: BLE001 - a watcher outlives the tree
+        except SURVIVABLE_FAILURES as exc:
             print(f"rebuild failed, still watching: {type(exc).__name__}: {exc}",
                   file=sys.stderr, flush=True)
             last, last_root = "", None
@@ -1215,8 +1225,8 @@ def _unchanged_exit(arguments: argparse.Namespace, repo: str, out_dir: str,
     return 0
 
 
-def _changed_lines(previous: dict[str, object], now: dict[str, object]) -> list[str]:
-    changed = []
+def _changed_lines(previous: Mapping[str, object], now: Mapping[str, object]) -> list[str]:
+    changed: list[str] = []
     for label, names in (("files whose content moved", state.HASHES_MOVED),
                          ("files added", state.HASHES_ADDED),
                          ("files gone", state.HASHES_GONE)):
@@ -1233,7 +1243,7 @@ def _changed_lines(previous: dict[str, object], now: dict[str, object]) -> list[
         if isinstance(first_item, dict) and isinstance(block, dict):
             added = sorted(set(block) - set(first_item))[:8]
             gone = sorted(set(first_item) - set(block))[:8]
-            bits = []
+            bits: list[str] = []
             if added:
                 bits.append("+ " + ", ".join(str(member) for member in added))
             if gone:
@@ -1250,8 +1260,11 @@ def _diff_command(repo: str, out_dir: str) -> int:
     existing = os.path.join(out_dir, "framework_map.json")
     try:
         with open(existing, encoding="utf-8") as handle:
-            previous = json.load(handle)
+            previous: JsonValue = json.load(handle)
     except (OSError, ValueError):
+        print("no previous map in " + out_dir)
+        return 1
+    if not isinstance(previous, dict):
         print("no previous map in " + out_dir)
         return 1
     state.PARSE_CACHE_WRITES = False
@@ -1260,7 +1273,7 @@ def _diff_command(repo: str, out_dir: str) -> int:
     return 0
 
 
-def _map_with_also(arguments: argparse.Namespace, repo: str, out_dir: str) -> dict:
+def _map_with_also(arguments: argparse.Namespace, repo: str, out_dir: str) -> MapDocument:
     repos = [repo] + [os.path.abspath(element) for element in
                       (arguments.also.split(",") if arguments.also else []) if element]
     map_doc = build(repo, out_dir=None if arguments.init else out_dir, force=arguments.force)
@@ -1304,7 +1317,7 @@ def _build_command(arguments: argparse.Namespace, repo: str, out_dir: str,
             os.makedirs(out_dir, exist_ok=True)
         except OSError as exc:
             return _write_error(exc, out_dir)
-    map_doc = redact(_map_with_also(arguments, repo, out_dir))
+    map_doc = redact_document(_map_with_also(arguments, repo, out_dir))
     map_doc["fingerprint"] = stamp_now
     if arguments.init:
         try:

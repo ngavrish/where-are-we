@@ -1,8 +1,9 @@
 
 import os
-
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _pkg_version
+
+from where_are_we.model import FileHashEntry, LinesByFile, ParseCacheEntry, SpansByName
 
 try:
     __version__ = _pkg_version("where-are-we")
@@ -13,20 +14,20 @@ except PackageNotFoundError:
 DEFINITIONS: dict[str, str] = {}
 
 
-SPANS: dict[str, list] = {}
+SPANS: SpansByName = {}
 
 
 INDEXED: dict[str, int] = {}
 
 
-LINES: dict[str, list] = {}
+LINES: LinesByFile = {}
 
 
 CACHE_SCHEMA = 4
-_PARSE_CACHE: dict = {}
+_PARSE_CACHE: dict[str, ParseCacheEntry] = {}
 
 
-_HASH_CACHE: dict = {}
+_HASH_CACHE: dict[str, FileHashEntry] = {}
 
 
 HASH_COUNT = 0
@@ -35,10 +36,10 @@ HASH_COUNT = 0
 HASH_MARK: int | None = None
 
 
-HASHES_AT_LOAD: dict = {}
+HASHES_AT_LOAD: dict[str, FileHashEntry] = {}
 
 
-_HASHED_THIS_BUILD: set = set()
+_HASHED_THIS_BUILD: set[str] = set()
 
 
 HASHES_MOVED: list[str] = []
@@ -59,20 +60,20 @@ LINES_REDACTED = False
 
 PARSE_COUNT = 0
 
-PARSED_FILES: set = set()
+PARSED_FILES: set[str] = set()
 
 
-_FILE_CACHE: dict[str, str] = {}
-_WALK_CACHE: dict[tuple, list] = {}
+_FILE_CACHE: dict[tuple[str, int], str] = {}
+_WALK_CACHE: dict[tuple[str, str], list[str]] = {}
 
 
-_IGNORE_CACHE: dict[str, list] = {}
+_IGNORE_CACHE: dict[str, list[str]] = {}
 
 
-_TRACKED_CACHE: dict[str, tuple] = {}
+_TRACKED_CACHE: dict[str, tuple[frozenset[str], frozenset[str]]] = {}
 
 
-_LINK_CACHE: dict[tuple, bool] = {}
+_LINK_CACHE: dict[tuple[str, str], bool] = {}
 
 
 CUT_FILES: list[str] = []
@@ -81,11 +82,11 @@ CUT_FILES: list[str] = []
 TRUNCATED: list[str] = []
 
 
-def parse_cache() -> dict[str, dict[str, object]]:
+def parse_cache() -> dict[str, ParseCacheEntry]:
     return _PARSE_CACHE
 
 
-def hash_cache() -> dict[str, dict[str, object]]:
+def hash_cache() -> dict[str, FileHashEntry]:
     return _HASH_CACHE
 
 
@@ -93,12 +94,12 @@ def hashed_this_build() -> set[str]:
     return _HASHED_THIS_BUILD
 
 
-def replace_parse_cache(entry_list: dict[str, dict[str, object]]) -> None:
+def replace_parse_cache(entry_list: dict[str, ParseCacheEntry]) -> None:
     _PARSE_CACHE.clear()
     _PARSE_CACHE.update(entry_list)
 
 
-def keep_hashes_over(loaded: dict[str, dict[str, object]]) -> None:
+def keep_hashes_over(loaded: dict[str, FileHashEntry]) -> None:
     merged = {**loaded, **_HASH_CACHE}
     _HASH_CACHE.clear()
     _HASH_CACHE.update(merged)

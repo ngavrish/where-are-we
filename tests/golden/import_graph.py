@@ -4,12 +4,12 @@ import ast
 import pathlib
 import sys
 
-SRC = pathlib.Path(__file__).resolve().parents[2] / "src" / "where_are_we"
+PACKAGE_SOURCE_DIR = pathlib.Path(__file__).resolve().parents[2] / "src" / "where_are_we"
 PKG = "where_are_we"
 
 
 def _module_name(path: pathlib.Path) -> str:
-    rel = path.relative_to(SRC).with_suffix("")
+    rel = path.relative_to(PACKAGE_SOURCE_DIR).with_suffix("")
     pieces = list(rel.parts)
     if pieces[-1] == "__init__":
         pieces.pop()
@@ -17,7 +17,7 @@ def _module_name(path: pathlib.Path) -> str:
 
 
 def _modules() -> dict:
-    return {_module_name(path_item): path_item for path_item in sorted(SRC.rglob("*.py"))}
+    return {_module_name(path_item): path_item for path_item in sorted(PACKAGE_SOURCE_DIR.rglob("*.py"))}
 
 
 def _resolve(tree_node, here: str, known: set) -> list:

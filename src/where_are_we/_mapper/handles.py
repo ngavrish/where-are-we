@@ -1,10 +1,11 @@
+from collections.abc import Callable
 
 _FIELD_SAFE = frozenset(
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_")
 
 
 def _encode(content: str) -> str:
-    collected = []
+    collected: list[str] = []
     for byte in (content or "").encode("utf-8"):
         char = chr(byte)
         collected.append(char if char in _FIELD_SAFE else f"%{byte:02X}")
@@ -14,11 +15,11 @@ def _encode(content: str) -> str:
 ROW_CUT = "… (row cut to fit; {} of {} characters)"
 
 
-def _cut_row(heading: str, map_row: str, room: int, handle_at, offset: int,
+def _cut_row(heading: str, map_row: str, room: int, handle_at: Callable[[int], str], offset: int,
              *, total: int) -> str:
     left = total - offset - 1
     plural = "" if left == 1 else "s"
-    tails = []
+    tails: list[str] = []
     if left:
         tails.append(f"… {left} more line{plural} ({handle_at(offset + 1)})")
         tails.append(f"… {left} more line{plural}; no room for a handle")

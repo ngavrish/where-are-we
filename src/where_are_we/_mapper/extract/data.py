@@ -2,13 +2,15 @@
 import os
 import re
 
+from where_are_we._mapper.extract.context import Ctx
 from where_are_we._mapper.walk import _lines_matching, _slurp
+from where_are_we.model import Extracted
 
 
-def datastores(ctx) -> dict:
+def datastores(ctx: Ctx) -> Extracted:
     code_files = ctx.code_files
     repo = ctx.repo
-    stores = {}
+    stores: dict[str, set[str]] = {}
     for rel in code_files:
         body_text = _slurp(os.path.join(repo, rel))
         if not body_text:
@@ -24,14 +26,14 @@ def datastores(ctx) -> dict:
             hits = re.findall(pat, body_text)[:8]
             if hits:
                 stores.setdefault(keyword, set()).update(hits)
-    stores = {entry_key: sorted(entry_value)[:20] for entry_key, entry_value in stores.items()}
-    return {"stores": stores}
+    sorted_stores = {entry_key: sorted(entry_value)[:20] for entry_key, entry_value in stores.items()}
+    return {"stores": sorted_stores}
 
 
-def db_constraints(ctx) -> dict:
+def db_constraints(ctx: Ctx) -> Extracted:
     code_files = ctx.code_files
     repo = ctx.repo
-    db_constraints: dict[str, list] = {}
+    db_constraints: dict[str, list[str]] = {}
     for rel in code_files:
         body_text = _slurp(os.path.join(repo, rel))
         if not body_text:
@@ -47,10 +49,10 @@ def db_constraints(ctx) -> dict:
     return {"db_constraints": db_constraints}
 
 
-def client_policies(ctx) -> dict:
+def client_policies(ctx: Ctx) -> Extracted:
     code_files = ctx.code_files
     repo = ctx.repo
-    client_policies: dict[str, list] = {}
+    client_policies: dict[str, list[str]] = {}
     for rel in code_files:
         body_text = _slurp(os.path.join(repo, rel))
         if not body_text:
@@ -62,10 +64,10 @@ def client_policies(ctx) -> dict:
     return {"client_policies": client_policies}
 
 
-def transactions(ctx) -> dict:
+def transactions(ctx: Ctx) -> Extracted:
     code_files = ctx.code_files
     repo = ctx.repo
-    transactions: dict[str, list] = {}
+    transactions: dict[str, list[str]] = {}
     for rel in code_files:
         body_text = _slurp(os.path.join(repo, rel))
         if not body_text:
@@ -77,10 +79,10 @@ def transactions(ctx) -> dict:
     return {"transactions": transactions}
 
 
-def status_codes(ctx) -> dict:
+def status_codes(ctx: Ctx) -> Extracted:
     code_files = ctx.code_files
     repo = ctx.repo
-    status_codes: dict[str, list] = {}
+    status_codes: dict[str, list[str]] = {}
     for rel in code_files:
         body_text = _slurp(os.path.join(repo, rel))
         if not body_text:
@@ -96,10 +98,10 @@ def status_codes(ctx) -> dict:
     return {"status_codes": status_codes}
 
 
-def outbound_calls(ctx) -> dict:
+def outbound_calls(ctx: Ctx) -> Extracted:
     code_files = ctx.code_files
     repo = ctx.repo
-    outbound = {}
+    outbound: dict[str, list[str]] = {}
     for rel in code_files:
         body_text = _slurp(os.path.join(repo, rel))
         if not body_text:

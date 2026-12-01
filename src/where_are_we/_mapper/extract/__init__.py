@@ -1,27 +1,7 @@
-
-from dataclasses import dataclass
-from typing import Protocol
-
 from where_are_we._mapper.extract import code, data, infra, tests
+from where_are_we._mapper.extract.context import Ctx, Read
 
 __all__ = ["EXTRACTORS", "Ctx", "Read", "code", "data", "infra", "tests"]
-
-
-class Read(Protocol):
-
-    def __call__(self, rel: str, limit: int = ...) -> str: ...
-
-
-@dataclass(frozen=True)
-class Ctx:
-
-    repo: str
-    code_files: tuple[str, ...]
-    read: Read
-
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "code_files", tuple(self.code_files))
-
 
 EXTRACTORS = (
     ("data_flow", code.data_flow),

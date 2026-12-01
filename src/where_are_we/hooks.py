@@ -5,8 +5,8 @@ import re
 import stat
 
 from where_are_we import mapper
-
 from where_are_we._mapper.walk import _PARSE_CACHE_FILE
+from where_are_we.model import JsonObject, JsonValue
 
 _BLOCK_START = "<!-- where-are-we:start -->"
 _BLOCK_END = "<!-- where-are-we:end -->"
@@ -47,7 +47,7 @@ def _ensure_map(repo: str) -> None:
     map_md = os.path.join(wawe_dir, "framework_map.md")
     os.makedirs(wawe_dir, exist_ok=True)
     if not os.path.exists(map_md):
-        map_doc = mapper.redact(mapper.build(repo, out_dir=wawe_dir))
+        map_doc = mapper.redact_document(mapper.build(repo, out_dir=wawe_dir))
         map_doc["fingerprint"] = mapper.fingerprint(repo)
         content = {"framework_map.json": json.dumps(map_doc, indent=2),
                 "framework_map.md": mapper.digest(map_doc),
@@ -82,30 +82,53 @@ def _merge_block(path: str, block_body: str, boundary: str) -> tuple[bool, str]:
     return True, ""
 
 
-def _load_json_conf(path: str, lookup_key: str) -> tuple[dict | None, str]:
+def _load_json_conf(path: str, lookup_key: str) -> tuple[JsonObject, str]:
     if not os.path.exists(path):
         return {}, ""
+    invalid_json = f"{path} is not valid JSON; fix it or move it aside, nothing was written"
     try:
         with open(path, encoding="utf-8") as handle:
-            conf = json.load(handle)
+            conf: JsonValue = json.load(handle)
     except (OSError, ValueError):
-        return None, f"{path} is not valid JSON; fix it or move it aside, nothing was written"
+        return {}, invalid_json
     if not isinstance(conf, dict) or not isinstance(conf.get(lookup_key, {}), dict):
-        return None, f"{path} is not valid JSON; fix it or move it aside, nothing was written"
+        return {}, invalid_json
     return conf, ""
 
 
-def _mcp_entry_changed(conf: dict) -> bool:
-    map_entry = {"command": "where-are-we", "args": list(_MCP_ARGS)}
-    return conf.get("mcpServers", {}).get("where-are-we") != map_entry
+def _object_at(conf: JsonObject, section_name: str) -> JsonObject:
+    existing = conf.get(section_name)
+    if isinstance(existing, dict):
+        return existing
+    created: JsonObject = {}
+    conf[section_name] = created
+    return created
 
 
-def _write_mcp_conf(path: str, conf: dict, boundary: str) -> str:
+def _list_at(conf: JsonObject, section_name: str) -> list[JsonValue]:
+    existing = conf.get(section_name)
+    if isinstance(existing, list):
+        return existing
+    created: list[JsonValue] = []
+    conf[section_name] = created
+    return created
+
+
+def _mcp_entry() -> JsonObject:
+    return {"command": "where-are-we", "args": list(_MCP_ARGS)}
+
+
+def _mcp_entry_changed(conf: JsonObject) -> bool:
+    servers = conf.get("mcpServers", {})
+    installed = servers.get("where-are-we") if isinstance(servers, dict) else None
+    return installed != _mcp_entry()
+
+
+def _write_mcp_conf(path: str, conf: JsonObject, boundary: str) -> str:
     invalid = _symlink_refusal(path, boundary)
     if invalid:
         return invalid
-    conf.setdefault("mcpServers", {})["where-are-we"] = {
-        "command": "where-are-we", "args": list(_MCP_ARGS)}
+    _object_at(conf, "mcpServers")["where-are-we"] = _mcp_entry()
     return _write_file(path, json.dumps(conf, indent=2, ensure_ascii=False))
 
 
@@ -128,7 +151,7 @@ def home_refusal(kind: str) -> str:
     return ""
 
 
-def targets(repo: str, kind: str, home: str | None = None) -> dict:
+def targets(repo: str, kind: str, home: str | None = None) -> dict[str, str]:
     if kind == "agent":
         kind = "claude"
     if home is None:
@@ -153,7 +176,7 @@ def targets(repo: str, kind: str, home: str | None = None) -> dict:
 def paths(repo: str, kind: str, home: str | None = None) -> list[str]:
     if kind == "agent":
         kind = "claude"
-    collected = []
+    collected: list[str] = []
     if kind in ("cursor", "codex", "gemini"):
         wawe_dir = os.path.join(repo, ".wawe")
         if not os.path.exists(os.path.join(wawe_dir, "framework_map.md")):
@@ -167,7 +190,7 @@ def _install_git(repo: str, text_line: str) -> str:
     hooks_dir = os.path.join(repo, ".git", "hooks")
     if not os.path.isdir(hooks_dir):
         return f"{hooks_dir} does not exist -- is {repo} a git repository?"
-    pending = []
+    pending: list[tuple[str, str, str]] = []
     for symbol_name, path in targets(repo, "git").items():
         body_text = ""
         if os.path.exists(path):
@@ -186,7 +209,7 @@ def _install_git(repo: str, text_line: str) -> str:
         pending.append((symbol_name, path, body_text))
     if not pending:
         return "already installed"
-    written = []
+    written: list[str] = []
     for symbol_name, path, body_text in pending:
         err = _write_file(path, body_text)
         if err:
@@ -197,14 +220,22 @@ def _install_git(repo: str, text_line: str) -> str:
     return "installed: " + ", ".join(written)
 
 
+def _runs_where_are_we(element: JsonValue) -> bool:
+    if not isinstance(element, dict):
+        return False
+    commands = element.get("hooks", [])
+    return isinstance(commands, list) and any(
+        isinstance(heading, dict) and "where-are-we" in str(heading.get("command", ""))
+        for heading in commands)
+
+
 def _install_claude(text_line: str, home: str) -> str:
     settings = targets("", "claude", home)["settings"]
     conf, error = _load_json_conf(settings, "hooks")
     if error:
         return error
-    entry_list = conf.setdefault("hooks", {}).setdefault("SessionStart", [])
-    if any("where-are-we" in heading.get("command", "")
-           for element in entry_list for heading in element.get("hooks", [])):
+    entry_list = _list_at(_object_at(conf, "hooks"), "SessionStart")
+    if any(_runs_where_are_we(element) for element in entry_list):
         return f"already installed in {settings}"
     entry_list.append({"hooks": [{"type": "command", "command": text_line}]})
     invalid = _symlink_refusal(settings, home)

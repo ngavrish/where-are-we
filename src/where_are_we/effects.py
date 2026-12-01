@@ -2,6 +2,7 @@
 import argparse
 import json
 import re
+from collections.abc import Iterable
 
 SCHEMA = "where-are-we-effects/1"
 
@@ -104,7 +105,7 @@ BUILD = "build"
 UNKNOWN = "unknown"
 
 
-def worst(classes) -> str:
+def worst(classes: Iterable[str]) -> str:
     matches = [candidate for candidate in classes if candidate in ORDER]
     return max(matches, key=ORDER.index) if matches else ORDER[0]
 
@@ -118,9 +119,9 @@ def option_strings(parser: argparse.ArgumentParser) -> list[str]:
     return sorted(collected)
 
 
-def flags_in(argv, known) -> list[str]:
+def flags_in(argv: Iterable[str], known: Iterable[str]) -> list[str]:
     known = list(known)
-    collected = []
+    collected: list[str] = []
     for arg in argv:
         if arg == "--":
             break
@@ -136,7 +137,7 @@ def flags_in(argv, known) -> list[str]:
     return collected
 
 
-def classify(argv, known=None) -> tuple[str, list[tuple[str, str]]]:
+def classify(argv: Iterable[str], known: Iterable[str] | None = None) -> tuple[str, list[tuple[str, str]]]:
     flags = flags_in(argv, known if known is not None else sorted(EFFECTS))
     reasons = [(file_path, EFFECTS.get(file_path, UNKNOWN)) for file_path in flags]
     if not any(file_entry in NO_MAP_BUILD for file_entry in flags):
@@ -144,7 +145,7 @@ def classify(argv, known=None) -> tuple[str, list[tuple[str, str]]]:
     return worst(candidate for _f, candidate in reasons), reasons
 
 
-def table() -> dict:
+def table() -> dict[str, str | dict[str, str] | list[str]]:
     return {"schema": SCHEMA, "flags": dict(sorted(EFFECTS.items())),
             "order": list(ORDER), "notes": dict(NOTES)}
 

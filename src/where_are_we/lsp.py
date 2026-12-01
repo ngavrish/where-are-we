@@ -6,9 +6,14 @@ import os
 import pathlib
 import re
 import sys
+from typing import TYPE_CHECKING, BinaryIO
 from urllib.parse import unquote, urlparse
 
 from where_are_we import mapper
+from where_are_we.model import SURVIVABLE_FAILURES
+
+if TYPE_CHECKING:
+    from where_are_we.model import JsonObject, JsonValue
 
 _IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _HIT = re.compile(r"^- `(?P<name>.+)` \u2014 (?P<where>.+)$")
@@ -33,37 +38,50 @@ def _identifier_at(text_line: str, character: int) -> str:
     return ""
 
 
-def _split_where(where: str):
+def _object_or_empty(json_value: JsonValue) -> JsonObject:
+    if isinstance(json_value, dict):
+        return json_value
+    return {}
+
+
+def _integer_or_zero(json_value: JsonValue) -> int:
+    if isinstance(json_value, int):
+        return json_value
+    return 0
+
+
+def _split_where(where: str) -> tuple[str, int] | None:
     path, sep, text_line = where.rpartition(":")
     if not sep or not text_line.isdigit():
         return None
     return path, int(text_line)
 
 
-def _location(path: str, text_line: int, repo: str) -> dict:
+def _location(path: str, text_line: int, repo: str) -> JsonObject:
     abspath = os.path.abspath(os.path.join(repo, path))
-    pos = {"line": max(text_line - 1, 0), "character": 0}
+    pos: JsonObject = {"line": max(text_line - 1, 0), "character": 0}
     uri = pathlib.Path(abspath).as_uri()
     return {"uri": uri, "range": {"start": pos, "end": pos}}
 
 
-def _definition(mapper_mod, map_path: str, repo: str, request_params: dict) -> list:
-    text_doc = request_params.get("textDocument") or {}
-    position = request_params.get("position") or {}
-    path = _uri_to_path(text_doc.get("uri", ""))
+def _definition(map_path: str, repo: str, request_params: JsonObject) -> list[JsonValue]:
+    text_doc = _object_or_empty(request_params.get("textDocument"))
+    position = _object_or_empty(request_params.get("position"))
+    document_uri = text_doc.get("uri", "")
+    path = _uri_to_path(document_uri if isinstance(document_uri, str) else "")
     try:
         with open(path, encoding="utf-8", errors="replace") as handle:
             lines = handle.read().splitlines()
     except OSError:
         return []
-    line_no = position.get("line", 0)
+    line_no = _integer_or_zero(position.get("line", 0))
     if not (0 <= line_no < len(lines)):
         return []
-    character = _identifier_at(lines[line_no], position.get("character", 0))
+    character = _identifier_at(lines[line_no], _integer_or_zero(position.get("character", 0)))
     if not character:
         return []
-    hits = mapper_mod.definitions_for(map_path, [character.lower()])
-    locations = []
+    hits = mapper.definitions_for(map_path, [character.lower()])
+    locations: list[JsonValue] = []
     for matched in hits:
         matches = _HIT.match(matched)
         if not matches:
@@ -74,17 +92,19 @@ def _definition(mapper_mod, map_path: str, repo: str, request_params: dict) -> l
     return locations
 
 
-def _workspace_symbols(json_path: str, repo: str, request_params: dict) -> list:
+def _workspace_symbols(json_path: str, repo: str, request_params: JsonObject) -> list[JsonValue]:
     query = str(request_params.get("query") or "").lower()
     try:
         with open(json_path, encoding="utf-8") as handle:
-            defs = (json.load(handle) or {}).get("definitions") or {}
+            payload: JsonValue = json.load(handle)
     except (OSError, ValueError):
         return []
+    defs = _object_or_empty(_object_or_empty(payload).get("definitions"))
     names = sorted(number for number in defs if query in number.lower())
-    collected = []
+    collected: list[JsonValue] = []
     for symbol_name in names[:100]:
-        split = _split_where(defs[symbol_name])
+        where = defs[symbol_name]
+        split = _split_where(where) if isinstance(where, str) else None
         if not split:
             continue
         collected.append({"name": symbol_name, "kind": 12,
@@ -92,8 +112,8 @@ def _workspace_symbols(json_path: str, repo: str, request_params: dict) -> list:
     return collected
 
 
-def _read_message(stream) -> dict | None:
-    headers: dict = {}
+def _read_message(stream: BinaryIO) -> JsonValue:
+    headers: dict[bytes, bytes] = {}
     while True:
         text_line = stream.readline()
         if not text_line:
@@ -114,24 +134,31 @@ def _read_message(stream) -> dict | None:
     if len(body_text) < length:
         return None
     try:
-        return json.loads(body_text.decode("utf-8"))
+        message: JsonValue = json.loads(body_text.decode("utf-8"))
     except ValueError:
         return None
+    return message
 
 
-def _write_message(json_object: dict) -> None:
+def _write_message(json_object: JsonObject) -> None:
     body_text = json.dumps(json_object).encode("utf-8")
     sys.stdout.buffer.write(b"Content-Length: %d\r\n\r\n%s" % (len(body_text), body_text))
     sys.stdout.buffer.flush()
 
 
-def _reply_error(code: int, message: str, ident) -> None:
+def _reply_error(code: int, message: str, ident: JsonValue) -> None:
     _write_message({"jsonrpc": "2.0", "id": ident,
                     "error": {"code": code, "message": message}})
 
 
-def _dispatch(mapper, map_path: str, json_path: str, repo: str,
-              method, *, ident, request_params) -> bool | None:
+def _object_params(request_params: JsonValue) -> JsonObject:
+    if not isinstance(request_params, dict):
+        raise _BadParams("params must be an object")
+    return request_params
+
+
+def _dispatch(map_path: str, json_path: str, repo: str,
+              method: JsonValue, *, ident: JsonValue, request_params: JsonValue) -> bool | None:
     if method == "initialize":
         _write_message({"jsonrpc": "2.0", "id": ident, "result": {
             "capabilities": {"definitionProvider": True,
@@ -140,13 +167,11 @@ def _dispatch(mapper, map_path: str, json_path: str, repo: str,
         return None
     if method == "initialized":
         return None
-    if method in ("textDocument/definition", "workspace/symbol") and not isinstance(request_params, dict):
-        raise _BadParams("params must be an object")
     if method == "textDocument/definition":
-        outcome = _definition(mapper, map_path, repo, request_params)
+        outcome = _definition(map_path, repo, _object_params(request_params))
         _write_message({"jsonrpc": "2.0", "id": ident, "result": outcome})
     elif method == "workspace/symbol":
-        outcome = _workspace_symbols(json_path, repo, request_params)
+        outcome = _workspace_symbols(json_path, repo, _object_params(request_params))
         _write_message({"jsonrpc": "2.0", "id": ident, "result": outcome})
     elif method == "shutdown":
         _write_message({"jsonrpc": "2.0", "id": ident, "result": None})
@@ -177,14 +202,14 @@ def serve(out_dir: str, repo: str) -> int:
             if params_section is None:
                 params_section = {}
             try:
-                if _dispatch(mapper, map_path, json_path, repo, method,
+                if _dispatch(map_path, json_path, repo, method,
                              ident=ident, request_params=params_section):
                     return 0
             except _BadParams as exc:
                 _reply_error(_ERR_INVALID_PARAMS, str(exc), ident)
             except BrokenPipeError:
                 raise
-            except Exception as exc:  # noqa: BLE001 - keep serving the pipe
+            except SURVIVABLE_FAILURES as exc:
                 _reply_error(_ERR_INTERNAL, str(exc), ident)
     except BrokenPipeError:
         devnull = os.open(os.devnull, os.O_WRONLY)

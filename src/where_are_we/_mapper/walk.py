@@ -9,6 +9,7 @@ import re
 import stat
 import subprocess
 import tomllib
+from collections.abc import Callable, Iterable, Iterator, Sequence
 
 from where_are_we._mapper import state
 from where_are_we._mapper.state import (
@@ -19,7 +20,14 @@ from where_are_we._mapper.state import (
     _WALK_CACHE,
     TRUNCATED,
 )
-
+from where_are_we.model import (
+    FileHashEntry,
+    JsonObject,
+    JsonValue,
+    MapDocument,
+    ParseCacheDocument,
+    ParseCacheEntry,
+)
 
 SKIP_DIRS = {".git", ".venv", "node_modules", "__pycache__", ".runs"}
 
@@ -79,8 +87,8 @@ def _stage_atomic(path: str, content: str) -> str:
     return scratch
 
 
-def _discard(tmps) -> None:
-    for scratch in tmps:
+def _discard(scratch_paths: Iterable[str]) -> None:
+    for scratch in scratch_paths:
         with contextlib.suppress(OSError):
             os.remove(scratch)
 
@@ -94,8 +102,8 @@ def _write_atomic(path: str, content: str) -> None:
         raise
 
 
-def _write_atomic_group(pairs) -> None:
-    staged = []
+def _write_atomic_group(pairs: Iterable[tuple[str, str]]) -> None:
+    staged: list[tuple[str, str]] = []
     try:
         for path, content in pairs:
             staged.append((_stage_atomic(path, content), path))
@@ -111,7 +119,7 @@ def _write_atomic_group(pairs) -> None:
 
 
 CACHE_KINDS = frozenset((
-    "call_graph", "complexity", "exports_py", "func_edges_3", "hooks",
+    "call_graph", "complexity", "exports_py", "func_edges_4", "hooks",
     "module_doc", "public_api", "py_spans_2", "pytest_ast", "redactions",
     "step_texts", "symbols"))
 CACHE_KIND_PREFIXES = ("spans:", "ts:")
@@ -135,25 +143,56 @@ def _cache_path_out(out_dir: str, path: str) -> str:
     return os.path.normpath(os.path.join(out_dir, path))
 
 
+def _object_section(document: JsonObject, section_name: str) -> JsonObject:
+    section = document.get(section_name)
+    return section if isinstance(section, dict) else {}
+
+
+def _file_hash_entry(stored: JsonValue) -> FileHashEntry | None:
+    if not isinstance(stored, dict):
+        return None
+    mtime, size, ctime, sha = (stored.get("mtime"), stored.get("size"),
+                               stored.get("ctime"), stored.get("sha"))
+    if (isinstance(mtime, int) and isinstance(size, int)
+            and isinstance(ctime, int) and isinstance(sha, str)):
+        return {"mtime": mtime, "size": size, "ctime": ctime, "sha": sha}
+    return None
+
+
+def _parse_cache_entry(stored: JsonValue) -> ParseCacheEntry | None:
+    if not isinstance(stored, dict):
+        return None
+    sha = stored.get("sha")
+    if isinstance(sha, str) and "value" in stored:
+        return {"sha": sha, "value": stored["value"]}
+    return None
+
+
 def _load_parse_cache(out_dir: str) -> None:
     try:
         with open(os.path.join(out_dir, _PARSE_CACHE_FILE), encoding="utf-8") as handle:
-            document = json.load(handle)
-        hashes = {_cache_path_out(out_dir, entry_key): entry_value
-                  for entry_key, entry_value in (document.get("hashes") or {}).items()}
+            document = _object_or_empty(json.load(handle))
+        hashes: dict[str, FileHashEntry] = {}
+        for entry_key, stored_hash in _object_section(document, "hashes").items():
+            hash_entry = _file_hash_entry(stored_hash)
+            if hash_entry is not None:
+                hashes[_cache_path_out(out_dir, entry_key)] = hash_entry
         if (document.get("schema") != state.CACHE_SCHEMA
                 or document.get("version") != state.__version__):
             state.replace_parse_cache({})
             state.HASHES_AT_LOAD = hashes
             return
-        entry_list = {}
-        for entry_key, entry_value in (document.get("entries") or {}).items():
-            kind, _, path = entry_key.partition("\x1e")
-            entry_list[f"{kind}\x1e{_cache_path_out(out_dir, path)}"] = entry_value
-        for entry_key, sha in (document.get("empty") or {}).items():
-            kind, _, path = entry_key.partition("\x1e")
-            entry_list[f"{kind}\x1e{_cache_path_out(out_dir, path)}"] = \
-                {"sha": sha, "value": []}
+        entry_list: dict[str, ParseCacheEntry] = {}
+        for entry_key, stored_entry in _object_section(document, "entries").items():
+            cache_entry = _parse_cache_entry(stored_entry)
+            if cache_entry is not None:
+                kind, _, path = entry_key.partition("\x1e")
+                entry_list[f"{kind}\x1e{_cache_path_out(out_dir, path)}"] = cache_entry
+        for entry_key, sha in _object_section(document, "empty").items():
+            if isinstance(sha, str):
+                kind, _, path = entry_key.partition("\x1e")
+                entry_list[f"{kind}\x1e{_cache_path_out(out_dir, path)}"] = \
+                    {"sha": sha, "value": []}
         state.replace_parse_cache(entry_list)
         state.HASHES_AT_LOAD = hashes
         state.keep_hashes_over(hashes)
@@ -166,20 +205,22 @@ def _save_parse_cache(out_dir: str) -> None:
     if not os.path.isdir(out_dir):
         return
     try:
-        live, empty = {}, {}
-        for entry_key, entry_value in state.parse_cache().items():
+        live: dict[str, ParseCacheEntry] = {}
+        empty: dict[str, str] = {}
+        for entry_key, cache_entry in state.parse_cache().items():
             kind, _, path = entry_key.partition("\x1e")
             if not os.path.exists(path) or not _kind_is_live(entry_key):
                 continue
             short = f"{kind}\x1e{_cache_path_in(out_dir, path)}"
-            if entry_value.get("value") == []:
-                empty[short] = entry_value.get("sha")
+            if cache_entry["value"] == []:
+                empty[short] = cache_entry["sha"]
             else:
-                live[short] = entry_value
-        hashes = {_cache_path_in(out_dir, entry_key): entry_value
-                  for entry_key, entry_value in state.hash_cache().items() if os.path.exists(entry_key)}
-        document = {"schema": state.CACHE_SCHEMA, "version": state.__version__,
-               "entries": live, "empty": empty, "hashes": hashes}
+                live[short] = cache_entry
+        hashes = {_cache_path_in(out_dir, entry_key): hash_entry
+                  for entry_key, hash_entry in state.hash_cache().items() if os.path.exists(entry_key)}
+        document: ParseCacheDocument = {
+            "schema": state.CACHE_SCHEMA, "version": state.__version__,
+            "entries": live, "empty": empty, "hashes": hashes}
         _write_atomic(os.path.join(out_dir, _PARSE_CACHE_FILE), json.dumps(document))
     except OSError:
         pass
@@ -195,12 +236,10 @@ def content_hash(path: str) -> str | None:
         return None
     map_entry = state.hash_cache().get(path)
     trusted = state.PARSE_CACHE_READS or path in state.hashed_this_build()
-    if (trusted and map_entry is not None and map_entry.get("mtime") == stat_result.st_mtime_ns
-            and map_entry.get("size") == stat_result.st_size
-            and map_entry.get("ctime") == stat_result.st_ctime_ns):
-        sha_on_file = map_entry.get("sha")
-        if isinstance(sha_on_file, str):
-            return sha_on_file
+    if (trusted and map_entry is not None and map_entry["mtime"] == stat_result.st_mtime_ns
+            and map_entry["size"] == stat_result.st_size
+            and map_entry["ctime"] == stat_result.st_ctime_ns):
+        return map_entry["sha"]
     digest = hashlib.sha256()
     try:
         with open(path, "rb") as handle:
@@ -219,8 +258,8 @@ def content_hash(path: str) -> str | None:
     return sha
 
 
-def content_pairs(repo: str) -> list:
-    pairs = []
+def content_pairs(repo: str) -> list[tuple[str, str]]:
+    pairs: list[tuple[str, str]] = []
     for full in _indexable(repo):
         sha = content_hash(full)
         if sha is None:
@@ -234,7 +273,7 @@ def content_root(repo: str) -> str:
     return _root_of(content_pairs(repo))
 
 
-def _root_of(pairs) -> str:
+def _root_of(pairs: Sequence[tuple[str, str]]) -> str:
     digest = hashlib.sha256()
     for rel, sha in pairs:
         digest.update(rel.encode("utf-8", "surrogateescape"))
@@ -244,7 +283,7 @@ def _root_of(pairs) -> str:
     return digest.hexdigest()
 
 
-def _cached(path: str, kind: str, compute):
+def _cached(path: str, kind: str, compute: Callable[[], JsonValue]) -> JsonValue:
     if state.NO_CACHE:
         state.PARSE_COUNT += 1
         state.PARSED_FILES.add(path)
@@ -257,7 +296,7 @@ def _cached(path: str, kind: str, compute):
     lookup_key = f"{kind}\x1e{path}"
     if state.PARSE_CACHE_READS:
         map_entry = state.parse_cache().get(lookup_key)
-        if map_entry is not None and map_entry.get("sha") == sha:
+        if map_entry is not None and map_entry["sha"] == sha:
             return map_entry["value"]
     entry_value = compute()
     state.PARSE_COUNT += 1
@@ -266,19 +305,32 @@ def _cached(path: str, kind: str, compute):
     return entry_value
 
 
-def _config(repo: str) -> dict:
+def _config(repo: str) -> JsonObject:
     path = os.path.join(repo, ".wawe.toml")
     if not os.path.exists(path):
         return {}
     body_text = _slurp(path, 64 * 1024)
     try:
-        payload = tomllib.loads(body_text)
+        payload: JsonObject = tomllib.loads(body_text)
     except (tomllib.TOMLDecodeError, RecursionError):
         return {}
-    collected = payload.get("where-are-we") or payload.get("tool", {}).get("where-are-we") or payload
-    if isinstance(payload.get("synonyms"), dict) and "synonyms" not in collected:
-        collected = {**collected, "synonyms": payload["synonyms"]}
+    tool_table = payload.get("tool")
+    nested = tool_table.get("where-are-we") if isinstance(tool_table, dict) else None
+    collected = payload.get("where-are-we") or nested or payload
+    if not isinstance(collected, dict):
+        return {}
+    synonyms = payload.get("synonyms")
+    if isinstance(synonyms, dict) and "synonyms" not in collected:
+        collected = {**collected, "synonyms": synonyms}
     return collected
+
+
+def config_synonyms(repo: str) -> dict[str, list[str]]:
+    declared = _config(repo).get("synonyms")
+    if not isinstance(declared, dict):
+        return {}
+    return {term: [str(alias) for alias in aliases]
+            for term, aliases in declared.items() if isinstance(aliases, list)}
 
 
 _SECRET_SHAPES = re.compile(
@@ -341,14 +393,14 @@ _SECRET_KEYED_BARE_COLON = re.compile(
     + _BARE_VALUE + r"(?![ \t]*=)")
 
 
-def _redact_quoted(map_doc):
+def _redact_quoted(map_doc: re.Match[str]) -> str:
     body_text = map_doc.group(3)
     if not body_text or _NOT_A_SECRET.match(body_text):
         return map_doc.group(0)
     return f"{map_doc.group(1)}{map_doc.group(2)}[redacted]{map_doc.group(4)}"
 
 
-def _redact_bare(map_doc):
+def _redact_bare(map_doc: re.Match[str]) -> str:
     lookup_key, entry_value = map_doc.group(1), map_doc.group(2)
     if _NOT_A_SECRET.match(entry_value):
         return map_doc.group(0)
@@ -360,19 +412,23 @@ def _redact_bare(map_doc):
 _CONTIGUOUS_KEY = "lines"
 
 
-def redact(entry_value, *, contiguous: bool = False):
+def redact_text(entry_value: str) -> str:
+    collected = _PEM_BLOCK.sub("[redacted]", entry_value)
+    collected = _PEM_BEGIN.sub("[redacted]", collected)
+    collected = _PEM_END.sub("[redacted]", collected)
+    collected = _SECRET_SHAPES.sub("[redacted]", collected)
+    collected = _B64_BLOB.sub("[redacted]", collected)
+    collected = _SECRET_URL.sub(r"\1:[redacted]@", collected)
+    collected = _SECRET_KEYED_QUOTED.sub(_redact_quoted, collected)
+    collected = _SECRET_KEYED_BARE_EQ.sub(_redact_bare, collected)
+    return _SECRET_KEYED_BARE_COLON.sub(_redact_bare, collected)
+
+
+def redact(entry_value: JsonValue, *, contiguous: bool = False) -> JsonValue:
     if isinstance(entry_value, str):
-        collected = _PEM_BLOCK.sub("[redacted]", entry_value)
-        collected = _PEM_BEGIN.sub("[redacted]", collected)
-        collected = _PEM_END.sub("[redacted]", collected)
-        collected = _SECRET_SHAPES.sub("[redacted]", collected)
-        collected = _B64_BLOB.sub("[redacted]", collected)
-        collected = _SECRET_URL.sub(r"\1:[redacted]@", collected)
-        collected = _SECRET_KEYED_QUOTED.sub(_redact_quoted, collected)
-        collected = _SECRET_KEYED_BARE_EQ.sub(_redact_bare, collected)
-        return _SECRET_KEYED_BARE_COLON.sub(_redact_bare, collected)
+        return redact_text(entry_value)
     if isinstance(entry_value, list):
-        return _redact_lines(entry_value) if contiguous else [redact(value_item) for value_item in entry_value]
+        return _redact_json_lines(entry_value) if contiguous else [redact(value_item) for value_item in entry_value]
     if isinstance(entry_value, dict):
         return {entry_key: (value_item if entry_key == _CONTIGUOUS_KEY and state.LINES_REDACTED
                     else redact(value_item, contiguous=contiguous or entry_key == _CONTIGUOUS_KEY))
@@ -380,27 +436,43 @@ def redact(entry_value, *, contiguous: bool = False):
     return entry_value
 
 
-def _redact_lines(item_list: list) -> list:
-    collected, in_pem = [], False
+def redact_document(document: MapDocument) -> MapDocument:
+    as_json: JsonValue = json.loads(json.dumps(document))
+    redacted_document: MapDocument = json.loads(json.dumps(redact(as_json)))
+    return redacted_document
+
+
+def _redact_line(text_line: str, *, in_pem: bool) -> tuple[str, bool]:
+    if in_pem:
+        return "[redacted]", not _PEM_END.search(text_line)
+    if _PEM_BEGIN.search(text_line) and not _PEM_END.search(text_line):
+        return "[redacted]", True
+    return redact_text(text_line), False
+
+
+def redact_text_lines(item_list: Sequence[str]) -> list[str]:
+    collected: list[str] = []
+    in_pem = False
+    for list_item in item_list:
+        redacted_line, in_pem = _redact_line(list_item, in_pem=in_pem)
+        collected.append(redacted_line)
+    return collected
+
+
+def _redact_json_lines(item_list: list[JsonValue]) -> list[JsonValue]:
+    collected: list[JsonValue] = []
+    in_pem = False
     for list_item in item_list:
         if isinstance(list_item, str):
-            if in_pem:
-                collected.append("[redacted]")
-                if _PEM_END.search(list_item):
-                    in_pem = False
-                continue
-            if _PEM_BEGIN.search(list_item) and not _PEM_END.search(list_item):
-                in_pem = True
-                collected.append("[redacted]")
-                continue
-            collected.append(redact(list_item))
+            redacted_line, in_pem = _redact_line(list_item, in_pem=in_pem)
+            collected.append(redacted_line)
         else:
             collected.append(redact(list_item))
     return collected
 
 
-def _lines_matching(body_text, words, limit=4):
-    collected = []
+def _lines_matching(body_text: str, words: Iterable[str], limit: int = 4) -> list[str]:
+    collected: list[str] = []
     for text_line in body_text.splitlines():
         low = text_line.lower()
         if any(word in low for word in words):
@@ -450,11 +522,11 @@ def _slurp_source(path: str, limit: int = AST_LIMIT) -> tuple[str, bool]:
     return body_text, True
 
 
-def _ignores(root: str) -> list:
+def _ignores(root: str) -> list[str]:
     if root in _IGNORE_CACHE:
         return _IGNORE_CACHE[root]
-    pats: list = []
-    strict: list = []
+    pats: list[str] = []
+    strict: list[str] = []
     for symbol_name in (".wawe-ignore", ".gitignore"):
         file_path = os.path.join(root, symbol_name)
         if not os.path.exists(file_path):
@@ -508,7 +580,7 @@ def _unreadable(path: str, real_root: str) -> bool:
     return collected
 
 
-def _tree(root: str):
+def _tree(root: str) -> Iterator[tuple[str, list[str], list[str]]]:
     real_root = os.path.realpath(root)
     visited = 0
     tracked_files, tracked_dirs = _tracked(root)
@@ -534,7 +606,7 @@ def _tree(root: str):
             return
 
 
-def _ignored(rel: str, pats: list) -> bool:
+def _ignored(rel: str, pats: list[str]) -> bool:
     for path_item in pats:
         if path_item.startswith("/"):
             if fnmatch.fnmatch(rel, path_item[1:]) or fnmatch.fnmatch(rel, path_item[1:] + "/*"):
@@ -546,11 +618,11 @@ def _ignored(rel: str, pats: list) -> bool:
     return False
 
 
-def _tracked(root: str) -> tuple:
+def _tracked(root: str) -> tuple[frozenset[str], frozenset[str]]:
     if root in _TRACKED_CACHE:
         return _TRACKED_CACHE[root]
-    files: set = set()
-    dirs: set = set()
+    files: set[str] = set()
+    dirs: set[str] = set()
     try:
         collected = subprocess.run(["git", "-C", root, "ls-files", "-z"],
                              capture_output=True, timeout=30, check=False).stdout
@@ -571,7 +643,7 @@ def _tracked(root: str) -> tuple:
     return _TRACKED_CACHE[root]
 
 
-def _indexable(root: str):
+def _indexable(root: str) -> Iterator[str]:
     base_repo = os.getenv("AGENT_REPO", root)
     pats = _ignores(base_repo)
     strict = _IGNORE_CACHE.get(base_repo + "\x00strict") or []
@@ -579,7 +651,7 @@ def _indexable(root: str):
     keep_files, keep_dirs = (_tracked(base_repo) if overridable
                              else (frozenset(), frozenset()))
 
-    def _blocked(rel: str, tracked: frozenset) -> bool:
+    def _blocked(rel: str, tracked: frozenset[str]) -> bool:
         if not _ignored(rel, pats):
             return False
         if _ignored(rel, strict):
@@ -602,7 +674,7 @@ def _walk(root: str, want: str) -> list[str]:
     lookup_key = (root, want)
     if lookup_key in _WALK_CACHE:
         return _WALK_CACHE[lookup_key]
-    hits = []
+    hits: list[str] = []
     base_repo = os.getenv("AGENT_REPO", root)
     for full in _indexable(root):
         if not os.path.basename(full).endswith(want):
@@ -639,12 +711,12 @@ def fingerprint(repo: str) -> str:
 _fingerprint = fingerprint
 
 
-def _manifest(repo: str) -> dict:
+def _manifest(repo: str) -> JsonObject:
     path = os.path.join(repo, ".framework-map.json")
     if os.path.exists(path):
         try:
             with open(path, encoding="utf-8") as handle:
-                return json.load(handle) or {}
+                return _object_or_empty(json.load(handle))
         except (OSError, ValueError):
             return {}
     for symbol_name in ("README.md", "readme.md", "docs/README.md"):
@@ -655,10 +727,14 @@ def _manifest(repo: str) -> dict:
         match = re.search(r"```framework-map\s*(.+?)```", body_text, re.DOTALL)
         if match:
             try:
-                return json.loads(match.group(1)) or {}
+                return _object_or_empty(json.loads(match.group(1)))
             except ValueError:
                 return {}
     return {}
+
+
+def _object_or_empty(stored: JsonValue) -> JsonObject:
+    return stored if isinstance(stored, dict) else {}
 
 
 def _looks_like_suite(repo: str) -> bool:
@@ -678,13 +754,13 @@ def _looks_like_suite(repo: str) -> bool:
     return False
 
 
-def _product_roots() -> list:
+def _product_roots() -> list[str]:
     repo0 = os.getenv("AGENT_REPO", "/work")
-    stated = (_manifest(repo0).get("product_src") or [])
+    stated = _manifest(repo0).get("product_src") or []
     if isinstance(stated, str):
         stated = [stated]
-    if stated:
-        return [element for element in stated if element]
+    if stated and isinstance(stated, list):
+        return [element for element in stated if element and isinstance(element, str)]
     raw_text = os.getenv("PRODUCT_SRC", "")
     if raw_text.strip().lower() in ("none", "-", "off"):
         return []
@@ -693,7 +769,7 @@ def _product_roots() -> list:
     repo = os.getenv("AGENT_REPO", "/work")
     if not _looks_like_suite(repo):
         return []
-    collected = []
+    collected: list[str] = []
     for parent in (os.path.dirname(os.path.abspath(repo)), "/checkout"):
         if not os.path.isdir(parent):
             continue

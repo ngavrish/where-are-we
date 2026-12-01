@@ -41,6 +41,7 @@ from where_are_we._mapper.walk import (
     content_root,
     fingerprint,
     redact,
+    redact_document,
 )
 from where_are_we.ask import (
     ask,
@@ -51,6 +52,12 @@ from where_are_we.ask import (
     more,
     rank_lines,
     spans_for,
+)
+from where_are_we.model import (
+    FileHashEntry,
+    LinesByFile,
+    ParseCacheEntry,
+    SpansByName,
 )
 
 __version__ = state.__version__
@@ -70,7 +77,7 @@ _STATE_NAMES = frozenset((
 _CLI_NAMES = frozenset(("init_manifest", "install_hook", "main", "propose_docs"))
 
 
-def _cli():
+def _cli() -> types.ModuleType:
     return importlib.import_module("where_are_we.cli")
 
 
@@ -126,6 +133,7 @@ __all__ = [
     "rank_lines",
     "record_span",
     "redact",
+    "redact_document",
     "section_costs",
     "spans_for",
     "spans_index",
@@ -139,34 +147,34 @@ HASHES_GONE: list[str]
 HASHES_MOVED: list[str]
 HASH_COUNT: int
 INDEXED: dict[str, int]
-LINES: dict[str, list[object]]
+LINES: LinesByFile
 PARSED_FILES: set[str]
 PARSE_COUNT: int
 POINTER_MAX: int
-SPANS: dict[str, list[object]]
+SPANS: SpansByName
 TRUNCATED: list[str]
 _FILE_CACHE: dict[str, str]
-_HASH_CACHE: dict[str, object]
-_IGNORE_CACHE: dict[str, list[object]]
-_PARSE_CACHE: dict[str, object]
-_WALK_CACHE: dict[tuple[object, ...], list[object]]
+_HASH_CACHE: dict[str, FileHashEntry]
+_IGNORE_CACHE: dict[str, list[str]]
+_PARSE_CACHE: dict[str, ParseCacheEntry]
+_WALK_CACHE: dict[tuple[str, str], list[str]]
 
 class _Facade(types.ModuleType):
 
-    def __getattr__(self, symbol_name):
+    def __getattr__(self, symbol_name: str) -> object:
         if symbol_name in _STATE_NAMES:
             return getattr(state, symbol_name)
         if symbol_name in _CLI_NAMES:
             return getattr(_cli(), symbol_name)
         raise AttributeError(f"module {__name__!r} has no attribute {symbol_name!r}")
 
-    def __setattr__(self, entry_name, entry_value):
+    def __setattr__(self, entry_name: str, entry_value: object) -> None:
         if entry_name in _STATE_NAMES:
             setattr(state, entry_name, entry_value)
         else:
             super().__setattr__(entry_name, entry_value)
 
-    def __dir__(self):
+    def __dir__(self) -> list[str]:
         return sorted(set(super().__dir__()) | _STATE_NAMES | _CLI_NAMES)
 
 

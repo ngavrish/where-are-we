@@ -2,13 +2,15 @@
 import os
 import re
 
+from where_are_we._mapper.extract.context import Ctx
 from where_are_we._mapper.walk import _lines_matching, _slurp
+from where_are_we.model import Extracted
 
 
-def build_systems(ctx) -> dict:
+def build_systems(ctx: Ctx) -> Extracted:
     code_files = ctx.code_files
     repo = ctx.repo
-    build_systems = {}
+    build_systems: dict[str, list[str]] = {}
     for rel in code_files:
         base_name = os.path.basename(rel)
         body_text = _slurp(os.path.join(repo, rel))
@@ -33,10 +35,10 @@ def build_systems(ctx) -> dict:
     return {"build_systems": build_systems}
 
 
-def observability_config(ctx) -> dict:
+def observability_config(ctx: Ctx) -> Extracted:
     code_files = ctx.code_files
     repo = ctx.repo
-    obs_config = {}
+    obs_config: dict[str, list[str]] = {}
     for rel in code_files:
         low = rel.lower()
         body_text = _slurp(os.path.join(repo, rel))
@@ -56,10 +58,10 @@ def observability_config(ctx) -> dict:
     return {"obs_config": obs_config}
 
 
-def logging_config(ctx) -> dict:
+def logging_config(ctx: Ctx) -> Extracted:
     code_files = ctx.code_files
     repo = ctx.repo
-    logging_config = {}
+    logging_config: dict[str, list[str]] = {}
     for rel in code_files:
         low = rel.lower()
         if not any(entry_key in low for entry_key in ("logging", "log4j", "logback", "serilog", "nlog")):
@@ -71,10 +73,10 @@ def logging_config(ctx) -> dict:
     return {"logging_config": logging_config}
 
 
-def time_assumptions(ctx) -> dict:
+def time_assumptions(ctx: Ctx) -> Extracted:
     code_files = ctx.code_files
     repo = ctx.repo
-    time_assumptions: dict[str, list] = {}
+    time_assumptions: dict[str, list[str]] = {}
     for rel in code_files:
         body_text = _slurp(os.path.join(repo, rel))
         if not body_text:
@@ -86,10 +88,10 @@ def time_assumptions(ctx) -> dict:
     return {"time_assumptions": time_assumptions}
 
 
-def sdks(ctx) -> dict:
+def sdks(ctx: Ctx) -> Extracted:
     code_files = ctx.code_files
     repo = ctx.repo
-    sdks: dict[str, list] = {}
+    sdks: dict[str, list[str]] = {}
     SDK_HINTS = {
         "aws": r"\bboto3|aws-sdk|AWS\.|amazonaws", "gcp": r"google\.cloud|googleapis",
         "azure": r"azure\.\w+|Azure\.", "stripe": r"\bstripe\b",

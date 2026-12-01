@@ -1,5 +1,9 @@
-from collections.abc import Sequence
+import subprocess
+from collections.abc import Callable, Sequence
 from typing import NotRequired, TypedDict
+
+SURVIVABLE_FAILURES = (ArithmeticError, AssertionError, AttributeError, EOFError, ImportError, LookupError,
+                       OSError, RuntimeError, subprocess.SubprocessError, TypeError, ValueError)
 
 type JsonValue = str | int | float | bool | list[JsonValue] | dict[str, JsonValue] | None
 type JsonObject = dict[str, JsonValue]
@@ -55,9 +59,25 @@ class FeatureLink(TypedDict):
     page_objects: list[str]
 
 
+class PublicApi(TypedDict):
+    api: list[str]
+    defs: list[tuple[str, str]]
+    spans: list[tuple[str, int, int | None, str]]
+
+
 class SymbolsEntry(TypedDict):
     constants: list[str]
     functions: list[str]
+
+
+class SuiteFileDetails(TypedDict, total=False):
+    tests: list[str]
+    keywords: list[str]
+    step_glue: list[str]
+
+
+type SuiteFile = list[str] | SuiteFileDetails
+type SuitesByRunner = dict[str, dict[str, SuiteFile]]
 
 
 class HookInfo(TypedDict):
@@ -69,6 +89,18 @@ class ScenarioRuns(TypedDict):
     runs: int
     avg_s: int
     failed: int
+
+
+class ScenarioTally(TypedDict):
+    runs: int
+    total_s: float
+    failed: int
+
+
+class PytestAst(TypedDict):
+    cases: list[str]
+    fixs: list[str]
+    markers: list[str]
 
 
 class SlowStep(TypedDict):
@@ -192,6 +224,8 @@ class Frontend(TypedDict):
     components: list[str]
     stores: list[str]
     hooks: list[str]
+    angular: NotRequired[list[str]]
+    storybook: NotRequired[list[str]]
 
 
 class ContractDetails(TypedDict):
@@ -235,7 +269,7 @@ class Counts(TypedDict):
     scenarios: int
 
 
-class MapDocument(TypedDict):
+class MapDocument(TypedDict, total=False):
     schema: str
     repo: str
     content_root: str
@@ -257,7 +291,7 @@ class MapDocument(TypedDict):
     product: Product
     locators: LinesByFile
     timings: LinesByFile
-    behave_config: LinesByFile
+    behave_config: TextByName
     coverage_docs: dict[str, CoverageDoc]
     env_setup: dict[str, EnvSetup]
     backend: Backend
@@ -300,11 +334,11 @@ class MapDocument(TypedDict):
     markers: list[str]
     js_tests: LinesByFile
     test_config: LinesByFile
-    other_suites: CasesByRunner
+    other_suites: SuitesByRunner
     contracts: LinesByFile
     contract_details: ContractDetails
     languages: CountByName
-    entry: dict[str, list[JsonValue]]
+    entry: dict[str, list[str] | list[StringPair]]
     exports: LinesByFile
     routes_served: list[str]
     models: LinesByFile
@@ -349,7 +383,7 @@ class MapDocument(TypedDict):
     transactions: LinesByFile
     logging_config: LinesByFile
     templates: LinesByFile
-    license_headers: TextByName
+    license_headers: CountByName
     locked: LinesByFile
     status_codes: LinesByFile
     outbound: LinesByFile
@@ -388,6 +422,71 @@ class MapDocument(TypedDict):
     counts: Counts
     fingerprint: NotRequired[str]
     also: NotRequired[dict[str, "MapDocument"]]
+    lines: NotRequired[LinesByFile]
+
+
+class SourceDocument(TypedDict, total=False):
+    files: list[str]
+    lines: LinesByFile
+    repo: str
+    content_root: str
+    spans: SpansByName
+
+
+class ImportRef(TypedDict):
+    module: str
+    level: int
+
+
+class AliasRef(TypedDict):
+    qualified: str
+    level: int
+    module: str
+
+
+class ClassFacts(TypedDict):
+    bases: list[list[str]]
+    methods: list[str]
+
+
+class PythonFileFacts(TypedDict):
+    defs: list[str]
+    calls: LinesByFile
+    names: LinesByFile
+    imports: dict[str, ImportRef]
+    mods: dict[str, dict[str, list[AliasRef]]]
+    refrom: dict[str, list[ImportRef]]
+    aliases: dict[str, AliasRef]
+    recv: dict[str, LinesByFile]
+    made: dict[str, LinesByFile]
+    classes: dict[str, ClassFacts]
+    owner: TextByName
+    at: dict[str, CountByName]
+
+
+class Extracted(TypedDict, total=False):
+    data_flow: dict[str, DataFlowEntry]
+    coverage_by_file: TextByName
+    deprecations: LinesByFile
+    api_versions: set[str]
+    build_systems: LinesByFile
+    stores: LinesByFile
+    obs_config: LinesByFile
+    perf_suites: LinesByFile
+    factories: LinesByFile
+    db_constraints: LinesByFile
+    generated: TextByName
+    types_declared: LinesByFile
+    client_policies: LinesByFile
+    transactions: LinesByFile
+    logging_config: LinesByFile
+    license_headers: CountByName
+    status_codes: LinesByFile
+    outbound: LinesByFile
+    time_assumptions: LinesByFile
+    complexity: list[str]
+    clones: LinesByFile
+    sdks: LinesByFile
 
 
 class IndexDocument(TypedDict, total=False):
@@ -447,3 +546,173 @@ class SessionSummary(TypedDict):
     reads: int
     first_map_call_turn: int | None
     orientation_turns: int
+
+
+class Chunk(TypedDict):
+    source: str
+    path: str
+    title: str
+    text: str
+
+
+class ScoredChunk(Chunk):
+    score: float
+
+
+class SpecMap(TypedDict):
+    roots: list[str]
+    depth: int
+    tickets: dict[str, JsonValue]
+    links: dict[str, list[str]]
+    not_fetched: list[str]
+    invalid_roots: list[str]
+
+
+class QueryDocument(TypedDict, total=False):
+    files: list[str]
+    lines: LinesByFile
+    repo: str
+    content_root: str
+    spans: SpansByName
+    definitions: TextByName
+    indexed: CountByName
+    call_graph: LinesByFile
+    call_graph_files: LinesByFile
+    xrefs: list[XrefRow]
+
+
+class EvalLoss(TypedDict):
+    budget: int
+    words: str
+    recall: float
+    missing: int
+    reference_rows: int
+    rows_that_fit: int
+    rows_over_budget: int
+
+
+class EvalBudget(TypedDict):
+    budget: int
+    questions: int
+    first_answer_recall: float
+    pooled_recall: float
+    top5_recall: float
+    recall_with_handles: float | None
+    rows_over_budget: int
+    rows_over_budget_by_question: CountByName
+    mean_bytes: float
+    max_more_calls: int | None
+    chains_cut_short: int | None
+
+
+class EvalReport(TypedDict):
+    map: str
+    tool: str
+    seed: int
+    pool: int
+    pool_by_kind: CountByName
+    questions: int
+    questions_by_kind: CountByName
+    skipped_no_rows: int
+    handles: bool
+    budgets: list[EvalBudget]
+    losses: list[EvalLoss]
+
+
+class GraphRow(TypedDict):
+    language: str
+    sites: int
+    resolved: int
+    ambiguous: int
+    edges: int
+    marked: int
+    resolution_rate: float
+    ambiguous_share: float
+
+
+class GraphComparison(TypedDict):
+    language: str
+    regex: GraphRow
+    tree_sitter: GraphRow
+    delta_sites: int
+    delta_resolved: int
+    delta_resolution_rate: float
+
+
+class GraphTreeSitter(TypedDict, total=False):
+    skipped: str
+    languages: list[GraphComparison]
+
+
+class GraphReport(TypedDict):
+    map: str
+    repo: str
+    has_call_graph_stats: bool
+    languages: list[GraphRow]
+    tree_sitter: GraphTreeSitter
+
+
+class AgentQuestion(TypedDict):
+    kind: str
+    key: str
+    question: str
+    expected: list[str]
+
+
+class AgentOutcome(TypedDict):
+    answer: str
+    correct: bool
+    tokens_in: int
+    tokens_out: int
+    tool_calls: int
+
+
+class AgentRow(TypedDict):
+    answer: str
+    correct: bool
+    tokens_in: int
+    tokens_out: int
+    tool_calls: int
+    arm: str
+    kind: str
+    key: str
+    question: str
+    expected: list[str]
+
+
+class ArmSummary(TypedDict):
+    arm: str
+    questions: int
+    correct: int
+    accuracy: float
+    tokens_in: int
+    tokens_out: int
+    tool_calls: int
+
+
+class SectionCost(TypedDict):
+    section: str
+    rows: int
+    bytes: int
+    text: str
+    file: NotRequired[str]
+    tokens: NotRequired[int]
+
+
+class FileCost(TypedDict):
+    file: str
+    bytes: int
+    header_bytes: int
+    sections: list[SectionCost]
+
+
+class MeasuredFile(TypedDict):
+    file: str
+    bytes: int
+    header_bytes: int
+    section_bytes: int
+    sections: int
+    counted: int
+
+
+type TokenCounter = tuple[str, Callable[[str], int]]

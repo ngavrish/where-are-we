@@ -4,10 +4,135 @@ import os
 import re
 import shlex
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from typing import TypedDict
 
 from where_are_we import source
 from where_are_we._mapper import rank as _rank_graph
+from where_are_we.model import (
+    CasesByRunner,
+    MapDocument,
+    Span,
+    SuitesByRunner,
+    XrefRow,
+)
+
+type FileSymbol = tuple[str, str]
+type Visit = tuple[int, XrefRow | None, FileSymbol | None]
+type Visited = dict[FileSymbol, Visit]
+type Step = tuple[str, str, str, int]
+type ScenarioHit = tuple[str, str, int, str]
+type Hop = tuple[str, str, XrefRow, str, str]
+type Definitions = dict[tuple[str, int], tuple[str, str, int | None]]
+type DefinitionsByFile = dict[str, list[tuple[int, str, str, int | None]]]
+type ReachedScenario = tuple[str, str, int, str, str]
+type UnreachedRow = tuple[str, int, str, str, float | None]
+
+
+class AffectedOutcome(TypedDict):
+    files: list[str]
+    depth: int
+    scenarios: list[ScenarioHit]
+    features: list[str]
+    routes: list[str]
+    pages: list[str]
+    steps: list[Step]
+    pytest: list[str]
+    unreachable: list[str]
+    uncalled: list[str]
+    rate: str
+    total_scenarios: int
+    unbound: int
+    no_edges: bool
+
+
+class PathOutcome(TypedDict):
+    a: str
+    b: str
+    a_name: str
+    b_name: str
+    depth: int
+    root: str
+    hops: list[Hop]
+    nearest: list[tuple[str, str, int]]
+    reached: int
+    problem: str
+    same: bool
+
+
+class RangeOutcome(TypedDict):
+    name: str
+    asked: str
+    root: str
+    sites: list[tuple[Span, str]]
+    shortest: Span | None
+    text: list[str]
+    anchor: list[tuple[str, int, str | None]]
+    unknown: int
+    redacted: int
+    problem: str
+
+
+class DeadOutcome(TypedDict):
+    files: list[tuple[str, list[tuple[str, int]]]]
+    held: int
+    total: int
+    considered: int
+    limit: int
+    guessed: int
+    graph: bool
+    declared: int
+    suffixes: str
+
+
+class HotOutcome(TypedDict):
+    rows: list[tuple[float, str, int, str, float, int]]
+    held: int
+    limit: int
+    churned: int
+    capped: bool
+    skipped: int
+    suffixes: str
+    section: int
+
+
+class EntryCounts(TypedDict):
+    steps: int
+    pytest: int
+    runners: int
+
+
+class ReachesOutcome(TypedDict):
+    name: str
+    sites: list[tuple[str, int, int | None, str, list[str]]]
+    scenarios: list[ReachedScenario]
+    features: list[str]
+    routes: list[str]
+    pytest: list[tuple[str, str, int]]
+    steps: list[Step]
+    unbound: int
+    total_scenarios: int
+    map_steps: int
+    partial: list[str]
+    offside: bool
+    no_edges: bool
+
+
+class UnreachedOutcome(TypedDict):
+    limit: int
+    entry: EntryCounts
+    entries: int
+    product_files: int
+    suite: list[str]
+    suite_files: int
+    rate: str
+    skipped: int
+    crosses: bool
+    no_edges: bool
+    outside: list[str]
+    definitions: list[UnreachedRow]
+    unreached: int
+    total: int
 
 MAP_NAME = "framework_map.json"
 
@@ -31,15 +156,18 @@ NAME_ARGS = 200
 FILES_NAMED = 3
 
 
-def load(map_dir: str) -> dict:
+def load(map_dir: str) -> MapDocument:
     try:
         with open(os.path.join(map_dir, MAP_NAME), encoding="utf-8") as handle:
-            return json.load(handle) or {}
+            loaded: MapDocument = json.load(handle)
     except (OSError, ValueError):
         return {}
+    if isinstance(loaded, dict):
+        return loaded
+    return {}
 
 
-def changed_files(repo: str, ref: str = "HEAD") -> tuple:
+def changed_files(repo: str, ref: str = "HEAD") -> tuple[list[str], str]:
     if not repo:
         return [], "the map does not say which repository it was built from"
     if ref.startswith("-"):
@@ -57,7 +185,7 @@ def changed_files(repo: str, ref: str = "HEAD") -> tuple:
     return [text_line.strip() for text_line in done.stdout.splitlines() if text_line.strip()], ""
 
 
-def _subject_file(map_row: dict) -> str:
+def _subject_file(map_row: XrefRow) -> str:
     subject = str(map_row.get("subject") or "")
     if map_row.get("edge") == "calls":
         return subject.rpartition(":")[0]
@@ -72,23 +200,23 @@ def _plural(count: int, word: str) -> str:
     return f"{count} {word}" if count == 1 else f"{count} {word}s"
 
 
-def _climb(map_doc: dict, seeds, depth=None, *, upward: bool = True,
-           goal=None) -> dict:
-    index: dict = {}
+def _climb(map_doc: MapDocument, seeds: Iterable[FileSymbol], depth: int | None = None, *,
+           upward: bool = True, goal: set[FileSymbol] | None = None) -> Visited:
+    index: dict[str, list[XrefRow]] = {}
     for map_row in map_doc.get("xrefs") or ():
         if map_row.get("edge") != "calls":
             continue
-        object_section = map_row.get("object") if upward else str(map_row.get("subject") or "")
+        object_section = map_row["object"] if upward else str(map_row.get("subject") or "")
         index.setdefault(object_section, []).append(map_row)
 
-    visited: dict = {}
+    visited: Visited = {}
     for tree_node in seeds:
         visited.setdefault(tree_node, (0, None, None))
     frontier = sorted(visited)
     hop = 0
     while frontier and (depth is None or hop < depth):
         hop += 1
-        matches = []
+        matches: list[FileSymbol] = []
         for tree_node in frontier:
             for reached, map_row in _next_nodes(index, tree_node, upward=upward):
                 if reached in visited:
@@ -101,7 +229,8 @@ def _climb(map_doc: dict, seeds, depth=None, *, upward: bool = True,
     return visited
 
 
-def _next_nodes(index: dict, tree_node: tuple, *, upward: bool):
+def _next_nodes(index: dict[str, list[XrefRow]], tree_node: FileSymbol, *,
+                upward: bool) -> Iterator[tuple[FileSymbol, XrefRow]]:
     holder, symbol_name = tree_node
     if upward:
         for map_row in index.get(symbol_name, ()):
@@ -123,38 +252,42 @@ def _next_nodes(index: dict, tree_node: tuple, *, upward: bool):
             yield (target, str(map_row.get("object") or "")), map_row
 
 
-def affected(map_doc: dict, files, depth: int = DEFAULT_DEPTH) -> dict:
+def affected(map_doc: MapDocument, files: Iterable[str],
+             depth: int = DEFAULT_DEPTH) -> AffectedOutcome:
     wanted = [file_path for file_path in files if file_path]
     depth = max(1, min(int(depth), MAX_DEPTH))
     root = map_doc.get("repo") or ""
 
-    subjects, seeds = [], []
+    subjects: list[str] = []
+    seeds: list[FileSymbol] = []
     for map_row in map_doc.get("xrefs") or ():
         subject_file = _subject_file(map_row)
         subjects.append(subject_file)
         if map_row.get("edge") == "declares" and _rank_graph.matches(
                 subject_file, root, wanted):
-            seeds.append((subject_file, map_row.get("object")))
+            seeds.append((subject_file, map_row["object"]))
 
     visited = _climb(map_doc, seeds, depth)
     return _blocks_from(map_doc, root, wanted, depth, visited, subjects=set(subjects))
 
 
-def _declaration_sites(map_doc: dict) -> tuple:
-    step_at, func_at = {}, {}
+def _declaration_sites(
+        map_doc: MapDocument) -> tuple[dict[tuple[str, int], str], dict[tuple[str, str], int]]:
+    step_at: dict[tuple[str, int], str] = {}
+    func_at: dict[tuple[str, str], int] = {}
     for symbol_name, sites in (map_doc.get("spans") or {}).items():
         for site in sites or ():
-            where = (site.get("file"), site.get("start"))
+            where = (site["file"], site["start"])
             if site.get("kind") == "step":
                 step_at.setdefault(where, symbol_name)
             elif site.get("kind") == "function":
-                func_at.setdefault((site.get("file"), symbol_name), site.get("start"))
+                func_at.setdefault((site["file"], symbol_name), site["start"])
     return step_at, func_at
 
 
-def _routes_reached(map_doc: dict, reached_files: set) -> list:
+def _routes_reached(map_doc: MapDocument, reached_files: set[str]) -> list[str]:
     bases = {os.path.basename(file_path) for file_path in reached_files}
-    collected = []
+    collected: list[str] = []
     for route in map_doc.get("routes_served") or ():
         matched = _ROUTE_FILE.search(str(route))
         if matched and matched.group(1) in bases:
@@ -162,24 +295,25 @@ def _routes_reached(map_doc: dict, reached_files: set) -> list:
     return collected
 
 
-def _steps_reached(map_doc: dict, root: str, visited: dict) -> tuple:
+def _steps_reached(map_doc: MapDocument, root: str,
+                   visited: Visited) -> tuple[list[Step], dict[str, Step]]:
     step_at, func_at = _declaration_sites(map_doc)
-    by_site: dict = {}
-    for (holder, symbol_name), matches in visited.items():
-        hop = matches[0]
+    by_site: dict[tuple[str, int], list[tuple[tuple[int, int, str], int]]] = {}
+    for (holder, symbol_name), visit in visited.items():
+        hop = visit[0]
         start = func_at.get((holder, symbol_name))
-        if step_at.get((holder, start)) is None:
+        if start is None or (holder, start) not in step_at:
             continue
         by_site.setdefault((holder, start), []).append(
             ((1 if " " in symbol_name else 0, len(symbol_name), symbol_name), hop))
-    steps = []
+    steps: list[Step] = []
     for (holder, start), matches in by_site.items():
         steps.append((step_at[(holder, start)],
                       _rank_graph.relative(holder, root),
                       min(matches)[0][2], min(hop for _rank, hop in matches)))
     steps.sort()
 
-    by_phrase: dict = {}
+    by_phrase: dict[str, Step] = {}
     for phrase, holder, symbol_name, hop in sorted(steps, key=lambda string_item: (string_item[3], *string_item[:3])):
         lookup_key = _normalise(phrase)[:PHRASE_HEAD]
         if lookup_key:
@@ -187,8 +321,8 @@ def _steps_reached(map_doc: dict, root: str, visited: dict) -> tuple:
     return steps, by_phrase
 
 
-def _blocks_from(map_doc: dict, root: str, wanted: list, depth: int, visited: dict,
-                 *, subjects: set) -> dict:
+def _blocks_from(map_doc: MapDocument, root: str, wanted: list[str], depth: int,
+                 visited: Visited, *, subjects: set[str]) -> AffectedOutcome:
     steps, by_phrase = _steps_reached(map_doc, root, visited)
     reached_files = {holder for holder, _name in visited}
 
@@ -200,7 +334,7 @@ def _blocks_from(map_doc: dict, root: str, wanted: list, depth: int, visited: di
     relative = {_rank_graph.relative(file_path, root) for file_path in reached_files}
     pages = sorted(path_item for path_item in (map_doc.get("page_objects") or ()) if path_item in relative)
 
-    cases = []
+    cases: list[str] = []
     for rel, names in sorted((map_doc.get("pytest_tests") or {}).items()):
         for holder, symbol_name in visited:
             if _rank_graph.relative(holder, root) == rel and symbol_name in (names or ()):
@@ -211,7 +345,7 @@ def _blocks_from(map_doc: dict, root: str, wanted: list, depth: int, visited: di
         file_entry for file_entry in wanted
         if not any(_rank_graph.matches(string_item, root, [file_entry]) for string_item in subjects))
 
-    called = set()
+    called: set[str] = set()
     for map_row in map_doc.get("xrefs") or ():
         if map_row.get("edge") != "calls":
             continue
@@ -233,14 +367,16 @@ def _blocks_from(map_doc: dict, root: str, wanted: list, depth: int, visited: di
             "no_edges": edge_count(map_doc) == 0}
 
 
-def _scenarios(map_doc: dict, root: str, wanted: list, by_phrase: dict) -> tuple:
-    known = []
+def _scenarios(map_doc: MapDocument, root: str, wanted: list[str],
+               by_phrase: dict[str, Step]) -> tuple[list[ScenarioHit], int]:
+    known: list[str] = []
     for phrases in (map_doc.get("steps") or {}).values():
         for phrase in phrases or ():
             lookup_key = _normalise(phrase)[:PHRASE_HEAD]
             if lookup_key:
                 known.append(lookup_key)
-    map_rows, unbound = [], 0
+    map_rows: list[ScenarioHit] = []
+    unbound = 0
     for rel, map_entry in sorted((map_doc.get("features") or {}).items()):
         body_text = source.body_lines(map_doc, os.path.join(root, rel))
         itself = _rank_graph.matches(os.path.join(root, rel), root, wanted)
@@ -248,7 +384,7 @@ def _scenarios(map_doc: dict, root: str, wanted: list, by_phrase: dict) -> tuple
                        for string_item in (map_entry.get("scenarios") or ()))
         for index, (text_line, symbol_name) in enumerate(marks):
             end = marks[index + 1][0] - 1 if index + 1 < len(marks) else len(body_text)
-            hits = []
+            hits: list[tuple[int, int, str, str, str]] = []
             for offset, content in enumerate(body_text[text_line:end], text_line + 1):
                 step = _STEP_LINE.match(content)
                 if not step:
@@ -273,7 +409,7 @@ def _via(phrase: str, holder: str, func: str, hop: int) -> str:
     return f"via `{phrase}` in `{holder}:{func}`, {_plural(hop, 'hop')}"
 
 
-def _binds(known: list, body_text: list, text_line: int, end: int) -> bool:
+def _binds(known: list[str], body_text: list[str], text_line: int, end: int) -> bool:
     for content in body_text[text_line:end]:
         step = _STEP_LINE.match(content)
         if not step:
@@ -284,9 +420,9 @@ def _binds(known: list, body_text: list, text_line: int, end: int) -> bool:
     return False
 
 
-def edge_count(map_doc: dict) -> int:
+def edge_count(map_doc: MapDocument) -> int:
     stats = map_doc.get("call_graph_stats") or {}
-    return sum(int((map_row or {}).get("edges") or 0) for map_row in stats.values())
+    return sum(int(stats_row.get("edges") or 0) for stats_row in stats.values())
 
 
 NO_EDGES = (" There are no call graph edges in this map, so every walk here "
@@ -294,7 +430,7 @@ NO_EDGES = (" There are no call graph edges in this map, so every walk here "
             "tests.")
 
 
-def summary(outcome: dict, limit: int) -> str:
+def summary(outcome: AffectedOutcome, limit: int) -> str:
     files = outcome["files"]
     named = ", ".join(files) if len(files) <= FILES_NAMED else _plural(len(files), "file")
     heading = (f"Affected by a change to {named}: {len(outcome['scenarios'])} of "
@@ -337,7 +473,7 @@ HEADS = {symbol_name: heading for symbol_name, heading, _pct in BLOCKS}
 FORMATS = ("behave", "pytest")
 
 
-def selectors(outcome: dict, fmt: str) -> list:
+def selectors(outcome: AffectedOutcome, fmt: str) -> list[str]:
     if fmt == "behave":
         return _behave_lines(outcome) if outcome["scenarios"] else []
     if fmt == "pytest":
@@ -345,30 +481,32 @@ def selectors(outcome: dict, fmt: str) -> list:
     return []
 
 
-def _scenario_lines(outcome: dict) -> list:
+def _scenario_lines(outcome: AffectedOutcome) -> list[str]:
     return [f"- `{rel}:{text_line}` {symbol_name}, {why}"
             for rel, symbol_name, text_line, why in outcome["scenarios"]]
 
 
-def _route_lines(outcome: dict) -> list:
+def _route_lines(outcome: AffectedOutcome) -> list[str]:
     return [f"- {route}" for route in outcome["routes"]]
 
 
-def _pytest_block_lines(outcome: dict) -> list:
+def _pytest_block_lines(outcome: AffectedOutcome) -> list[str]:
     return outcome["pytest"] or [
         "no pytest case in this map is reached by a change to these files"]
 
 
-_CODE_SPAN_BLOCKS = ("features", "pages", "unreachable")
+def block_lines(outcome: AffectedOutcome, block: str) -> list[str]:
+    if block == "features":
+        return [f"- `{rel}`" for rel in outcome["features"]]
+    if block == "pages":
+        return [f"- `{rel}`" for rel in outcome["pages"]]
+    if block == "unreachable":
+        return [f"- `{rel}`" for rel in outcome["unreachable"]]
+    handler = _BLOCK_LINES.get(block)
+    return handler(outcome) if handler else []
 
 
-def block_lines(outcome: dict, block: str) -> list:
-    if block in _CODE_SPAN_BLOCKS:
-        return [f"- `{rel}`" for rel in outcome[block]]
-    return _BLOCK_LINES.get(block, lambda _outcome: [])(outcome)
-
-
-def format_head(outcome: dict, block: str) -> str:
+def format_head(outcome: AffectedOutcome, block: str) -> str:
     if block == "pytest":
         return "## pytest node ids, one per line"
     if not outcome["scenarios"]:
@@ -383,13 +521,13 @@ def format_head(outcome: dict, block: str) -> str:
             "name are one selector and behave runs both")
 
 
-def _behave_lines(outcome: dict) -> list:
+def _behave_lines(outcome: AffectedOutcome) -> list[str]:
     if not outcome["scenarios"]:
         return [("nothing to run: no scenario in this map is reached by a "
                 "change to these files")]
     by_file = _behave_names(outcome)
     combined = _combined(outcome)
-    collected = []
+    collected: list[str] = []
     for names in by_file.values():
         if combined:
             collected.append("--name " + shlex.quote(_name_pattern(*names)))
@@ -398,7 +536,7 @@ def _behave_lines(outcome: dict) -> list:
     return collected
 
 
-_BLOCK_LINES: dict[str, Callable[[dict], list]] = {
+_BLOCK_LINES: dict[str, Callable[[AffectedOutcome], list[str]]] = {
     "scenarios": _scenario_lines,
     "routes": _route_lines,
     "behave": _behave_lines,
@@ -406,8 +544,8 @@ _BLOCK_LINES: dict[str, Callable[[dict], list]] = {
 }
 
 
-def _behave_names(outcome: dict) -> dict:
-    by_file: dict = {}
+def _behave_names(outcome: AffectedOutcome) -> dict[str, list[str]]:
+    by_file: dict[str, list[str]] = {}
     for rel, symbol_name, _line, _why in outcome["scenarios"]:
         names = by_file.setdefault(rel, [])
         if symbol_name not in names:
@@ -415,7 +553,7 @@ def _behave_names(outcome: dict) -> dict:
     return {rel: sorted(by_file[rel]) for rel in sorted(by_file)}
 
 
-def _combined(outcome: dict) -> bool:
+def _combined(outcome: AffectedOutcome) -> bool:
     return sum(len(names) for names in _behave_names(outcome).values()) > NAME_ARGS
 
 
@@ -427,7 +565,7 @@ def _name_pattern(*names: str) -> str:
 HOW_COUNTED = "## How this was counted"
 
 
-def _edge_files(map_row: dict) -> list:
+def _edge_files(map_row: XrefRow) -> list[str]:
     settled = map_row.get("file")
     if settled:
         return [settled]
@@ -441,8 +579,8 @@ def _file_named(path: str, root: str, hint: str) -> bool:
                            or os.path.basename(rel) == want)
 
 
-def _graph_nodes(map_doc: dict) -> dict:
-    collected: dict = {}
+def _graph_nodes(map_doc: MapDocument) -> dict[str, set[str]]:
+    collected: dict[str, set[str]] = {}
     for symbol_name, sites in (map_doc.get("spans") or {}).items():
         for site in sites or ():
             if site.get("file"):
@@ -462,7 +600,7 @@ def _graph_nodes(map_doc: dict) -> dict:
     return collected
 
 
-def _endpoint(map_doc: dict, root: str, spec: str) -> tuple:
+def _endpoint(map_doc: MapDocument, root: str, spec: str) -> tuple[list[FileSymbol], str, str]:
     content = (spec or "").strip()
     hint, sep, symbol_name = content.rpartition(":")
     if not sep:
@@ -487,14 +625,15 @@ def _endpoint(map_doc: dict, root: str, spec: str) -> tuple:
     return nodes, symbol_name, ""
 
 
-def path(map_doc: dict, first_item: str, block: str, depth: int = DEFAULT_DEPTH) -> dict:
+def path(map_doc: MapDocument, first_item: str, block: str,
+         depth: int = DEFAULT_DEPTH) -> PathOutcome:
     depth = max(1, min(int(depth), MAX_DEPTH))
     root = map_doc.get("repo") or ""
     starts, a_name, a_bad = _endpoint(map_doc, root, first_item)
     targets, b_name, b_bad = _endpoint(map_doc, root, block)
-    collected = {"a": first_item, "b": block, "a_name": a_name, "b_name": b_name, "depth": depth,
-           "root": root, "hops": [], "nearest": [], "reached": 0,
-           "problem": a_bad or b_bad, "same": False}
+    collected = PathOutcome(a=first_item, b=block, a_name=a_name, b_name=b_name, depth=depth,
+                            root=root, hops=[], nearest=[], reached=0,
+                            problem=a_bad or b_bad, same=False)
     if collected["problem"]:
         return collected
     goal = set(targets)
@@ -514,10 +653,12 @@ def path(map_doc: dict, first_item: str, block: str, depth: int = DEFAULT_DEPTH)
                                  visited[(file_path, number)][0]) for file_path, number in frontier)
         return collected
 
-    chain = []
+    chain: list[Hop] = []
     tree_node = matched
-    while visited[tree_node][2] is not None:
+    while True:
         _hop, map_row, parent = visited[tree_node]
+        if parent is None or map_row is None:
+            break
         chain.append((parent[0], parent[1], map_row, tree_node[0], tree_node[1]))
         tree_node = parent
     collected["hops"] = list(reversed(chain))
@@ -528,7 +669,7 @@ PATH_BLOCKS = (("path", 55), ("nearest", 25), ("counted", 20))
 PATH_NAMES = tuple(symbol_name for symbol_name, _pct in PATH_BLOCKS)
 
 
-def path_head(outcome: dict, block: str) -> str:
+def path_head(outcome: PathOutcome, block: str) -> str:
     if block == "path":
         return "## The chain, one hop per line, with how each edge was resolved"
     if block == "counted":
@@ -539,7 +680,7 @@ def path_head(outcome: dict, block: str) -> str:
     return f"## Where the walk stopped: the names it reached at hop {hop}"
 
 
-def path_summary(outcome: dict, limit: int) -> str:
+def path_summary(outcome: PathOutcome, limit: int) -> str:
     rule = "Only cross-file calls are in this graph."
     room = f"{limit} characters."
     if outcome["problem"]:
@@ -561,7 +702,8 @@ def path_summary(outcome: dict, limit: int) -> str:
             f"stopped is below. {rule} Depth {outcome['depth']}, {room}")
 
 
-def path_lines(outcome: dict, block: str) -> list:
+def path_lines(outcome: PathOutcome, block: str) -> list[str]:
+    map_rows: list[str]
     if block == "path":
         map_rows = []
         for index, (holder, symbol_name, map_row, target, callee) in enumerate(outcome["hops"],
@@ -611,7 +753,7 @@ def path_lines(outcome: dict, block: str) -> list:
     return []
 
 
-def _end_reason(map_doc: dict, site: dict) -> str:
+def _end_reason(map_doc: MapDocument, site: Span) -> str:
     file = site.get("file")
     starts = [string_item.get("start") or 0 for sites in (map_doc.get("spans") or {}).values()
               for string_item in sites or () if string_item.get("file") == file]
@@ -624,7 +766,7 @@ def _end_reason(map_doc: dict, site: dict) -> str:
             "read limit is not the reason")
 
 
-def symbol_range(map_doc: dict, symbol_name: str) -> dict:
+def symbol_range(map_doc: MapDocument, symbol_name: str) -> RangeOutcome:
     root = map_doc.get("repo") or ""
     spans = map_doc.get("spans") or {}
     wanted = (symbol_name or "").strip()
@@ -633,9 +775,9 @@ def symbol_range(map_doc: dict, symbol_name: str) -> dict:
         bare = wanted.rpartition(".")[2]
         if spans.get(bare):
             wanted, sites = bare, spans[bare]
-    collected = {"name": wanted, "asked": symbol_name, "root": root, "sites": [],
-           "shortest": None, "text": [], "anchor": [], "unknown": 0,
-           "redacted": 0, "problem": ""}
+    collected = RangeOutcome(name=wanted, asked=symbol_name, root=root, sites=[],
+                             shortest=None, text=[], anchor=[], unknown=0,
+                             redacted=0, problem="")
     if not wanted:
         collected["problem"] = "give me a name"
         return collected
@@ -648,14 +790,16 @@ def symbol_range(map_doc: dict, symbol_name: str) -> dict:
     collected["sites"] = [(site, "" if site.get("end") is not None
                      else _end_reason(map_doc, site)) for site in ordered]
     collected["unknown"] = sum(1 for site in ordered if site.get("end") is None)
-    measured = [text_s for text_s in ordered if text_s.get("end") is not None]
+    measured = [(measured_site, measured_end) for measured_site in ordered
+                if (measured_end := measured_site["end"]) is not None]
     if not measured:
         return collected
-    shortest = min(measured, key=lambda section: (section["end"] - section["start"],
-                                            str(section.get("file")), section["start"]))
+    shortest, end = min(measured, key=lambda candidate: (candidate[1] - candidate[0]["start"],
+                                                         str(candidate[0].get("file")),
+                                                         candidate[0]["start"]))
     collected["shortest"] = shortest
     body_text = source.body_lines(map_doc, shortest["file"])
-    start, end = shortest["start"], shortest["end"]
+    start = shortest["start"]
     collected["text"] = list(body_text[start - 1:end])
     after = body_text[end] if end < len(body_text) else None
     collected["anchor"] = [("start", start, body_text[start - 1] if start <= len(body_text)
@@ -671,21 +815,22 @@ RANGE_BLOCKS = (("sites", 20), ("text", 45), ("anchor", 20), ("counted", 15))
 RANGE_NAMES = tuple(symbol_name for symbol_name, _pct in RANGE_BLOCKS)
 
 
-def range_head(outcome: dict, block: str) -> str:
+def range_head(outcome: RangeOutcome, block: str) -> str:
     if block == "sites":
         return "## Every home of this name, as file:start-end kind"
     if block == "text":
-        site = outcome["shortest"] or {}
-        where = _rank_graph.relative(str(site.get("file")), outcome["root"])
+        shortest = outcome["shortest"]
+        where = _rank_graph.relative(str(shortest["file"] if shortest else None), outcome["root"])
         return (f"## The shortest of them whole: `{where}:"
-                f"{site.get('start')}-{site.get('end')}`")
+                f"{shortest['start'] if shortest else None}-"
+                f"{shortest['end'] if shortest else None}`")
     if block == "counted":
         return HOW_COUNTED
     return ("## The lines an editor anchors on: first, last, and the one "
             "after the last")
 
 
-def range_summary(outcome: dict, limit: int) -> str:
+def range_summary(outcome: RangeOutcome, limit: int) -> str:
     if outcome["problem"]:
         return f"{outcome['problem']}. {limit} characters."
     heading = (f"`{outcome['name']}` is declared in "
@@ -702,7 +847,8 @@ def range_summary(outcome: dict, limit: int) -> str:
     return heading
 
 
-def range_lines(outcome: dict, block: str) -> list:
+def range_lines(outcome: RangeOutcome, block: str) -> list[str]:
+    map_rows: list[str]
     if block == "sites":
         map_rows = []
         for site, reason in outcome["sites"]:
@@ -774,8 +920,8 @@ HOT_LIMIT = 40
 _CAPPED_LINES = 5
 
 
-def _called(map_doc: dict) -> set:
-    collected = set()
+def _called(map_doc: MapDocument) -> set[tuple[str, str]]:
+    collected: set[tuple[str, str]] = set()
     for map_row in map_doc.get("xrefs") or []:
         if map_row.get("edge") != "calls":
             continue
@@ -784,8 +930,8 @@ def _called(map_doc: dict) -> set:
     return collected
 
 
-def _call_suffixes(map_doc: dict) -> set:
-    collected = set()
+def _call_suffixes(map_doc: MapDocument) -> set[str]:
+    collected: set[str] = set()
     for map_row in map_doc.get("xrefs") or []:
         if map_row.get("edge") != "calls":
             continue
@@ -795,15 +941,15 @@ def _call_suffixes(map_doc: dict) -> set:
     return collected
 
 
-def _excluded_files(map_doc: dict, root: str) -> tuple:
-    bases = set()
+def _excluded_files(map_doc: MapDocument, root: str) -> tuple[set[str], int]:
+    bases: set[str] = set()
     for route in map_doc.get("routes_served") or ():
         matched = _ROUTE_FILE.search(str(route))
         if matched:
             bases.add(matched.group(1))
     scripts = {str(entry_key) for entry_key in (map_doc.get("entry_points") or {})}
-    by_base: dict = {}
-    collected = set()
+    by_base: dict[str, set[str]] = {}
+    collected: set[str] = set()
     for sites in (map_doc.get("spans") or {}).values():
         for site in sites or ():
             file = site.get("file")
@@ -818,7 +964,7 @@ def _excluded_files(map_doc: dict, root: str) -> tuple:
     return collected, sum(1 for files in by_base.values() if len(files) > 1)
 
 
-def _readable(symbol_name: str) -> tuple:
+def _readable(symbol_name: str) -> tuple[bool, int, str]:
     return (" " in symbol_name, -len(symbol_name), symbol_name)
 
 
@@ -828,7 +974,7 @@ def _entry_name(symbol_name: str) -> bool:
             or (bare.startswith("__") and bare.endswith("__")))
 
 
-def dead(map_doc: dict, limit: int = DEAD_LIMIT) -> dict:
+def dead(map_doc: MapDocument, limit: int = DEAD_LIMIT) -> DeadOutcome:
     root = map_doc.get("repo") or ""
     limit = max(1, int(limit))
     called = _called(map_doc)
@@ -838,7 +984,7 @@ def dead(map_doc: dict, limit: int = DEAD_LIMIT) -> dict:
              for symbol_name in names or ()}
 
     reachable = _call_suffixes(map_doc)
-    at_site: dict = {}
+    at_site: dict[tuple[str, int], list[str]] = {}
     for symbol_name, sites in (map_doc.get("spans") or {}).items():
         for site in sites or ():
             if site.get("kind") not in CALLABLE_KINDS or not site.get("file"):
@@ -848,7 +994,7 @@ def dead(map_doc: dict, limit: int = DEAD_LIMIT) -> dict:
             at_site.setdefault((site["file"], site.get("start") or 0),
                                []).append(symbol_name)
 
-    map_rows = []
+    map_rows: list[tuple[str, str, int]] = []
     for (file, start), names in at_site.items():
         if file in skip_files or step_at.get((file, start)) is not None:
             continue
@@ -860,29 +1006,30 @@ def dead(map_doc: dict, limit: int = DEAD_LIMIT) -> dict:
         map_rows.append((_rank_graph.relative(file, root),
                      min(names, key=_readable), start))
 
-    by_file: dict = {}
+    by_file: dict[str, list[tuple[str, int]]] = {}
     for rel, symbol_name, start in sorted(map_rows, key=lambda outcome: (outcome[0], outcome[2], outcome[1])):
         by_file.setdefault(rel, []).append((symbol_name, start))
     files = sorted(by_file.items())
-    return {"files": files[:limit], "held": len(files), "total": len(map_rows),
-            "considered": len(at_site), "limit": limit, "guessed": guessed,
-            "graph": bool(reachable), "declared": sum(
-                1 for sites in (map_doc.get("spans") or {}).values()
-                for site in sites or () if site.get("kind") in CALLABLE_KINDS),
-            "suffixes": ", ".join(sorted(reachable)) or "none"}
+    return DeadOutcome(
+        files=files[:limit], held=len(files), total=len(map_rows),
+        considered=len(at_site), limit=limit, guessed=guessed,
+        graph=bool(reachable), declared=sum(
+            1 for sites in (map_doc.get("spans") or {}).values()
+            for site in sites or () if site.get("kind") in CALLABLE_KINDS),
+        suffixes=", ".join(sorted(reachable)) or "none")
 
 
 DEAD_BLOCKS = (("dead", 70), ("counted", 30))
 DEAD_NAMES = tuple(symbol_name for symbol_name, _pct in DEAD_BLOCKS)
 
 
-def dead_head(_outcome: dict, block: str) -> str:
+def dead_head(_outcome: DeadOutcome, block: str) -> str:
     if block == "counted":
         return HOW_COUNTED
     return "## Definitions with no incoming call row, by file, in path order"
 
 
-def dead_summary(outcome: dict, limit: int) -> str:
+def dead_summary(outcome: DeadOutcome, limit: int) -> str:
     if not outcome["graph"]:
         return (f"No call graph in this map: not one `xrefs` calls row, so "
                 f"nothing here can be called dead. The map holds "
@@ -895,7 +1042,8 @@ def dead_summary(outcome: dict, limit: int) -> str:
             f"dead code. Top {outcome['limit']} files, {limit} characters.")
 
 
-def dead_lines(outcome: dict, block: str) -> list:
+def dead_lines(outcome: DeadOutcome, block: str) -> list[str]:
+    map_rows: list[str]
     if block == "counted":
         if not outcome["graph"]:
             return [("- a definition is called dead here when no `xrefs` "
@@ -942,7 +1090,7 @@ def dead_lines(outcome: dict, block: str) -> list:
             for rel, names in outcome["files"]]
 
 
-def hot(map_doc: dict, limit: int = HOT_LIMIT) -> dict:
+def hot(map_doc: MapDocument, limit: int = HOT_LIMIT) -> HotOutcome:
     root = map_doc.get("repo") or ""
     limit = max(1, int(limit))
     history = map_doc.get("git_history") or {}
@@ -951,7 +1099,8 @@ def hot(map_doc: dict, limit: int = HOT_LIMIT) -> dict:
     churn = ({rel: int(number or 0) for rel, number in counts.items()} if counts
              else {rel: len(entry_list or ()) for rel, entry_list in history.items()})
     reachable = _call_suffixes(map_doc)
-    map_rows, skipped = [], 0
+    map_rows: list[tuple[float, str, int, str, float, int]] = []
+    skipped = 0
     for map_entry in map_doc.get("rank") or ():
         rel = _rank_graph.relative(str(map_entry.get("file") or ""), root)
         if reachable and os.path.splitext(rel)[1].lower() not in reachable:
@@ -962,35 +1111,36 @@ def hot(map_doc: dict, limit: int = HOT_LIMIT) -> dict:
         map_rows.append((score * commits, rel, map_entry.get("line") or 0,
                      str(map_entry.get("name") or ""), score, commits))
     map_rows.sort(key=lambda outcome: (-outcome[0], outcome[1], outcome[2], outcome[3]))
-    return {"rows": map_rows[:limit], "held": len(map_rows), "limit": limit,
-            "churned": len(churn), "capped": capped, "skipped": skipped,
-            "suffixes": ", ".join(sorted(reachable)) or "none",
-            "section": len(history) or len(churn)}
+    return HotOutcome(rows=map_rows[:limit], held=len(map_rows), limit=limit,
+                      churned=len(churn), capped=capped, skipped=skipped,
+                      suffixes=", ".join(sorted(reachable)) or "none",
+                      section=len(history) or len(churn))
 
 
 HOT_BLOCKS = (("hot", 70), ("counted", 30))
 HOT_NAMES = tuple(symbol_name for symbol_name, _pct in HOT_BLOCKS)
 
 
-def hot_head(_outcome: dict, block: str) -> str:
+def hot_head(_outcome: HotOutcome, block: str) -> str:
     if block == "counted":
         return HOW_COUNTED
     return "## Rank score times commits, highest first"
 
 
-def hot_summary(outcome: dict, limit: int) -> str:
+def hot_summary(outcome: HotOutcome, limit: int) -> str:
     return (f"The top {len(outcome['rows'])} of {outcome['held']} ranked "
             f"definitions by rank score times commits, both numbers shown. "
             f"Churn covers the {_plural(outcome['churned'], 'busiest file')} "
             f"only, so anything outside them counts 1. {limit} characters.")
 
 
-def hot_lines(outcome: dict, block: str) -> list:
+def hot_lines(outcome: HotOutcome, block: str) -> list[str]:
     def count(number: int) -> str:
         if outcome["capped"] and number >= _CAPPED_LINES:
             return f"{number}+ commits"
         return f"{number} commit{'' if number == 1 else 's'}"
 
+    map_rows: list[str]
     if block == "counted":
         map_rows = [("- the score is the map's own `rank`, which holds the top "
                 f"{outcome['held'] + outcome['skipped']} definitions of this "
@@ -1044,42 +1194,35 @@ def _is_test_path(rel: str) -> bool:
     return any(here.startswith(dir_name) or f"/{dir_name}" in here for dir_name in _TEST_DIRS)
 
 
-_SUITE_LISTS = ("page_objects", "drivers", "behave_environment_files",
-                "api_tests")
-_SUITE_KEYED = ("features", "steps", "pytest_tests", "js_tests", "fixtures",
-                "perf_suites", "helpers")
-_SUITE_RUNNERS = ("other_suites", "more_suites")
-
-_TEST_LISTS = ("api_tests",)
-_TEST_KEYED = ("js_tests", "perf_suites")
-_TEST_RUNNERS = _SUITE_RUNNERS
-
-
-def _paths(map_doc: dict, lists: tuple, keyed: tuple, runners: tuple) -> set:
-    collected = set()
-    for lookup_key in lists:
-        collected.update(str(rel) for rel in (map_doc.get(lookup_key) or ()) if rel)
-    for lookup_key in keyed:
-        collected.update(str(rel) for rel in (map_doc.get(lookup_key) or {}) if rel)
-    for lookup_key in runners:
-        for group in (map_doc.get(lookup_key) or {}).values():
+def _paths(lists: Sequence[Iterable[str] | None], keyed: Sequence[Iterable[str] | None],
+           runners: Sequence[SuitesByRunner | CasesByRunner | None]) -> set[str]:
+    collected: set[str] = set()
+    for names in (*lists, *keyed):
+        collected.update(str(rel) for rel in (names or ()) if rel)
+    for runner in runners:
+        for group in (runner or {}).values():
             collected.update(str(rel) for rel in (group or {}) if rel)
     return collected
 
 
-def suite_files(map_doc: dict) -> set:
-    return _paths(map_doc, _SUITE_LISTS, _SUITE_KEYED, _SUITE_RUNNERS)
+def suite_files(map_doc: MapDocument) -> set[str]:
+    return _paths(
+        [map_doc.get("page_objects"), map_doc.get("drivers"),
+         map_doc.get("behave_environment_files"), map_doc.get("api_tests")],
+        [map_doc.get("features"), map_doc.get("steps"), map_doc.get("pytest_tests"),
+         map_doc.get("js_tests"), map_doc.get("fixtures"), map_doc.get("perf_suites"),
+         map_doc.get("helpers")],
+        [map_doc.get("other_suites"), map_doc.get("more_suites")])
 
 
-def resolution(map_doc: dict) -> tuple:
+def resolution(map_doc: MapDocument) -> tuple[int, int]:
     stats = map_doc.get("call_graph_stats") or {}
-    sites = sum(int((row_cells or {}).get("sites") or 0) for row_cells in stats.values())
-    resolved = sum(int((map_row or {}).get("resolved") or 0)
-                   for map_row in stats.values())
+    sites = sum(int(stats_row.get("sites") or 0) for stats_row in stats.values())
+    resolved = sum(int(stats_row.get("resolved") or 0) for stats_row in stats.values())
     return resolved, sites
 
 
-def _rate(map_doc: dict) -> str:
+def _rate(map_doc: MapDocument) -> str:
     resolved, sites = resolution(map_doc)
     if not sites:
         return "This map records no call graph statistics."
@@ -1087,7 +1230,7 @@ def _rate(map_doc: dict) -> str:
             f"({round(100 * resolved / sites)} percent).")
 
 
-def crosses_roots(map_doc: dict) -> bool:
+def crosses_roots(map_doc: MapDocument) -> bool:
     root = (map_doc.get("repo") or "").replace(os.sep, "/").rstrip("/")
     if not root:
         return True
@@ -1100,22 +1243,22 @@ def crosses_roots(map_doc: dict) -> bool:
     return False
 
 
-def _definitions(map_doc: dict, kinds=CALLABLE_KINDS) -> dict:
-    best: dict = {}
+def _definitions(map_doc: MapDocument, kinds: tuple[str, ...] = CALLABLE_KINDS) -> Definitions:
+    best: dict[tuple[str, int], tuple[tuple[int, int, str], str, str, int | None]] = {}
     for symbol_name, sites in (map_doc.get("spans") or {}).items():
         for site in sites or ():
-            kind = site.get("kind")
+            kind = site["kind"]
             if kind not in kinds:
                 continue
-            where = (site.get("file"), site.get("start"))
+            where = (site["file"], site["start"])
             order = (1 if " " in symbol_name else 0, len(symbol_name), symbol_name)
             if where not in best or order < best[where][0]:
                 best[where] = (order, symbol_name, kind, site.get("end"))
     return {where: (map_row[1], map_row[2], map_row[3]) for where, map_row in best.items()}
 
 
-def _by_file(defs: dict) -> dict:
-    collected: dict = {}
+def _by_file(defs: Definitions) -> DefinitionsByFile:
+    collected: DefinitionsByFile = {}
     for (holder, start), (symbol_name, kind, end) in defs.items():
         collected.setdefault(holder, []).append((start, symbol_name, kind, end))
     for map_rows in collected.values():
@@ -1123,16 +1266,18 @@ def _by_file(defs: dict) -> dict:
     return collected
 
 
-def _members(map_doc: dict, defs: dict, by_file: dict, holder: str, symbol_name: str,
-             *, start, end) -> tuple:
-    members, dotted = set(), f"{symbol_name}."
+def _members(map_doc: MapDocument, defs: Definitions, by_file: DefinitionsByFile,
+             holder: str, symbol_name: str, *, start: int,
+             end: int | None) -> tuple[list[str], bool]:
+    members: set[str] = set()
+    dotted = f"{symbol_name}."
     for spelled, sites in (map_doc.get("spans") or {}).items():
         if not spelled.startswith(dotted):
             continue
         for site in sites or ():
             if site.get("file") != holder:
                 continue
-            start_section = defs.get((holder, site.get("start")))
+            start_section = defs.get((holder, site["start"]))
             members.add(start_section[0] if start_section else spelled)
     if end:
         for text_line, member, _kind, _end in by_file.get(holder, ()):
@@ -1141,8 +1286,8 @@ def _members(map_doc: dict, defs: dict, by_file: dict, holder: str, symbol_name:
     return sorted(members), bool(end or members)
 
 
-def _chain(visited: dict, root: str, tree_node) -> str:
-    collected = []
+def _chain(visited: Visited, root: str, tree_node: FileSymbol | None) -> str:
+    collected: list[str] = []
     while tree_node is not None and len(collected) <= len(visited):
         holder, symbol_name = tree_node
         collected.append(f"`{_rank_graph.relative(holder, root)}:{symbol_name}`")
@@ -1150,15 +1295,16 @@ def _chain(visited: dict, root: str, tree_node) -> str:
     return " -> ".join(collected)
 
 
-def _pytest_at(map_doc: dict, root: str) -> dict:
-    collected = {}
+def _pytest_at(map_doc: MapDocument, root: str) -> dict[FileSymbol, str]:
+    collected: dict[FileSymbol, str] = {}
     for rel, names in (map_doc.get("pytest_tests") or {}).items():
         for symbol_name in names or ():
             collected[(os.path.join(root, rel) if root else rel, symbol_name)] = rel
     return collected
 
 
-def entry_points(map_doc: dict, defs: dict | None = None) -> tuple:
+def entry_points(map_doc: MapDocument,
+                 defs: Definitions | None = None) -> tuple[list[FileSymbol], EntryCounts]:
     root = map_doc.get("repo") or ""
     defs = _definitions(map_doc) if defs is None else defs
     step_at, _func_at = _declaration_sites(map_doc)
@@ -1166,13 +1312,14 @@ def entry_points(map_doc: dict, defs: dict | None = None) -> tuple:
                    for (holder, start), (symbol_name, kind, _end) in defs.items()
                    if kind == "function" and (holder, start) in step_at)
     cases = sorted(_pytest_at(map_doc, root))
-    others = _paths(map_doc, _TEST_LISTS, _TEST_KEYED, _TEST_RUNNERS)
+    others = _paths([map_doc.get("api_tests")],
+                    [map_doc.get("js_tests"), map_doc.get("perf_suites")],
+                    [map_doc.get("other_suites"), map_doc.get("more_suites")])
     runner = sorted((holder, entry_name) for (holder, _start), (entry_name, _k, _e)
                     in defs.items()
                     if _rank_graph.relative(holder, root) in others)
     nodes = sorted(set(steps) | set(cases) | set(runner))
-    return nodes, {"steps": len(steps), "pytest": len(cases),
-                   "runners": len(runner)}
+    return nodes, EntryCounts(steps=len(steps), pytest=len(cases), runners=len(runner))
 
 
 REACHES_BLOCKS = (
@@ -1187,14 +1334,17 @@ REACHES_NAMES = tuple(symbol_name for symbol_name, _head, _pct in REACHES_BLOCKS
 REACHES_HEADS = {symbol_name: heading for symbol_name, heading, _pct in REACHES_BLOCKS}
 
 
-def reaches(map_doc: dict, symbol_name: str) -> dict:
+def reaches(map_doc: MapDocument, symbol_name: str) -> ReachesOutcome:
     root = map_doc.get("repo") or ""
     defs = _definitions(map_doc)
     by_file = _by_file(defs)
 
-    sites, seeds, seen_at, partial = [], set(), set(), []
+    sites: list[tuple[str, int, int | None, str, list[str]]] = []
+    seeds: set[FileSymbol] = set()
+    seen_at: set[tuple[str, int]] = set()
+    partial: list[str] = []
     for site in ((map_doc.get("spans") or {}).get(symbol_name) or ()):
-        holder, start = site.get("file"), site.get("start")
+        holder, start = site["file"], site["start"]
         if (holder, start) in seen_at:
             continue
         seen_at.add((holder, start))
@@ -1204,7 +1354,7 @@ def reaches(map_doc: dict, symbol_name: str) -> dict:
         chosen = defs.get((holder, start))
         if chosen:
             seeds.add((holder, chosen[0]))
-        members: list = []
+        members: list[str] = []
         if kind == "class":
             members, extent = _members(map_doc, defs, by_file, holder, symbol_name, start=start,
                                        end=site.get("end"))
@@ -1215,18 +1365,19 @@ def reaches(map_doc: dict, symbol_name: str) -> dict:
         sites.append((rel, start, site.get("end"), kind, members))
     sites.sort()
 
-    walked = _climb(map_doc, sorted(seeds), None) if seeds else {}
+    walked: Visited = _climb(map_doc, sorted(seeds), None) if seeds else {}
     steps, by_phrase = _steps_reached(map_doc, root, walked)
     map_rows, unbound = _scenarios(map_doc, root, [], by_phrase)
 
     nodes = {(_rank_graph.relative(holder, root), func): (holder, func)
              for holder, func in walked}
-    chains = {}
+    chains: dict[str, str] = {}
     for phrase, holder, func, hop in by_phrase.values():
         tree_node = nodes.get((holder, func))
         if tree_node is not None:
             chains[_via(phrase, holder, func, hop)] = _chain(walked, root, tree_node)
-    scenarios, told = [], set()
+    scenarios: list[ReachedScenario] = []
+    told: set[str] = set()
     for rel, scenario, text_line, why in map_rows:
         chain = "" if rel in told else chains.get(why, "")
         told.add(rel)
@@ -1239,18 +1390,19 @@ def reaches(map_doc: dict, symbol_name: str) -> dict:
     total = sum(len(file_path.get("scenarios") or ())
                 for file_path in (map_doc.get("features") or {}).values())
     step_at, _func_at = _declaration_sites(map_doc)
-    return {"name": symbol_name, "sites": sites, "scenarios": scenarios,
-            "features": sorted({map_row[0] for map_row in scenarios}),
-            "routes": _routes_reached(map_doc, {file_entry for file_entry, _n in walked}),
-            "pytest": cases, "steps": steps, "unbound": unbound,
-            "total_scenarios": total, "map_steps": len(step_at),
-            "partial": sorted(set(partial)),
-            "offside": bool(sites) and not crosses_roots(map_doc) and all(
-                os.path.isabs(rel) for rel, _s, _e, _k, _m in sites),
-            "no_edges": edge_count(map_doc) == 0}
+    return ReachesOutcome(
+        name=symbol_name, sites=sites, scenarios=scenarios,
+        features=sorted({map_row[0] for map_row in scenarios}),
+        routes=_routes_reached(map_doc, {file_entry for file_entry, _n in walked}),
+        pytest=cases, steps=steps, unbound=unbound,
+        total_scenarios=total, map_steps=len(step_at),
+        partial=sorted(set(partial)),
+        offside=bool(sites) and not crosses_roots(map_doc) and all(
+            os.path.isabs(rel) for rel, _s, _e, _k, _m in sites),
+        no_edges=edge_count(map_doc) == 0)
 
 
-def reaches_summary(outcome: dict, limit: int) -> str:
+def reaches_summary(outcome: ReachesOutcome, limit: int) -> str:
     symbol_name = outcome["name"]
     if not outcome["sites"]:
         return (f"no declaration of {symbol_name!r} in the map, so nothing here "
@@ -1285,17 +1437,18 @@ def reaches_summary(outcome: dict, limit: int) -> str:
     return heading
 
 
-def reaches_lines(outcome: dict, block: str) -> list:
+def reaches_lines(outcome: ReachesOutcome, block: str) -> list[str]:
+    collected: list[str]
     if block == "sites":
         collected = []
         for rel, start, end, kind, members in outcome["sites"]:
-            text_line = f"- `{rel}:{start}-{end or '?'}` {kind}"
+            site_line = f"- `{rel}:{start}-{end or '?'}` {kind}"
             if kind == "class":
-                text_line += (", " + _plural(len(members), "member") + " walked"
+                site_line += (", " + _plural(len(members), "member") + " walked"
                          + (": " + ", ".join(members) if members else
                             " (its extent is unknown and `spans` names none "
                             "of them)"))
-            collected.append(text_line)
+            collected.append(site_line)
         return collected
     if block == "scenarios":
         collected = []
@@ -1324,7 +1477,7 @@ UNREACHED_HEADS = {symbol_name: heading for symbol_name, heading, _pct in UNREAC
 UNREACHED_LIMIT = 200
 
 
-def unreached(map_doc: dict, limit: int = UNREACHED_LIMIT) -> dict:
+def unreached(map_doc: MapDocument, limit: int = UNREACHED_LIMIT) -> UnreachedOutcome:
     root = map_doc.get("repo") or ""
     limit = max(1, int(limit))
     defs = _definitions(map_doc)
@@ -1338,21 +1491,24 @@ def unreached(map_doc: dict, limit: int = UNREACHED_LIMIT) -> dict:
     product = {rel for rel in (_rank_graph.relative(holder, root)
                                for holder, _start in defs)
                if rel not in suite}
-    base = {"limit": limit, "entry": counts, "entries": len(seeds),
-            "product_files": len(product), "suite": sorted(suite),
-            "suite_files": len(suite), "rate": _rate(map_doc), "skipped": 0,
-            "crosses": crosses_roots(map_doc),
-            "no_edges": edge_count(map_doc) == 0,
-            "outside": sorted(rel for rel in product if os.path.isabs(rel))}
+    outcome = UnreachedOutcome(
+        limit=limit, entry=counts, entries=len(seeds),
+        product_files=len(product), suite=sorted(suite),
+        suite_files=len(suite), rate=_rate(map_doc), skipped=0,
+        crosses=crosses_roots(map_doc),
+        no_edges=edge_count(map_doc) == 0,
+        outside=sorted(rel for rel in product if os.path.isabs(rel)),
+        definitions=[], unreached=0, total=0)
     if not seeds:
-        return dict(base, definitions=[], unreached=0, total=0)
+        return outcome
 
-    scores: dict = {}
-    for map_row in map_doc.get("rank") or ():
-        scores.setdefault((map_row.get("file"), map_row.get("name")),
-                          map_row.get("score"))
+    scores: dict[tuple[str, str], float] = {}
+    for rank_row in map_doc.get("rank") or ():
+        scores.setdefault((rank_row["file"], rank_row["name"]), rank_row["score"])
 
-    map_rows, total, skipped = [], 0, 0
+    map_rows: list[UnreachedRow] = []
+    total = 0
+    skipped = 0
     for (holder, start), (symbol_name, kind, end) in defs.items():
         rel = _rank_graph.relative(holder, root)
         if rel in suite:
@@ -1370,20 +1526,23 @@ def unreached(map_doc: dict, limit: int = UNREACHED_LIMIT) -> dict:
             continue
         map_rows.append((rel, start, symbol_name, kind, scores.get((holder, symbol_name))))
 
-    def order(map_row):
+    def order(map_row: UnreachedRow) -> tuple[float, int, str]:
         score = map_row[4]
         return (-(score if score is not None else -1.0), map_row[1], map_row[2])
 
-    best: dict = {}
+    best: dict[str, float] = {}
     for map_row in map_rows:
         keep = order(map_row)[0]
         best[map_row[0]] = min(best.get(map_row[0], keep), keep)
     map_rows.sort(key=lambda map_row: (best[map_row[0]], map_row[0], *order(map_row)))
-    return dict(base, definitions=map_rows[:limit], unreached=len(map_rows),
-                total=total, skipped=skipped)
+    outcome["definitions"] = map_rows[:limit]
+    outcome["unreached"] = len(map_rows)
+    outcome["total"] = total
+    outcome["skipped"] = skipped
+    return outcome
 
 
-def unreached_summary(outcome: dict) -> str:
+def unreached_summary(outcome: UnreachedOutcome) -> str:
     gap = ("" if outcome["crosses"] or not outcome["outside"] else
            " No calls row names a file outside the repository root, so this "
            "walk never crosses into the product checked out beside the suite"
@@ -1406,7 +1565,8 @@ def unreached_summary(outcome: dict) -> str:
               "than one nothing tests." + gap)
 
 
-def unreached_lines(outcome: dict, block: str) -> list:
+def unreached_lines(outcome: UnreachedOutcome, block: str) -> list[str]:
+    skipped: list[str]
     if block == "definitions":
         skipped = []
         for rel, text_line, symbol_name, kind, score in outcome["definitions"]:

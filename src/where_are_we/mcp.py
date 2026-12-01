@@ -4,6 +4,12 @@ from __future__ import annotations
 import json
 import os
 import sys
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
+
+    from where_are_we.model import JsonObject, JsonValue
 
 from where_are_we import __version__, graph, mapper
 from where_are_we.ask import (
@@ -34,10 +40,11 @@ from where_are_we.ask import (
     unreached_answer,
 )
 from where_are_we.graph import UNREACHED_LIMIT
+from where_are_we.model import SURVIVABLE_FAILURES
 
 PROTOCOL = "2024-11-05"
 
-TOOLS = [
+TOOLS: list[JsonValue] = [
     {
         "name": "ask",
         "description": (
@@ -469,29 +476,32 @@ class _BadParams(Exception):
     ...
 
 
-def _reply(outcome: dict, ident) -> None:
+def _reply(outcome: JsonObject, ident: JsonValue) -> None:
     sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": ident,
                                  "result": outcome}) + "\n")
     sys.stdout.flush()
 
 
-def _reply_error(code: int, message: str, ident) -> None:
+def _reply_error(code: int, message: str, ident: JsonValue) -> None:
     sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": ident,
                                  "error": {"code": code,
                                            "message": message}}) + "\n")
     sys.stdout.flush()
 
 
-def _is_str_or_str_list(entry_value) -> bool:
-    if isinstance(entry_value, str):
-        return True
-    if isinstance(entry_value, (list, tuple)):
-        return all(isinstance(element, str) for element in entry_value)
-    return False
+def _text_argument(arguments: JsonObject, field: str) -> str | list[str] | None:
+    entry_value = arguments.get(field)
+    if entry_value is None or isinstance(entry_value, str):
+        return entry_value
+    if isinstance(entry_value, list):
+        texts = [element for element in entry_value if isinstance(element, str)]
+        if len(texts) == len(entry_value):
+            return texts
+    raise _BadParams(f"{field} must be a string or a list of strings")
 
 
-def each_of(entry_value) -> list:
-    if isinstance(entry_value, (list, tuple)):
+def each_of(entry_value: str | list[str] | None) -> list[str]:
+    if isinstance(entry_value, list):
         return [str(element) for element in entry_value if str(element).strip()]
     content = str(entry_value or "").strip()
     return [content] if content else []
@@ -505,7 +515,7 @@ def batch_share(budget: int, number: int, floor: int) -> int:
     return max(floor, budget // max(1, number))
 
 
-def batch_joined(pairs) -> str:
+def batch_joined(pairs: Iterable[tuple[str, str]]) -> str:
     pairs = list(pairs)
     if len(pairs) == 1:
         return pairs[0][1]
@@ -534,11 +544,12 @@ def _hide(body_text: str) -> str:
     return "\n".join(kept)
 
 
-def text_reply(body_text: str) -> dict:
+def text_reply(body_text: str) -> JsonObject:
     return {"content": [{"type": "text", "text": _hide(body_text)}]}
 
 
-def _dispatch(mapper, out_dir: str, map_path: str, method, ident, *, request_params) -> None:
+def _dispatch(out_dir: str, map_path: str, method: JsonValue, ident: JsonValue, *,
+              request_params: JsonValue) -> None:
     if method == "initialize":
         _reply({"protocolVersion": PROTOCOL,
                 "capabilities": {"tools": {}},
@@ -563,12 +574,8 @@ def _dispatch(mapper, out_dir: str, map_path: str, method, ident, *, request_par
         raise _BadParams("arguments must be an object")
 
     if name_section == "ask":
-        words_field = arguments.get("words")
-        if words_field is not None and not _is_str_or_str_list(words_field):
-            raise _BadParams("words must be a string or a list of strings")
-        files_field = arguments.get("files")
-        if files_field is not None and not _is_str_or_str_list(files_field):
-            raise _BadParams("files must be a string or a list of strings")
+        words_field = _text_argument(arguments, "words")
+        files_field = _text_argument(arguments, "files")
         scope = [file_path for file_path in file_list(files_field) if file_path != "-"]
         spec = os.path.join(out_dir, "spec_map.md")
         has_spec = os.path.exists(spec)
@@ -593,9 +600,7 @@ def _dispatch(mapper, out_dir: str, map_path: str, method, ident, *, request_par
             pairs.append((word, first_item))
         _reply(text_reply(batch_joined(pairs)), ident)
     elif name_section == "defines":
-        name_field = arguments.get("name")
-        if name_field is not None and not _is_str_or_str_list(name_field):
-            raise _BadParams("name must be a string or a list of strings")
+        name_field = _text_argument(arguments, "name")
         wanted = each_of(name_field)
         hits = mapper.spans_for(map_path, [word.lower() for word in wanted])
         answer = ("\n".join(hits) if hits
@@ -606,9 +611,7 @@ def _dispatch(mapper, out_dir: str, map_path: str, method, ident, *, request_par
                    len(answer))
         _reply(text_reply(answer), ident)
     elif name_section == "at":
-        place_field = arguments.get("place")
-        if place_field is not None and not _is_str_or_str_list(place_field):
-            raise _BadParams("place must be a string or a list of strings")
+        place_field = _text_argument(arguments, "place")
         wanted = each_of(place_field)
         room = batch_share(AT_BUDGET, len(wanted), 1500)
         pairs = []
@@ -619,9 +622,7 @@ def _dispatch(mapper, out_dir: str, map_path: str, method, ident, *, request_par
         _reply(text_reply(batch_joined(pairs) if pairs
                      else "give me a place: FILE:LINE"), ident)
     elif name_section == "context":
-        name_field = arguments.get("name")
-        if name_field is not None and not _is_str_or_str_list(name_field):
-            raise _BadParams("name must be a string or a list of strings")
+        name_field = _text_argument(arguments, "name")
         limit_field = arguments.get("limit")
         if limit_field is not None and not isinstance(limit_field, int):
             raise _BadParams("limit must be an integer")
@@ -635,9 +636,7 @@ def _dispatch(mapper, out_dir: str, map_path: str, method, ident, *, request_par
             pairs.append((word, answer))
         _reply(text_reply(batch_joined(pairs) if pairs else "give me a name"), ident)
     elif name_section == "affected":
-        files_field = arguments.get("files")
-        if files_field is not None and not _is_str_or_str_list(files_field):
-            raise _BadParams("files must be a string or a list of strings")
+        files_field = _text_argument(arguments, "files")
         depth_field = arguments.get("depth")
         if depth_field is not None and (not isinstance(depth_field, int)
                                         or isinstance(depth_field, bool)
@@ -658,11 +657,11 @@ def _dispatch(mapper, out_dir: str, map_path: str, method, ident, *, request_par
                    AFFECTED_BUDGET)
         _reply(text_reply(answer), ident)
     elif name_section == "reaches":
-        name_field = arguments.get("name")
-        if name_field is not None and not isinstance(name_field, str):
+        reaches_name = arguments.get("name")
+        if reaches_name is not None and not isinstance(reaches_name, str):
             raise _BadParams("name must be a string")
-        answer = reaches_answer(map_path, name_field or "", REACHES_BUDGET)
-        log_answer(out_dir, "reaches", name_field or "", answer,
+        answer = reaches_answer(map_path, reaches_name or "", REACHES_BUDGET)
+        log_answer(out_dir, "reaches", reaches_name or "", answer,
                    REACHES_BUDGET)
         _reply(text_reply(answer), ident)
     elif name_section == "unreached":
@@ -694,11 +693,11 @@ def _dispatch(mapper, out_dir: str, map_path: str, method, ident, *, request_par
         log_answer(out_dir, "path", ",".join(ends), answer, GRAPH_BUDGET)
         _reply(text_reply(answer), ident)
     elif name_section == "range":
-        name_field = arguments.get("name")
-        if not isinstance(name_field, str) or not name_field.strip():
+        range_name = arguments.get("name")
+        if not isinstance(range_name, str) or not range_name.strip():
             raise _BadParams("name must be a declared name")
-        answer = range_answer(map_path, name_field.strip(), GRAPH_BUDGET)
-        log_answer(out_dir, "range", name_field.strip(), answer, GRAPH_BUDGET)
+        answer = range_answer(map_path, range_name.strip(), GRAPH_BUDGET)
+        log_answer(out_dir, "range", range_name.strip(), answer, GRAPH_BUDGET)
         _reply(text_reply(answer), ident)
     elif name_section in ("dead", "hot"):
         limit_field = arguments.get("limit")
@@ -713,12 +712,8 @@ def _dispatch(mapper, out_dir: str, map_path: str, method, ident, *, request_par
         log_answer(out_dir, name_section, str(map_rows), answer, GRAPH_BUDGET)
         _reply(text_reply(answer), ident)
     elif name_section == "rank":
-        files_field = arguments.get("files")
-        if files_field is not None and not _is_str_or_str_list(files_field):
-            raise _BadParams("files must be a string or a list of strings")
-        words_field = arguments.get("words")
-        if words_field is not None and not _is_str_or_str_list(words_field):
-            raise _BadParams("words must be a string or a list of strings")
+        files_field = _text_argument(arguments, "files")
+        words_field = _text_argument(arguments, "words")
         limit_field = arguments.get("limit")
         if limit_field is not None and (not isinstance(limit_field, int)
                                         or isinstance(limit_field, bool)
@@ -730,9 +725,7 @@ def _dispatch(mapper, out_dir: str, map_path: str, method, ident, *, request_par
         log_answer(out_dir, "rank", ",".join(chosen), answer, len(answer))
         _reply(text_reply(answer), ident)
     elif name_section == "callers":
-        name_field = arguments.get("name")
-        if name_field is not None and not _is_str_or_str_list(name_field):
-            raise _BadParams("name must be a string or a list of strings")
+        name_field = _text_argument(arguments, "name")
         json_path = os.path.join(out_dir, "framework_map.json")
         wanted = each_of(name_field)
         lines = []
@@ -745,9 +738,7 @@ def _dispatch(mapper, out_dir: str, map_path: str, method, ident, *, request_par
                    len(answer))
         _reply(text_reply(answer), ident)
     elif name_section == "callees":
-        name_field = arguments.get("name")
-        if name_field is not None and not _is_str_or_str_list(name_field):
-            raise _BadParams("name must be a string or a list of strings")
+        name_field = _text_argument(arguments, "name")
         json_path = os.path.join(out_dir, "framework_map.json")
         wanted = each_of(name_field)
         lines = []
@@ -757,9 +748,7 @@ def _dispatch(mapper, out_dir: str, map_path: str, method, ident, *, request_par
             lines.append(first_item)
         _reply(text_reply("\n".join(lines)), ident)
     elif name_section == "impact":
-        name_field = arguments.get("name")
-        if name_field is not None and not _is_str_or_str_list(name_field):
-            raise _BadParams("name must be a string or a list of strings")
+        name_field = _text_argument(arguments, "name")
         depth_field = arguments.get("depth")
         if depth_field is not None and (not isinstance(depth_field, int)
                                         or isinstance(depth_field, bool)
@@ -777,9 +766,7 @@ def _dispatch(mapper, out_dir: str, map_path: str, method, ident, *, request_par
             pairs.append((word, first_item))
         _reply(text_reply(batch_joined(pairs) if pairs else ""), ident)
     elif name_section == "find":
-        phrase_field = arguments.get("phrase")
-        if phrase_field is not None and not _is_str_or_str_list(phrase_field):
-            raise _BadParams("phrase must be a string or a list of strings")
+        phrase_field = _text_argument(arguments, "phrase")
         limit_field = arguments.get("limit")
         if limit_field is not None and not isinstance(limit_field, int):
             raise _BadParams("limit must be an integer")
@@ -793,9 +780,7 @@ def _dispatch(mapper, out_dir: str, map_path: str, method, ident, *, request_par
             pairs.append((path_item, first_item))
         _reply(text_reply(batch_joined(pairs)), ident)
     elif name_section == "more":
-        handle_field = arguments.get("handle")
-        if handle_field is not None and not _is_str_or_str_list(handle_field):
-            raise _BadParams("handle must be a string or a list of strings")
+        handle_field = _text_argument(arguments, "handle")
         handles = each_of(handle_field) or [""]
         room = batch_share(_ANSWER_BUDGET, len(handles), 1500)
         pairs = []
@@ -824,7 +809,7 @@ def serve(out_dir: str) -> int:
             if not text_line:
                 continue
             try:
-                request = json.loads(text_line)
+                request: JsonValue = json.loads(text_line)
             except ValueError:
                 continue
             if not isinstance(request, dict):
@@ -834,12 +819,12 @@ def serve(out_dir: str) -> int:
             if params_section is None:
                 params_section = {}
             try:
-                _dispatch(mapper, out_dir, map_path, method, ident=ident, request_params=params_section)
+                _dispatch(out_dir, map_path, method, ident=ident, request_params=params_section)
             except _BadParams as exc:
                 _reply_error(-32602, str(exc), ident)
             except BrokenPipeError:
                 raise
-            except Exception as exc:  # noqa: BLE001 - keep serving the pipe
+            except SURVIVABLE_FAILURES as exc:
                 _reply_error(-32603, str(exc), ident)
     except BrokenPipeError:
         devnull = os.open(os.devnull, os.O_WRONLY)
