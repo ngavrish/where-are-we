@@ -57,6 +57,22 @@ def call_name(tree_node: ast.Call) -> str:
     return ""
 
 
+def wire_key_lines(tree: ast.AST) -> set[int]:
+    lines = set()
+    for tree_node in ast.walk(tree):
+        if isinstance(tree_node, ast.ClassDef) and any(call_base(base) == "TypedDict" for base in tree_node.bases):
+            lines.update(member.lineno for member in tree_node.body if isinstance(member, ast.AnnAssign))
+    return lines
+
+
+def call_base(base: ast.expr) -> str:
+    if isinstance(base, ast.Name):
+        return base.id
+    if isinstance(base, ast.Attribute):
+        return base.attr
+    return ""
+
+
 def python_findings(file_text: str, added: set[int]) -> list:
     try:
         tree = ast.parse(file_text)
@@ -64,9 +80,10 @@ def python_findings(file_text: str, added: set[int]) -> list:
         return []
     findings = []
     source_lines = file_text.splitlines()
+    wire_keys = wire_key_lines(tree)
     for tree_node in ast.walk(tree):
         for identifier, line_number in bound_names(tree_node):
-            if line_number in added and short(identifier) and LIBRARY_MARK not in source_lines[line_number - 1]:
+            if line_number in added and line_number not in wire_keys and short(identifier) and LIBRARY_MARK not in source_lines[line_number - 1]:
                 findings.append((line_number, f"`{identifier}` says nothing: name it for what it holds"))
         message_node = tree_node.msg if isinstance(tree_node, ast.Assert) else None
         if message_node is not None or (isinstance(tree_node, ast.Call) and call_name(tree_node) in OUTPUT_CALLS):
