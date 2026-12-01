@@ -80,3 +80,13 @@ where-are-we --repo . --out /tmp/self && head -40 /tmp/self/framework_map_brief.
 
 CI runs the tests, maps the tool with itself, maps a polyglot fixture, and
 checks that a second run reports the map unchanged. Keep all four green.
+
+## Lint
+
+`tools/ci_lint.sh` is the one lint script: CI (`.github/workflows/lint.yml`) and the committed `.githooks/pre-push` both run it, so a push is refused for exactly what CI would fail. There is no skip variable.
+
+- ruff (all rule families except formatting and taste, see `pyproject.toml`) and mypy (`strict`) run under a ratchet: counts per rule are in `tools/lint-baseline.json`; a count may fall, never grow. After paying debt, run `python3 tools/lint.py --baseline` and commit.
+- `tools/comment_lint.py`: added lines carry no new comments (the why goes in the commit message).
+- `tools/naming_lint.py`: names added in the diff say what they hold; program output is English.
+
+Once per clone: `sh tools/hooks-install.sh` (sets `core.hooksPath` to `.githooks`) and `pip install -r tools/lint-requirements.txt`.

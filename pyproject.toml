@@ -40,3 +40,31 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/where_are_we"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-exclude = [".venv", ".venv-ci", "venv", "build", "dist", "tests/golden"]
+
+[tool.ruff.lint]
+select = ["ALL"]
+ignore = [
+    "D", "ANN", "COM", "Q", "E501",
+    "TD", "FIX", "CPY", "ERA",
+    "EM", "TRY003",
+    "PTH",
+    "T20",
+    "DTZ", "INP",
+    "N8",
+    "S603", "S607",
+    "PLR0913", "PLR0912", "PLR0915", "C901",
+]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+ignore_missing_imports = true
+follow_imports = "silent"
+no_error_summary = true
+color_output = false
+files = ["src"]
