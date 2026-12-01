@@ -9,18 +9,16 @@ of the files a previous build left behind.
 import json
 import os
 
-from . import state
-from .state import TRUNCATED
-from .walk import _write_atomic
+from where_are_we._mapper import state
+from where_are_we._mapper.state import TRUNCATED
+from where_are_we._mapper.walk import _write_atomic
+from where_are_we.ask import BRIEF_NAME, _blocks, fit_lines, is_row, map_heads, map_text
 
 # How many vocabulary entries the brief may print, split across its groups.
 # Read here rather than 670 lines into `brief()`, where a caller of `brief()`
 # had no way to see that the function read the environment at all. No cap by
 # default: see where it is used for why the arithmetic is not close.
 VOCAB_CAP = int(os.getenv("WAWE_VOCAB", "0")) or 10 ** 9
-
-from where_are_we.ask import BRIEF_NAME, _blocks, fit_lines, is_row, map_heads, map_text
-
 
 def digest(m: dict) -> str:
     """The Markdown an agent reads instead of grepping. Paths and phrases only —

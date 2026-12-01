@@ -6,7 +6,7 @@ answers with, and the services this code calls out to.
 import os
 import re
 
-from ..walk import _lines_matching, _slurp
+from where_are_we._mapper.walk import _lines_matching, _slurp
 
 
 def datastores(ctx) -> dict:

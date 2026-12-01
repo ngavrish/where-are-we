@@ -80,7 +80,7 @@ def body(doc: dict, path: str) -> list:
     # this file text", and the map's own answer is the one every other section
     # was built from. Imported inside the call because declare reads back
     # through this module.
-    from ._mapper.declare import _read_for_declarations
+    from where_are_we._mapper.declare import _read_for_declarations
     text = _read_for_declarations(real)
     if text is None:
         return []

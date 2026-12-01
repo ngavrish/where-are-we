@@ -19,10 +19,16 @@ import subprocess
 import sys
 import urllib.request
 
-from . import extract, rank, state
-from .declare import _kind_of, _step_texts, index_declarations, record_span, spans_index
-from .state import DEFINITIONS, INDEXED, LINES, TRUNCATED
-from .walk import (
+from where_are_we._mapper import extract, rank, state
+from where_are_we._mapper.declare import (
+    _kind_of,
+    _step_texts,
+    index_declarations,
+    record_span,
+    spans_index,
+)
+from where_are_we._mapper.state import DEFINITIONS, INDEXED, LINES, TRUNCATED
+from where_are_we._mapper.walk import (
     AST_LIMIT,
     _cached,
     _lines_matching,

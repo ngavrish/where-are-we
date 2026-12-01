@@ -13,8 +13,15 @@ import re
 import stat
 import subprocess
 
-from . import state
-from .state import _FILE_CACHE, _IGNORE_CACHE, _LINK_CACHE, _TRACKED_CACHE, _WALK_CACHE, TRUNCATED
+from where_are_we._mapper import state
+from where_are_we._mapper.state import (
+    _FILE_CACHE,
+    _IGNORE_CACHE,
+    _LINK_CACHE,
+    _TRACKED_CACHE,
+    _WALK_CACHE,
+    TRUNCATED,
+)
 
 # `CACHE_SCHEMA`, `HASH_COUNT`, `PARSE_COUNT`, `_HASH_CACHE`, `_PARSE_CACHE`
 # and `__version__` are reached through `state` rather than imported by name:

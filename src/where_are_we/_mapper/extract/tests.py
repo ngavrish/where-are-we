@@ -5,7 +5,7 @@ load or contracts, and the factories that make their data.
 import os
 import re
 
-from ..walk import _slurp
+from where_are_we._mapper.walk import _slurp
 
 
 def coverage_by_file(ctx) -> dict:

@@ -6,7 +6,7 @@ time.
 import os
 import re
 
-from ..walk import _lines_matching, _slurp
+from where_are_we._mapper.walk import _lines_matching, _slurp
 
 
 def build_systems(ctx) -> dict:

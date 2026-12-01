@@ -12,11 +12,10 @@ import os
 import re
 
 from where_are_we import source
+from where_are_we._mapper import state
+from where_are_we._mapper.state import DEFINITIONS, INDEXED, LINES, SPANS, TRUNCATED
+from where_are_we._mapper.walk import SLURP_LIMIT, _cached, _redact_lines, _slurp
 from where_are_we.ask import _cut_row, _encode
-
-from . import state
-from .state import DEFINITIONS, INDEXED, LINES, SPANS, TRUNCATED
-from .walk import SLURP_LIMIT, _cached, _redact_lines, _slurp
 
 STEP_DECORATORS = {"step", "given", "when", "then"}
 

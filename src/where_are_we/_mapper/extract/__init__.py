@@ -13,7 +13,7 @@ again, and moving one of those out would be a rewrite rather than a move.
 from dataclasses import dataclass
 from typing import Protocol
 
-from . import code, data, infra, tests
+from where_are_we._mapper.extract import code, data, infra, tests
 
 __all__ = ["EXTRACTORS", "Ctx", "Read", "code", "data", "infra", "tests"]
 

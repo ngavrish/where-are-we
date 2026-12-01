@@ -32,12 +32,9 @@ import random
 import re
 import sys
 
-# Read once, at import, like every other knob this project reads: the check
-# happens under --agent, but where the value comes from is one named place.
-ANTHROPIC_API_KEY = os.environ.get("ANTHROPIC_API_KEY", "")
-
 from where_are_we import ask as _ask
 from where_are_we import mapper as _mapper
+from where_are_we import mcp as _mcp
 
 # Three names the facade holds but does not publish, taken from the modules
 # that define them: the optional tree-sitter parser factory, and the bounded
@@ -45,7 +42,9 @@ from where_are_we import mapper as _mapper
 from where_are_we._mapper.declare import _tree_sitter
 from where_are_we._mapper.walk import AST_LIMIT, _slurp
 
-from where_are_we import mcp as _mcp
+# Read once, at import, like every other knob this project reads: the check
+# happens under --agent, but where the value comes from is one named place.
+ANTHROPIC_API_KEY = os.environ.get("ANTHROPIC_API_KEY", "")
 
 _ANSWER_BUDGET = 12000
 _HIT_BUDGET = 40
