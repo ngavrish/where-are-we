@@ -51,7 +51,7 @@ DEFAULT_LIMIT = int(os.getenv("WAWE_SPEC_LIMIT", "60"))
 
 # Keys look like PROJ-123 in every tracker worth the name; a bare number is not
 # a key and matching one turns every "fixed 42 tests" into a fetch.
-KEY = re.compile(r"\b[A-Z][A-Z0-9_]{1,9}-\d+\b")
+TICKET_KEY = re.compile(r"\b[A-Z][A-Z0-9_]{1,9}-\d+\b")
 
 # What a GitHub owner or repo name is allowed to look like. `_github_owner_repo`
 # reads both off the `origin` remote and hands them straight to a `shell=True`
@@ -95,7 +95,7 @@ def fetch(command: str, lookup_key: str, timeout: int = 60,
     full_command = command.replace("{key}", shlex.quote(lookup_key))
     try:
         proc = subprocess.Popen(
-            full_command, shell=True, start_new_session=True,
+            ["sh", "-c", full_command], start_new_session=True,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             stdin=subprocess.PIPE, text=True)
     except OSError as exc:
@@ -115,7 +115,7 @@ def fetch(command: str, lookup_key: str, timeout: int = 60,
         return {"key": lookup_key, "error": "the fetcher did not return JSON"}
 
 
-def links_of(ticket: dict[str, Any], key_re: re.Pattern = KEY) -> list[str]:
+def links_of(ticket: dict[str, Any], key_re: re.Pattern = TICKET_KEY) -> list[str]:
     """Every ticket key this one points at, however the tracker spells it.
 
     Read out of the whole document rather than out of the fields a particular
@@ -149,7 +149,7 @@ def command_for(source: str, repo: str) -> tuple[str, re.Pattern]:
                'curl -sS -H "Authorization: $LINEAR_API_KEY" '
                '-H "Content-Type: application/json" '
                'https://api.linear.app/graphql -d @-')
-        return cmd, KEY
+        return cmd, TICKET_KEY
     raise ValueError(f"unknown spec source: {source!r} (want github or linear)")
 
 
@@ -175,7 +175,7 @@ def _github_owner_repo(repo: str) -> str:
 
 
 def walk(command: str, roots: list[str], depth: int = DEFAULT_DEPTH,
-         limit: int = DEFAULT_LIMIT, say=None, *, key_re: re.Pattern = KEY,
+         limit: int = DEFAULT_LIMIT, say=None, *, key_re: re.Pattern = TICKET_KEY,
          stdin: str | Callable[[str], str] | None = None) -> dict[str, Any]:
     """Everything within `depth` hops of the roots, fetched once each.
 

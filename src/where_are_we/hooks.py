@@ -351,14 +351,10 @@ def _install_cursor(repo: str) -> str:
             invalid = _symlink_refusal(path, repo)
             if invalid:
                 return invalid
-    if changed_rule:
-        err = _write_file(rule_path, content)
-        if err:
-            return err
-    if changed_mcp:
-        err = _write_mcp_conf(mcp_path, conf, repo)
-        if err:
-            return err
+    err = _write_file(rule_path, content) if changed_rule else ""
+    err = err or (_write_mcp_conf(mcp_path, conf, repo) if changed_mcp else "")
+    if err:
+        return err
 
     if changed_rule or changed_mcp:
         return f"installed: {rule_path}, {mcp_path}"
@@ -423,12 +419,9 @@ def _install_gemini(repo: str) -> str:
                 return invalid
 
     changed_md, err = _merge_block(md_path, mapper.pointer(map_path), repo)
+    err = err or (_write_mcp_conf(settings_path, conf, repo) if changed_settings else "")
     if err:
         return err
-    if changed_settings:
-        err = _write_mcp_conf(settings_path, conf, repo)
-        if err:
-            return err
 
     if changed_md or changed_settings:
         return f"installed: {md_path}, {settings_path}"
@@ -460,9 +453,7 @@ def install(repo: str, kind: str, product: str, collected: str, agent_file: str,
         return _install_claude(_trigger_command(repo, product, collected, agent_file), home)
     if kind in ("cursor", "codex", "gemini"):
         _ensure_map(repo)
-        if kind == "cursor":
-            return _install_cursor(repo)
         if kind == "codex":
             return _install_codex(repo, home)
-        return _install_gemini(repo)
+        return _install_cursor(repo) if kind == "cursor" else _install_gemini(repo)
     raise ValueError(f"unknown --install-hook kind: {kind}")

@@ -38,11 +38,11 @@ from where_are_we.ask import (
     REACHES_BUDGET,
     UNREACHED_BUDGET,
     affected_tool_answer,
-    at,
     callees_line,
     callers,
     context,
     dead_answer,
+    definition_at,
     file_list,
     hot_answer,
     impact,
@@ -696,7 +696,7 @@ def _dispatch(mapper, out_dir: str, map_path: str, method, ident, *, request_par
         room = batch_share(AT_BUDGET, len(wanted), 1500)
         pairs = []
         for place in wanted:
-            answer = at(map_path, place, room)
+            answer = definition_at(map_path, place, room)
             log_answer(out_dir, "at", place, answer, room)
             pairs.append((place, answer))
         _reply(text_reply(batch_joined(pairs) if pairs

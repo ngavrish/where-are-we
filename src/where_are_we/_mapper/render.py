@@ -1061,7 +1061,7 @@ def meaning_tail(out_dir: str, words: str, already: str, entry_key: int = 4,
     """The 'Related by meaning' section, deduplicated against an answer
     already built by keywords. Empty string when there is no index, no
     library, or nothing new to add - the keyword answer stands alone."""
-    hits = _sem.search(out_dir, words, k=entry_key + 2)
+    hits = _sem.search(out_dir, words, count=entry_key + 2)
     kept = [heading for heading in hits if heading["title"] not in already][:entry_key]
     if not kept:
         return ""

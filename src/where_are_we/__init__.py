@@ -9,6 +9,8 @@ still works: Python asks a module's `__getattr__` when an ordinary lookup
 fails, which is exactly when this one runs.
 """
 
+import importlib
+
 from where_are_we.mapper import brief, build, digest
 
 __all__ = ["brief", "build", "digest", "init_manifest", "main"]
@@ -19,8 +21,7 @@ _FROM_CLI = frozenset(("init_manifest", "main"))
 
 def __getattr__(symbol_name):
     if symbol_name in _FROM_CLI:
-        from where_are_we import cli
-        return getattr(cli, symbol_name)
+        return getattr(importlib.import_module("where_are_we.cli"), symbol_name)
     raise AttributeError(f"module {__name__!r} has no attribute {symbol_name!r}")
 
 

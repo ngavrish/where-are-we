@@ -53,6 +53,7 @@ writes straight to the module dict, and every other attribute is an ordinary
 one.
 """
 
+import importlib
 import sys
 import types
 from pathlib import Path
@@ -97,8 +98,8 @@ from where_are_we._mapper.walk import (
 )
 from where_are_we.ask import (
     ask,
-    at,
     context,
+    definition_at,
     definitions_for,
     file_list,
     more,
@@ -148,8 +149,7 @@ _CLI_NAMES = frozenset(("init_manifest", "install_hook", "main", "propose_docs")
 
 def _cli():
     """`where_are_we.cli`, imported on first use."""
-    from where_are_we import cli
-    return cli
+    return importlib.import_module("where_are_we.cli")
 
 
 # What `from where_are_we.mapper import *` exports. Written out because the
@@ -197,7 +197,6 @@ __all__ = [
     "_PARSE_CACHE",
     "_WALK_CACHE",
     "ask",
-    "at",
     "brief",
     "build",
     "changed_since",
@@ -208,6 +207,7 @@ __all__ = [
     "cost",
     "ctags",
     "declarations_in",
+    "definition_at",
     "definitions_for",
     "digest",
     "export",

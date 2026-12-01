@@ -25,6 +25,7 @@ import os
 import re
 import shlex
 import subprocess
+from collections.abc import Callable
 
 from where_are_we import source
 from where_are_we._mapper import rank as _rank_graph
@@ -632,6 +633,23 @@ def selectors(outcome: dict, fmt: str) -> list:
     return []
 
 
+def _scenario_lines(outcome: dict) -> list:
+    return [f"- `{rel}:{text_line}` {symbol_name}, {why}"
+            for rel, symbol_name, text_line, why in outcome["scenarios"]]
+
+
+def _route_lines(outcome: dict) -> list:
+    return [f"- {route}" for route in outcome["routes"]]
+
+
+def _pytest_block_lines(outcome: dict) -> list:
+    return outcome["pytest"] or [
+        "no pytest case in this map is reached by a change to these files"]
+
+
+_CODE_SPAN_BLOCKS = ("features", "pages", "unreachable")
+
+
 def block_lines(outcome: dict, block: str) -> list:
     """One block's rows, whole, before anything is cut to a budget.
 
@@ -640,23 +658,9 @@ def block_lines(outcome: dict, block: str) -> list:
     spent saying nothing. The two `--affected-format` blocks are the
     exception, because there the block is the whole answer.
     """
-    if block == "scenarios":
-        return [f"- `{rel}:{text_line}` {symbol_name}, {why}"
-                for rel, symbol_name, text_line, why in outcome["scenarios"]]
-    if block == "features":
-        return [f"- `{rel}`" for rel in outcome["features"]]
-    if block == "routes":
-        return [f"- {route}" for route in outcome["routes"]]
-    if block == "pages":
-        return [f"- `{rel}`" for rel in outcome["pages"]]
-    if block == "unreachable":
-        return [f"- `{rel}`" for rel in outcome["unreachable"]]
-    if block == "behave":
-        return _behave_lines(outcome)
-    if block == "pytest":
-        return outcome["pytest"] or [
-            "no pytest case in this map is reached by a change to these files"]
-    return []
+    if block in _CODE_SPAN_BLOCKS:
+        return [f"- `{rel}`" for rel in outcome[block]]
+    return _BLOCK_LINES.get(block, lambda _outcome: [])(outcome)
 
 
 def format_head(outcome: dict, block: str) -> str:
@@ -735,6 +739,14 @@ def _behave_lines(outcome: dict) -> list:
     return collected
 
 
+_BLOCK_LINES: dict[str, Callable[[dict], list]] = {
+    "scenarios": _scenario_lines,
+    "routes": _route_lines,
+    "behave": _behave_lines,
+    "pytest": _pytest_block_lines,
+}
+
+
 def _behave_names(outcome: dict) -> dict:
     """`{feature file: [scenario names]}` for the scenarios this change
     reaches, both keys and names sorted, each name once."""
@@ -805,7 +817,7 @@ def _edge_files(map_row: dict) -> list:
 
 def _file_named(path: str, root: str, hint: str) -> bool:
     """Whether `hint` names `path`: the repo-relative path, a suffix of it,
-    or its basename. The rule `at()` resolves a stack trace's file with, so
+    or its basename. The rule `definition_at()` resolves a stack trace's file with, so
     `cli.py:main` and `src/where_are_we/cli.py:main` are one question."""
     rel = _rank_graph.relative(path, root)
     want = hint.replace(os.sep, "/").lstrip("./")
@@ -1494,7 +1506,7 @@ DEAD_BLOCKS = (("dead", 70), ("counted", 30))
 DEAD_NAMES = tuple(symbol_name for symbol_name, _pct in DEAD_BLOCKS)
 
 
-def dead_head(_result: dict, block: str) -> str:
+def dead_head(_outcome: dict, block: str) -> str:
     """The head of one `dead` block."""
     if block == "counted":
         return HOW_COUNTED
@@ -1673,7 +1685,7 @@ HOT_BLOCKS = (("hot", 70), ("counted", 30))
 HOT_NAMES = tuple(symbol_name for symbol_name, _pct in HOT_BLOCKS)
 
 
-def hot_head(_result: dict, block: str) -> str:
+def hot_head(_outcome: dict, block: str) -> str:
     """The head of one `hot` block."""
     if block == "counted":
         return HOW_COUNTED

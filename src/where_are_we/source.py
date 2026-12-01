@@ -26,6 +26,7 @@ from __future__ import annotations
 import os
 
 from where_are_we._mapper import walk as _walk
+from where_are_we._mapper.textfile import _read_for_declarations
 
 _cache: dict = {}
 
@@ -78,9 +79,7 @@ def body_lines(document: dict, path: str) -> list:
     # mojibake; it keeps the same 2 MB cap the line index had; and it rejects
     # what is not text at all. Two readers here would be two answers to "is
     # this file text", and the map's own answer is the one every other section
-    # was built from. Imported inside the call because declare reads back
-    # through this module.
-    from where_are_we._mapper.declare import _read_for_declarations
+    # was built from.
     content = _read_for_declarations(real)
     if content is None:
         return []

@@ -7,7 +7,7 @@ nothing anyone cares about, or waves through `--install-hook`, which edits
 `~/.claude/settings.json`. So the answer ships with the tool: one table, and
 the functions that read it.
 
-This module imports json and nothing else, so the table drags nothing behind
+This module imports only the standard library, so the table drags nothing behind
 it and `--effects` costs no tree walk. That is a property of this file, not of
 the import: `import where_are_we.effects` goes through the package's
 `__init__`, which imports the mapper, so the cost of asking is the cost of
@@ -18,7 +18,9 @@ Regenerate it with
 `where-are-we --effects --json > src/where_are_we/effects.json`.
 """
 
+import argparse
 import json
+import re
 
 SCHEMA = "where-are-we-effects/1"
 
@@ -176,13 +178,18 @@ def worst(classes) -> str:
     return max(matches, key=ORDER.index) if matches else ORDER[0]
 
 
-def option_strings(parser) -> list[str]:
+def option_strings(parser: argparse.ArgumentParser) -> list[str]:
     """Every option one argparse parser knows, sorted.
 
-    argparse keeps its actions in `_actions` and offers no public accessor;
-    this is the same list `--help` is rendered from.
+    Read from the option lines of the parser's own help, which lists every
+    option string of every action and is the public rendering of the same list.
     """
-    return sorted({option for first_item in parser._actions for option in first_item.option_strings})
+    collected: set[str] = set()
+    for help_line in parser.format_help().splitlines():
+        if help_line.startswith("  -"):
+            invocation = re.split(r"\s{2,}", help_line.strip())[0]
+            collected.update(spelling.split(" ")[0] for spelling in invocation.split(", "))
+    return sorted(collected)
 
 
 def flags_in(argv, known) -> list[str]:

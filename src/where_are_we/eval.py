@@ -26,15 +26,26 @@ from __future__ import annotations
 
 import argparse
 import collections
+import hashlib
 import json
 import os
-import random
 import re
 import sys
+from typing import TYPE_CHECKING
 
 from where_are_we import ask as _ask
 from where_are_we import mapper as _mapper
 from where_are_we import mcp as _mcp
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+try:
+    import anthropic
+except ImportError:
+    ANTHROPIC_AVAILABLE = False
+else:
+    ANTHROPIC_AVAILABLE = True
 
 # Three names the facade holds but does not publish, taken from the modules
 # that define them: the optional tree-sitter parser factory, and the bounded
@@ -135,7 +146,7 @@ def ordered_rows(answer: str) -> list:
     return collected
 
 
-def rows(answer: str) -> set:
+def row_set(answer: str) -> set:
     """`ordered_rows` as a set, for the callers that only ask what is in it."""
     return set(ordered_rows(answer))
 
@@ -255,9 +266,7 @@ def _shuffled(item_list: list, seed: int) -> list:
     """`items` in one seed's order. Callers walk this until they have as
     many usable questions as they wanted, so the order is the sample: a
     question dropped for matching nothing does not shift the rest."""
-    collected = list(item_list)
-    random.Random(seed).shuffle(collected)
-    return collected
+    return sorted(item_list, key=lambda shuffled_item: hashlib.sha256(f"{seed}:{shuffled_item!r}".encode()).digest())
 
 
 # ------------------------------------------------------------ deterministic
@@ -273,7 +282,7 @@ def _chase(map_path: str, answer: str, budget: int, max_calls: int) -> tuple:
         handle = pending.pop(0)
         calls += 1
         reply = _ask.more(map_path, handle, budget)
-        matches |= rows(reply)
+        matches |= row_set(reply)
         for following in handles(reply):
             if following not in visited and _chaseable(following):
                 visited.add(following)
@@ -391,7 +400,7 @@ def evaluate(out_dir: str, number: int, budgets: list, seed: int,
             wanted = set(reference)
             answer = answer_for(map_path, word, budget, tool)
             sizes.append(len(answer))
-            shown = rows(answer)
+            shown = row_set(answer)
             first = shown & wanted
             # Over-budget rows count here. A row longer than the whole
             # budget is a real thing the reader asked for and did not get,
@@ -699,14 +708,14 @@ def graph_report(out_dir: str) -> dict:
         if isinstance(counts, dict):
             report["languages"].append(_graph_row(lang, counts))
 
-    ts = tree_sitter_stats(repo)
-    if "skipped" in ts:
-        report["tree_sitter"] = {"skipped": ts["skipped"]}
+    tree_sitter_report = tree_sitter_stats(repo)
+    if "skipped" in tree_sitter_report:
+        report["tree_sitter"] = {"skipped": tree_sitter_report["skipped"]}
         return report
     map_rows = []
-    for lang in sorted(set(ts) | {outcome["language"] for outcome in report["languages"]
+    for lang in sorted(set(tree_sitter_report) | {outcome["language"] for outcome in report["languages"]
                                   if outcome["language"] != "python"}):
-        parsed = _graph_row(lang, ts.get(lang) or {})
+        parsed = _graph_row(lang, tree_sitter_report.get(lang) or {})
         regex = next((reply for reply in report["languages"] if reply["language"] == lang),
                      _graph_row(lang, {}))
         map_rows.append({"language": lang,
@@ -885,72 +894,123 @@ def _map_tools() -> list:
             for tool in _mcp.TOOLS]
 
 
-def _run_map_tool(symbol_name: str, arguments: dict, out_dir: str) -> str:
+ToolArguments = dict[str, str | int | list[str] | None]
+
+
+def _wanted_names(arguments: ToolArguments) -> list[str]:
+    wanted = arguments.get("name")
+    return wanted if isinstance(wanted, list) else [str(wanted or "")]
+
+
+def _asked_number(arguments: ToolArguments, argument_name: str, fallback: int) -> int:
+    asked = arguments.get(argument_name)
+    return int(asked) if isinstance(asked, int) else fallback
+
+
+def _map_ask(arguments: ToolArguments, out_dir: str) -> str:
+    map_path = os.path.join(out_dir, "framework_map.md")
+    asked = _mcp.each_of(arguments.get("words")) or [""]
+    room = _mcp.batch_share(_ANSWER_BUDGET, len(asked), 1500)
+    spec = os.path.join(out_dir, "spec_map.md")
+    each = room // 2 if os.path.exists(spec) else room
+    pairs = []
+    for words in asked:
+        body_text = _ask.ask(map_path, words, each)
+        if os.path.exists(spec):
+            body_text += "\n\n" + _ask.ask(spec, words, each)
+        pairs.append((words, body_text))
+    return _mcp.batch_joined(pairs)
+
+
+def _map_defines(arguments: ToolArguments, out_dir: str) -> str:
+    wanted = _wanted_names(arguments)
+    hits = _mapper.spans_for(os.path.join(out_dir, "framework_map.md"),
+                             [str(word).lower() for word in wanted])
+    return "\n".join(hits) if hits else "no declaration of " + ", ".join(wanted)
+
+
+def _map_callers(arguments: ToolArguments, out_dir: str) -> str:
+    json_path = os.path.join(out_dir, "framework_map.json")
+    lines = []
+    for word in _wanted_names(arguments):
+        hits = _ask.callers(json_path, str(word))
+        lines.append(f"{word}: " + ", ".join(hits) if hits
+                     else f"nothing in the map calls {word}")
+    return "\n".join(lines)
+
+
+def _map_callees(arguments: ToolArguments, out_dir: str) -> str:
+    json_path = os.path.join(out_dir, "framework_map.json")
+    return "\n".join(_ask.callees_line(json_path, str(word))
+                     for word in _wanted_names(arguments))
+
+
+def _map_impact(arguments: ToolArguments, out_dir: str) -> str:
+    json_path = os.path.join(out_dir, "framework_map.json")
+    depth = _asked_number(arguments, "depth", 3)
+    return _mcp.batch_joined([(str(word), _ask.impact(json_path, str(word), depth))
+                              for word in _wanted_names(arguments)])
+
+
+def _map_find(arguments: ToolArguments, out_dir: str) -> str:
+    phrases = _mcp.each_of(arguments.get("phrase")) or [""]
+    limit = _asked_number(arguments, "limit", _HIT_BUDGET)
+    room = _mcp.batch_share(limit, len(phrases), 5)
+    return _mcp.batch_joined([(phrase, _mapper.find_text(out_dir, phrase, room))
+                              for phrase in phrases])
+
+
+def _map_at(arguments: ToolArguments, out_dir: str) -> str:
+    map_path = os.path.join(out_dir, "framework_map.md")
+    places = _mcp.each_of(arguments.get("place")) or [""]
+    room = _mcp.batch_share(_ANSWER_BUDGET, len(places), 1500)
+    return _mcp.batch_joined([(piece, _ask.definition_at(map_path, piece, room)) for piece in places])
+
+
+def _map_context(arguments: ToolArguments, out_dir: str) -> str:
+    map_path = os.path.join(out_dir, "framework_map.md")
+    wanted = _mcp.each_of(arguments.get("name")) or [""]
+    limit = _asked_number(arguments, "limit", _ANSWER_BUDGET)
+    room = _mcp.batch_share(limit, len(wanted), 1500)
+    return _mcp.batch_joined([(word, _ask.context(map_path, word, room)) for word in wanted])
+
+
+def _map_sections(_arguments: ToolArguments, out_dir: str) -> str:
+    return "\n".join(_ask.map_heads(os.path.join(out_dir, "framework_map.md")))
+
+
+def _map_more(arguments: ToolArguments, out_dir: str) -> str:
+    return _ask.more(os.path.join(out_dir, "framework_map.md"),
+                     str(arguments.get("handle") or ""), _ANSWER_BUDGET)
+
+
+_MAP_HANDLERS: dict[str, Callable[[ToolArguments, str], str]] = {
+    "ask": _map_ask,
+    "defines": _map_defines,
+    "callers": _map_callers,
+    "find": _map_find,
+    "sections": _map_sections,
+}
+_ASK_ATTRIBUTE_FOR_TOOL = {"callees": "callees_line", "impact": "impact", "at": "definition_at",
+                           "context": "context", "more": "more"}
+_MAP_HANDLERS_NEEDING_ASK_ATTRIBUTE: dict[str, Callable[[ToolArguments, str], str]] = {
+    "callees": _map_callees,
+    "impact": _map_impact,
+    "at": _map_at,
+    "context": _map_context,
+    "more": _map_more,
+}
+
+
+def _run_map_tool(symbol_name: str, arguments: ToolArguments, out_dir: str) -> str:
     """One map tool answered in this process, the way the MCP server answers
     it: same functions, same map, no server and no subprocess."""
-    map_path = os.path.join(out_dir, "framework_map.md")
-    json_path = os.path.join(out_dir, "framework_map.json")
-    if symbol_name == "ask":
-        asked = _mcp.each_of(arguments.get("words")) or [""]
-        room = _mcp.batch_share(_ANSWER_BUDGET, len(asked), 1500)
-        spec = os.path.join(out_dir, "spec_map.md")
-        each = room // 2 if os.path.exists(spec) else room
-        pairs = []
-        for words in asked:
-            body_text = _ask.ask(map_path, words, each)
-            if os.path.exists(spec):
-                body_text += "\n\n" + _ask.ask(spec, words, each)
-            pairs.append((words, body_text))
-        return _mcp.batch_joined(pairs)
-    if symbol_name == "defines":
-        wanted = arguments.get("name")
-        wanted = wanted if isinstance(wanted, list) else [str(wanted or "")]
-        hits = _mapper.spans_for(map_path, [str(word).lower() for word in wanted])
-        return "\n".join(hits) if hits else "no declaration of " + ", ".join(wanted)
-    if symbol_name == "callers":
-        wanted = arguments.get("name")
-        wanted = wanted if isinstance(wanted, list) else [str(wanted or "")]
-        lines = []
-        for word in wanted:
-            hits = _ask.callers(json_path, str(word))
-            lines.append(f"{word}: " + ", ".join(hits) if hits
-                         else f"nothing in the map calls {word}")
-        return "\n".join(lines)
-    if symbol_name == "callees" and hasattr(_ask, "callees_line"):
-        wanted = arguments.get("name")
-        wanted = wanted if isinstance(wanted, list) else [str(wanted or "")]
-        return "\n".join(_ask.callees_line(json_path, str(word)) for word in wanted)
-    if symbol_name == "impact" and hasattr(_ask, "impact"):
-        wanted = arguments.get("name")
-        wanted = wanted if isinstance(wanted, list) else [str(wanted or "")]
-        asked_depth = arguments.get("depth")
-        depth = int(asked_depth) if isinstance(asked_depth, int) else 3
-        return _mcp.batch_joined([(str(word), _ask.impact(json_path, str(word), depth))
-                        for word in wanted])
-    if symbol_name == "find":
-        # `limit` is in the tool's schema, so an agent that sets it gets what
-        # it asked for; the batch splits it the way the server does.
-        phrases = _mcp.each_of(arguments.get("phrase")) or [""]
-        asked_limit = arguments.get("limit")
-        limit = int(asked_limit) if isinstance(asked_limit, int) else _HIT_BUDGET
-        room = _mcp.batch_share(limit, len(phrases), 5)
-        return _mcp.batch_joined([(path_item, _mapper.find_text(out_dir, path_item, room)) for path_item in phrases])
-    if symbol_name == "at" and hasattr(_ask, "at"):
-        places = _mcp.each_of(arguments.get("place")) or [""]
-        room = _mcp.batch_share(_ANSWER_BUDGET, len(places), 1500)
-        return _mcp.batch_joined([(piece, _ask.at(map_path, piece, room)) for piece in places])
-    if symbol_name == "context" and hasattr(_ask, "context"):
-        wanted = _mcp.each_of(arguments.get("name")) or [""]
-        asked_limit = arguments.get("limit")
-        limit = (int(asked_limit) if isinstance(asked_limit, int)
-                 else _ANSWER_BUDGET)
-        room = _mcp.batch_share(limit, len(wanted), 1500)
-        return _mcp.batch_joined([(word, _ask.context(map_path, word, room)) for word in wanted])
-    if symbol_name == "sections":
-        return "\n".join(_ask.map_heads(map_path))
-    if symbol_name == "more" and hasattr(_ask, "more"):
-        return _ask.more(map_path, str(arguments.get("handle") or ""), _ANSWER_BUDGET)
-    return f"no tool named {symbol_name!r}"
+    handler = _MAP_HANDLERS.get(symbol_name)
+    if handler is None and hasattr(_ask, _ASK_ATTRIBUTE_FOR_TOOL.get(symbol_name, "")):
+        handler = _MAP_HANDLERS_NEEDING_ASK_ATTRIBUTE[symbol_name]
+    if handler is None:
+        return f"no tool named {symbol_name!r}"
+    return handler(arguments, out_dir)
 
 
 _GREP_TOOLS = [
@@ -1006,48 +1066,60 @@ def _walk(root: str):
             yield os.path.join(base, symbol_name)
 
 
-def _run_grep_tool(symbol_name: str, arguments: dict, repo: str) -> str:
+def _grep_hits(arguments: ToolArguments, root: str) -> str:
+    try:
+        pattern = re.compile(str(arguments.get("pattern") or ""), re.IGNORECASE)
+    except re.error as exc:
+        return f"bad pattern: {exc}"
+    where = _inside(root, str(arguments.get("path") or "."))
+    if where is None:
+        return "path is outside the repository"
+    paths = [where] if os.path.isfile(where) else list(_walk(where))
+    hits = []
+    for path in paths:
+        try:
+            with open(path, encoding="utf-8", errors="replace") as handle:
+                for index, text_line in enumerate(handle, 1):
+                    if pattern.search(text_line):
+                        hits.append(f"{os.path.relpath(path, root)}:{index}: "
+                                    f"{text_line.rstrip()[:200]}")
+                        if len(hits) >= HITS_LIMIT:
+                            return "\n".join(hits) + "\n… more hits not shown"
+        except OSError:
+            continue
+    return "\n".join(hits) if hits else "no hits"
+
+
+def _read_lines(arguments: ToolArguments, root: str) -> str:
+    where = _inside(root, str(arguments.get("path") or ""))
+    if where is None or not os.path.isfile(where):
+        return "no such file in the repository"
+    start = max(1, int(arguments.get("start") or 1))
+    end = int(arguments.get("end") or (start + 200))
+    try:
+        with open(where, encoding="utf-8", errors="replace") as handle:
+            lines = handle.readlines()
+    except OSError as exc:
+        return f"cannot read: {exc}"
+    chunk = lines[start - 1:end]
+    return "".join(f"{start + index}: {text_line}" for index, text_line in enumerate(chunk)) or "empty"
+
+
+_GREP_HANDLERS: dict[str, Callable[[ToolArguments, str], str]] = {
+    "grep": _grep_hits,
+    "read": _read_lines,
+}
+
+
+def _run_grep_tool(symbol_name: str, arguments: ToolArguments, repo: str) -> str:
     """grep and read, over this repository only, reading nothing else and
     running nothing. There is no shell here on purpose: the point of the
     comparison is what the map saves an agent that searches files, not what
     a sandbox does with a command line."""
-    root = os.path.realpath(repo)
-    if symbol_name == "grep":
-        try:
-            pattern = re.compile(str(arguments.get("pattern") or ""), re.IGNORECASE)
-        except re.error as exc:
-            return f"bad pattern: {exc}"
-        where = _inside(root, str(arguments.get("path") or "."))
-        if where is None:
-            return "path is outside the repository"
-        paths = [where] if os.path.isfile(where) else list(_walk(where))
-        hits = []
-        for path in paths:
-            try:
-                with open(path, encoding="utf-8", errors="replace") as handle:
-                    for index, text_line in enumerate(handle, 1):
-                        if pattern.search(text_line):
-                            hits.append(f"{os.path.relpath(path, root)}:{index}: "
-                                        f"{text_line.rstrip()[:200]}")
-                            if len(hits) >= HITS_LIMIT:
-                                return "\n".join(hits) + "\n… more hits not shown"
-            except OSError:
-                continue
-        return "\n".join(hits) if hits else "no hits"
-    if symbol_name == "read":
-        where = _inside(root, str(arguments.get("path") or ""))
-        if where is None or not os.path.isfile(where):
-            return "no such file in the repository"
-        start = max(1, int(arguments.get("start") or 1))
-        end = int(arguments.get("end") or (start + 200))
-        try:
-            with open(where, encoding="utf-8", errors="replace") as handle:
-                lines = handle.readlines()
-        except OSError as exc:
-            return f"cannot read: {exc}"
-        chunk = lines[start - 1:end]
-        return "".join(f"{start + index}: {text_line}" for index, text_line in enumerate(chunk)) or "empty"
-    return f"no tool named {symbol_name!r}"
+    handler = _GREP_HANDLERS.get(symbol_name)
+    if handler is None:
+        return f"no tool named {symbol_name!r}"
+    return handler(arguments, os.path.realpath(repo))
 
 
 _SYSTEM = ("You answer questions about one repository. Use the tools to find "
@@ -1102,9 +1174,7 @@ def run_agent(out_dir: str, repo: str, number: int, seed: int, model: str,
               "ANTHROPIC_API_KEY in the environment and run it again. Nothing "
               "was sent.", file=sys.stderr)
         return 2
-    try:
-        import anthropic
-    except ImportError:
+    if not ANTHROPIC_AVAILABLE:
         print("wawe-eval --agent needs the anthropic package, which the core "
               "does not depend on: pip install 'where-are-we[eval-agent]'.",
               file=sys.stderr)

@@ -20,13 +20,40 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
-import importlib
 import json
 import os
 import sqlite3
 import sys
 
 from where_are_we._mapper.walk import _write_atomic
+
+# And turning the semantic side off is a switch of its own, because that is what
+# it is: a state, not the absence of a model name. A deployment that does not
+# want to pay for embeddings - measured at 2.3-5.3s a `find` against 1.0s, and
+# eleven map servers starting at once that never finished starting - says so
+# here, and every reader below asks available() rather than guessing from a
+# name. Off, 0, no and false all mean off; anything else means on.
+_SEMANTIC_OFF = os.getenv("WAWE_SEMANTIC", "").strip().lower() in {
+    "0", "off", "no", "false"}
+SEMANTIC_LIBRARIES_PRESENT = False
+RERANKER_PRESENT = False
+if not _SEMANTIC_OFF:
+    try:
+        from fastembed import TextEmbedding
+        from numpy import argsort, array, asarray, frombuffer, stack
+        from numpy import load as load_array
+        from numpy import save as save_array
+        from numpy.linalg import norm
+    except ImportError:
+        pass
+    else:
+        SEMANTIC_LIBRARIES_PRESENT = True
+    try:
+        from fastembed.rerank.cross_encoder import TextCrossEncoder
+    except ImportError:
+        pass
+    else:
+        RERANKER_PRESENT = True
 
 INDEX_MATRIX = "semantic_index.npy"
 INDEX_CHUNKS = "semantic_index.json"
@@ -36,14 +63,6 @@ INDEX_CHUNKS = "semantic_index.json"
 # process with it. An empty setting here means the same as an unset one.
 _BI_MODEL = os.getenv("WAWE_EMBED_MODEL") or "BAAI/bge-small-en-v1.5"
 _CROSS_MODEL = os.getenv("WAWE_RERANK_MODEL") or "Xenova/ms-marco-MiniLM-L-6-v2"
-# And turning the semantic side off is a switch of its own, because that is what
-# it is: a state, not the absence of a model name. A deployment that does not
-# want to pay for embeddings - measured at 2.3-5.3s a `find` against 1.0s, and
-# eleven map servers starting at once that never finished starting - says so
-# here, and every reader below asks available() rather than guessing from a
-# name. Off, 0, no and false all mean off; anything else means on.
-_SEMANTIC_OFF = os.getenv("WAWE_SEMANTIC", "").strip().lower() in {
-    "0", "off", "no", "false"}
 # One sqlite file to keep embeddings in between runs, or "" for no cache. Read
 # beside the two model names it belongs with rather than in the middle of the
 # function that embeds.
@@ -59,12 +78,7 @@ _WARNED: set[str] = set()
 def available() -> bool:
     if _SEMANTIC_OFF:
         return False
-    try:
-        importlib.import_module("fastembed")
-        importlib.import_module("numpy")
-    except ImportError:
-        return False
-    return True
+    return SEMANTIC_LIBRARIES_PRESENT
 
 
 def token_counter():
@@ -90,14 +104,14 @@ def token_counter():
 
 def _embedder():
     if "bi" not in _MODELS:
-        from fastembed import TextEmbedding
         _MODELS["bi"] = TextEmbedding(_BI_MODEL)
     return _MODELS["bi"]
 
 
 def _reranker():
     if "cross" not in _MODELS:
-        from fastembed.rerank.cross_encoder import TextCrossEncoder
+        if not RERANKER_PRESENT:
+            raise ImportError("fastembed.rerank.cross_encoder is not installed")
         _MODELS["cross"] = TextCrossEncoder(_CROSS_MODEL)
     return _MODELS["cross"]
 
@@ -206,14 +220,13 @@ def build_index(out_dir: str, corpora: list[tuple[str, str]]) -> str:
                 return f"semantic index current ({len(chunks)} chunks)"
     except (OSError, ValueError):
         pass
-    import numpy as np
     os.makedirs(out_dir, exist_ok=True)
     texts = [f"{candidate['title']}\n{candidate['text']}" for candidate in chunks]
     matrix = _embed_cached(texts)
-    matrix /= (np.linalg.norm(matrix, axis=1, keepdims=True) + 1e-9)
+    matrix /= (norm(matrix, axis=1, keepdims=True) + 1e-9)
     # Both replaced rather than written in place, and the matrix first, so a
-    # reader never meets a half-written index. np.save's own open(..., "wb")
-    # truncates, and a zero-byte .npy is what makes np.load raise EOFError,
+    # reader never meets a half-written index. save_array's own open(..., "wb")
+    # truncates, and a zero-byte .npy is what makes load_array raise EOFError,
     # which search()'s except (OSError, ValueError) does not catch: a build
     # rewriting the index while a session asked it took the MCP server down
     # for the rest of that session.
@@ -221,7 +234,7 @@ def build_index(out_dir: str, corpora: list[tuple[str, str]]) -> str:
     tmp_matrix = f"{matrix_path}.{os.getpid()}.tmp"
     try:
         with open(tmp_matrix, "wb") as handle:
-            np.save(handle, matrix)
+            save_array(handle, matrix)
         os.replace(tmp_matrix, matrix_path)
     except OSError:
         with contextlib.suppress(OSError):
@@ -242,20 +255,18 @@ def build_index(out_dir: str, corpora: list[tuple[str, str]]) -> str:
 # hash), living wherever WAWE_EMBED_CACHE points (unset = no cache, exactly
 # the old behavior). It stores raw vectors; normalization stays the caller's.
 def _embed_cached(texts: list):
-    import numpy as np
     cache_path = EMBED_CACHE
     if not cache_path:
-        return np.array(list(_embedder().embed(texts)), dtype="float32")
+        return array(list(_embedder().embed(texts)), dtype="float32")
     try:
         return _embed_with_cache(cache_path, texts)
     except (OSError, sqlite3.Error, ValueError) as exc:
         print(f"embed cache unavailable, embedding without it: {exc}",
               file=sys.stderr)
-        return np.array(list(_embedder().embed(texts)), dtype="float32")
+        return array(list(_embedder().embed(texts)), dtype="float32")
 
 
 def _embed_with_cache(cache_path: str, texts: list):
-    import numpy as np
     keys = [hashlib.sha256((_BI_MODEL + "\x00" + token_text).encode()).hexdigest()
             for token_text in texts]
     con = sqlite3.connect(cache_path, timeout=30)
@@ -273,25 +284,25 @@ def _embed_with_cache(cache_path: str, texts: list):
                     "SELECT key, dim, blob FROM vec "
                     "WHERE key IN (SELECT value FROM json_each(?))",
                     (json.dumps(batch),)):
-                have[lookup_key] = np.frombuffer(blob, dtype="float32", count=dim)
+                have[lookup_key] = frombuffer(blob, dtype="float32", count=dim)
         missing = [index for index, key_item in enumerate(keys) if key_item not in have]
         if missing:
             fresh = list(_embedder().embed([texts[index] for index in missing]))
             map_rows = []
             for index, vec in zip(missing, fresh, strict=False):
-                array_items = np.asarray(vec, dtype="float32")
+                array_items = asarray(vec, dtype="float32")
                 have[keys[index]] = array_items
                 map_rows.append((keys[index], len(array_items), array_items.tobytes()))
             con.executemany("INSERT OR REPLACE INTO vec VALUES (?,?,?)", map_rows)
             con.commit()
     finally:
         con.close()
-    return np.stack([np.array(have[entry_key], dtype="float32") for entry_key in keys])
+    return stack([array(have[entry_key], dtype="float32") for entry_key in keys])
 
 
-def search(out_dir: str, query: str, k: int = 6,
+def search(out_dir: str, query: str, count: int = 6,
            *, rerank: bool = True) -> list[dict]:
-    """Top-k chunks for the query: bi-encoder recall, cross-encoder precision.
+    """Top-`count` chunks for the query: bi-encoder recall, cross-encoder precision.
 
     Returns [] when there is no index or no library - the caller's keyword
     path is the fallback, not an error.
@@ -299,13 +310,12 @@ def search(out_dir: str, query: str, k: int = 6,
     if not available():
         return []
     try:
-        import numpy as np
-        matrix = np.load(os.path.join(out_dir, INDEX_MATRIX))
+        matrix = load_array(os.path.join(out_dir, INDEX_MATRIX))
         with open(os.path.join(out_dir, INDEX_CHUNKS), encoding="utf-8") as handle:
             chunks = (json.load(handle) or {}).get("chunks") or []
     except (OSError, ValueError, EOFError) as exc:
         # A build rewriting the index mid-read (or a zero-byte file, which
-        # is exactly the state `np.save`'s own `open(..., "wb")` creates
+        # is exactly the state `save_array`'s own `open(..., "wb")` creates
         # before it has written anything) is not an error for the caller:
         # the keyword answer stands alone, the same as "no index at all".
         if "corrupt_index" not in _WARNED:
@@ -315,20 +325,20 @@ def search(out_dir: str, query: str, k: int = 6,
         return []
     if len(chunks) != len(matrix):
         return []
-    query_text = np.array(list(_embedder().embed([query])), dtype="float32")[0]
-    query_text /= (np.linalg.norm(query_text) + 1e-9)
+    query_text = array(list(_embedder().embed([query])), dtype="float32")[0]
+    query_text /= (norm(query_text) + 1e-9)
     sims = matrix @ query_text
-    wide = min(len(chunks), max(k * 5, 30))
-    order = np.argsort(-sims)[:wide]
+    wide = min(len(chunks), max(count * 5, 30))
+    order = argsort(-sims)[:wide]
     picked = [dict(chunks[index], score=float(sims[index])) for index in order]
-    if rerank and len(picked) > k:
+    if rerank and len(picked) > count:
         with contextlib.suppress(OSError, ImportError, RuntimeError, ValueError):
             texts = [f"{candidate['title']}\n{candidate['text']}"[:2000] for candidate in picked]
             scores = list(_reranker().rerank(query, texts))
             for candidate, string_item in zip(picked, scores, strict=False):
                 candidate["score"] = float(string_item)
             picked.sort(key=lambda candidate: -candidate["score"])
-    return picked[:k]
+    return picked[:count]
 
 
 def cluster(texts: list[str], threshold: float = 0.82) -> list[list[int]]:
@@ -338,9 +348,8 @@ def cluster(texts: list[str], threshold: float = 0.82) -> list[list[int]]:
     """
     if not available() or not texts:
         return [[index] for index in range(len(texts))]
-    import numpy as np
-    map_doc = np.array(list(_embedder().embed(texts)), dtype="float32")
-    map_doc /= (np.linalg.norm(map_doc, axis=1, keepdims=True) + 1e-9)
+    map_doc = array(list(_embedder().embed(texts)), dtype="float32")
+    map_doc /= (norm(map_doc, axis=1, keepdims=True) + 1e-9)
     groups: list[list[int]] = []
     centroids: list = []
     for index in range(len(texts)):
@@ -356,5 +365,5 @@ def cluster(texts: list[str], threshold: float = 0.82) -> list[list[int]]:
             groups[best].append(index)
             number = len(groups[best])
             centroids[best] = (centroids[best] * (number - 1) + map_doc[index]) / number
-            centroids[best] /= (np.linalg.norm(centroids[best]) + 1e-9)
+            centroids[best] /= (norm(centroids[best]) + 1e-9)
     return groups

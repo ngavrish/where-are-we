@@ -15,6 +15,7 @@ import os
 import re
 from datetime import UTC, datetime
 from itertools import accumulate
+from typing import NamedTuple
 
 from where_are_we import source
 
@@ -23,6 +24,8 @@ from where_are_we import source
 # `__init__` can reach, so it would put `ask` on a cycle with the facade.
 # `tests/golden/import_graph.py` is what says so.
 from where_are_we._mapper import rank as _rank_graph
+from where_are_we._mapper.declare import find_text
+from where_are_we._mapper.handles import _cut_row, _encode
 from where_are_we.graph import BLOCKS as AFFECTED_BLOCKS
 from where_are_we.graph import (
     DEAD_BLOCKS,
@@ -302,31 +305,6 @@ def _head_slug(heading: str) -> str:
     content = heading.lstrip("#").strip()
     digest = hashlib.blake2s(content.encode("utf-8"), digest_size=2).hexdigest()
     return f"{_cut_slug(_slug(content), SLUG_HEAD_MAX)}-{digest}"
-
-
-# Everything a handle field may carry as itself. Everything else is
-# percent-encoded, so the field holds no space, no parenthesis and no `:`, and
-# the parser regex a reader is given still finds the whole handle.
-_FIELD_SAFE = frozenset(
-    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_")
-
-
-def _encode(content: str) -> str:
-    """The question, exactly, as one handle field.
-
-    Percent-encoded UTF-8, like a URL: `pre-commit` is `pre%2Dcommit` and
-    `支払い処理` is its bytes. Lossless on purpose, and the reason is not
-    tidiness. A slug of the words dropped their punctuation, so the handle on
-    `ask("pre-commit")`'s tail re-asked the map about `pre` and `commit`, two
-    different words with two different rankings, and handed back rows that
-    were not the rows that answer left out. A word in a script this cannot
-    spell in ASCII slugged to nothing at all.
-    """
-    collected = []
-    for byte in (content or "").encode("utf-8"):
-        char = chr(byte)
-        collected.append(char if char in _FIELD_SAFE else f"%{byte:02X}")
-    return "".join(collected) or "%20"
 
 
 def _decode(field: str) -> str:
@@ -1647,6 +1625,306 @@ def _ranked(map_path: str, expanded: list, terms: list) -> list:
     return scored
 
 
+class _StaleHandle(Exception):
+    """A handle that no longer names anything; the message is the reason."""
+
+
+class _Handle(NamedTuple):
+    kind: str
+    fields: list[str]
+    sfield: str
+    scope: dict | None
+    offset: int
+
+
+def _parse_handle(map_path: str, handle: str) -> _Handle:
+    handle = (handle or "").strip()
+    if not handle.startswith(HANDLE_PREFIX):
+        raise _StaleHandle(f"{handle!r} is not a handle; they start with 'more:'")
+    pieces = handle[len(HANDLE_PREFIX):].split(":")
+    kind = pieces[0] if pieces else ""
+    fields = pieces[1:]
+    widths = {"rows": 3, "unmatched": 3, "defs": 2, "sections": 2, "find": 2,
+              "at": 2, "ctx": 3, "aff": 4}
+    # The graph answers say how wide their own handles are, so an answer
+    # added there is resolvable here without a second list to keep true.
+    widths.update({kind: how[0] for kind, how in _GRAPH_MORE.items()})
+    # The four kinds an answer's scope can reach. `find` searches the lines
+    # and `at` a definition; neither is ordered by `--files`, so neither
+    # carries the field and a handle that puts one there is malformed. `ctx`
+    # is out for the same reason from the other side: `context` takes no
+    # files, so no answer it prints is ordered by a scope. If it ever gains
+    # one, it belongs in this tuple and nowhere else. `aff` carries a file
+    # list of its own and is still not scoped: those files are the question
+    # it answers rather than an ordering laid over an answer to another one.
+    scoped = ("rows", "unmatched", "defs", "sections")
+    if kind not in widths:
+        raise _StaleHandle(f"{kind!r} is not one of " + ", ".join(widths))
+    sfield = ""
+    if kind in scoped and len(fields) == widths[kind] + 1:
+        sfield, fields = fields[-1], fields[:-1]
+    if len(fields) != widths[kind]:
+        want = (f"{widths[kind]} fields after the kind, or {widths[kind] + 1} "
+                f"with a scope," if kind in scoped
+                else f"{widths[kind]} fields after the kind,")
+        raise _StaleHandle(f"a more:{kind} handle has {want} this one has "
+                           f"{len(fields) + (1 if sfield else 0)}")
+    try:
+        scope = _scope_from_field(map_path, sfield) if sfield else None
+    except ValueError as exc:
+        raise _StaleHandle(f"{sfield!r} is not a file list this wrote: {exc}") from exc
+    try:
+        offset = int(fields[-1])
+    except ValueError as exc:
+        raise _StaleHandle(f"{fields[-1]!r} is not an offset") from exc
+    if offset < 0:
+        raise _StaleHandle("an offset cannot be negative")
+    return _Handle(kind, fields, sfield, scope, offset)
+
+
+def _more_at(map_path: str, parsed: _Handle, limit: int) -> str:
+    # The same lookup `at()` did, from the same map, continuing from the
+    # line this offset counts to. Nothing is stored between the two calls:
+    # the place is in the handle, and the definition it names is whatever
+    # the map on disk now says it is.
+    try:
+        place = _decode(parsed.fields[0])
+    except ValueError as exc:
+        raise _StaleHandle(f"{parsed.fields[0]!r} is not a place this wrote: {exc}") from exc
+    return definition_at(map_path, place, limit, parsed.offset)
+
+
+def _more_context(map_path: str, parsed: _Handle, limit: int) -> str:
+    # One block of a `context` answer, from the line this offset counts
+    # to. Nothing is stored between the two calls either: the block and
+    # the name are in the handle, and the block is composed again from
+    # the same functions over the map on disk, at this call's own budget.
+    fields, offset = parsed.fields, parsed.offset
+    block = fields[0]
+    if block not in CONTEXT_NAMES:
+        raise _StaleHandle(f"{block!r} is not a context block; they are "
+                           + ", ".join(CONTEXT_NAMES))
+    try:
+        named = _decode(fields[1])
+    except ValueError as exc:
+        raise _StaleHandle(f"{fields[1]!r} is not a name this wrote: {exc}") from exc
+    lines = _context_lines(map_path, block, named, limit)
+    if offset >= len(lines):
+        raise _StaleHandle(f"the {block} block for {named!r} is {len(lines)} "
+                           f"line{'' if len(lines) == 1 else 's'} long, and "
+                           f"this handle asks for line {offset + 1} of it")
+
+    def ctx_handle(received: int) -> str:
+        return f"more:ctx:{block}:{fields[1]}:{received}"
+
+    chunk, reached = _context_chunk(CONTEXT_HEADS[block], lines[offset:],
+                                    limit, block, fields[1], base=offset)
+    if reached == offset:
+        return _cut_row(CONTEXT_HEADS[block], lines[offset], limit,
+                        ctx_handle, offset, total=len(lines)) or chunk
+    return chunk
+
+
+def _more_affected(map_path: str, parsed: _Handle, limit: int) -> str:
+    # The same walk `affected` did, from the same map, continuing from
+    # the line this offset counts to. Nothing is stored between the two
+    # calls: the block, the files and the depth are in the handle, and
+    # the graph is whatever the map on disk now holds.
+    fields, offset = parsed.fields, parsed.offset
+    block = fields[0]
+    if block not in AFFECTED_NAMES and block not in AFFECTED_FORMATS:
+        raise _StaleHandle(f"{block!r} is not an affected block; they are "
+                           + ", ".join(AFFECTED_NAMES + AFFECTED_FORMATS))
+    try:
+        named = [file_path for file_path in _decode(fields[1]).split(",") if file_path]
+    except ValueError as exc:
+        raise _StaleHandle(f"{fields[1]!r} is not a file list this wrote: {exc}") from exc
+    try:
+        walked = int(fields[2])
+    except ValueError as exc:
+        raise _StaleHandle(f"{fields[2]!r} is not a depth") from exc
+    outcome = affected(load_map(os.path.dirname(map_path) or "."), named,
+                       walked)
+    lines = block_lines(outcome, block)
+    if offset >= len(lines):
+        raise _StaleHandle(f"the {block} block for {', '.join(named)} is "
+                           f"{len(lines)} line{'' if len(lines) == 1 else 's'} "
+                           f"long, and this handle asks for line {offset + 1} "
+                           "of it")
+    heading = (format_head(outcome, block) if block in AFFECTED_FORMATS
+               else AFFECTED_HEADS[block])
+
+    def aff_handle(obtained: int) -> str:
+        return f"more:aff:{block}:{fields[1]}:{walked}:{obtained}"
+
+    chunk, reached = _block_chunk(heading, lines[offset:], limit, aff_handle,
+                                  offset)
+    if reached == offset:
+        return _cut_row(heading, lines[offset], limit, aff_handle, offset,
+                        total=len(lines)) or chunk
+    return chunk
+
+
+def _more_find(map_path: str, parsed: _Handle, limit: int) -> str:
+    try:
+        phrase = _decode(parsed.fields[0])
+    except ValueError as exc:
+        raise _StaleHandle(f"{parsed.fields[0]!r} is not a phrase this wrote: {exc}") from exc
+    # Two ceilings, because `find` counts hits and `more` counts
+    # characters: 40 is `find`'s own limit, so `more` never returns more
+    # hits than `find` would, and `room` is this call's budget, which
+    # `find_text` fills with whole hits and no more.
+    return find_text(os.path.dirname(map_path) or ".", phrase, 40,
+                     parsed.offset, room=limit)
+
+
+def _more_defs(map_path: str, parsed: _Handle, words: str, terms: list,
+               candidates: list, *, limit: int) -> str:
+    offset, sfield = parsed.offset, parsed.sfield
+    map_rows = _files_first(definitions_for(map_path, terms, candidates, cap=0),
+                            parsed.scope)
+    if offset >= len(map_rows):
+        raise _StaleHandle(f"{len(map_rows)} names in this map hold {words!r}, "
+                           f"and this handle asks for number {offset + 1}")
+    block, reached = _defined_here(map_rows[offset:], limit, words, offset,
+                                   sfield)
+    if reached == offset:
+        scoped = f":{sfield}" if sfield else ""
+        return _cut_row(
+            "## Defined here", map_rows[offset], limit,
+            lambda received: f"more:defs:{_encode(words)}:{received}{scoped}",
+            offset, total=len(map_rows)) or block
+    return block
+
+
+def _more_sections(parsed: _Handle, scored: list, words: str, expanded: list,
+                   limit: int) -> str:
+    offset, sfield = parsed.offset, parsed.sfield
+    if offset >= len(scored):
+        raise _StaleHandle(f"{len(scored)} sections mention {words!r}, and this "
+                           f"handle asks for number {offset + 1}")
+    # Contiguous, unlike `ask()`'s own loop: this is walking a list from
+    # an offset, and the handle it prints has to be further along than the
+    # one it was given or a caller chaining handles never terminates. So
+    # it stops at the first section that does not fit rather than skipping
+    # it for a shorter one behind it.
+    # The note is held back before anything else is printed, not offered
+    # whatever is left at the end. It carries the handle that continues
+    # this walk, and a continuation that cannot say where it stopped ends
+    # the chain in the middle of the list it was asked to finish.
+    hold = len(f"… more sections match; ask for something narrower, or "
+               f"more:sections:{_encode(words)}:{len(scored)}"
+               f"{':' + sfield if sfield else ''}") + 2
+    collected, room, reached = [], limit - hold, offset
+    for index, (_hits, heading_text, block_text) in enumerate(scored[offset:], offset):
+        chunk, attempted, handed = _section_answer(heading_text, block_text, expanded, room,
+                                                   words, scope=parsed.scope)
+        if not attempted:
+            break
+        if chunk and not handed and index > offset:
+            break  # leave this whole section to the next call, with room
+        reached = index + 1
+        if chunk:
+            collected.append(chunk)
+            room -= len(chunk) + 2
+    if reached == offset:
+        # A section whose head alone overruns. The unit this chain
+        # carries is a section rather than a row, so there is nothing to
+        # cut to fit; what matters is the same, that the chain advances,
+        # so this names the section it stepped over and hands on a handle
+        # past it. Refusing here put every section after it out of reach.
+        symbol_name = scored[offset][1].lstrip("#").strip()
+        text_line = _skipped_line(symbol_name, offset, limit)
+        if not text_line:
+            # Below about thirty characters there is no sentence to say
+            # this in. `_block_chunk` returns nothing in the same corner
+            # rather than overrunning to explain itself.
+            return ""
+        # The room the note may take is what this line left, not the
+        # whole budget: `limit` is a ceiling here as it is everywhere
+        # else in this module, and handing `_more_note` the ceiling
+        # defeats both halves of its own job. And a handle only where
+        # there is a section after this one to fetch, which is the guard
+        # the normal path below has as `reached < len(scored)`; without
+        # it the last section printed a handle for an offset one past
+        # the end, and following it was refused.
+        note = (_more_note(limit - len(text_line) - 1, words, offset + 1, unshown=True,
+                           sfield=sfield)
+                if offset + 1 < len(scored) else "")
+        return "\n".join([text_line] + ([note.strip()] if note else []))
+    room += hold
+    if reached < len(scored):
+        note = _more_note(room, words, reached, unshown=True, sfield=sfield)
+        if note:
+            collected.append(note)
+    return "\n\n".join(collected) or (
+        f"sections {offset + 1} to {reached} of {len(scored)} hold no row "
+        f"that mentions {words!r}")
+
+
+def _more_rows(parsed: _Handle, scored: list, words: str, expanded: list,
+               limit: int) -> str:
+    fields, kind, offset, sfield = parsed.fields, parsed.kind, parsed.offset, parsed.sfield
+    for _hits, heading_text, block_text in scored:
+        if _head_slug(heading_text) != fields[0]:
+            continue
+        matching, other = _rows_by_match(block_text, expanded)
+        map_rows = _files_first(matching if kind == "rows" else other, parsed.scope)
+        what = "matching rows" if kind == "rows" else "rows that do not mention it"
+        if offset >= len(map_rows):
+            raise _StaleHandle(f"{heading_text.lstrip('#').strip()!r} has {len(map_rows)} "
+                               f"{what} for {words!r}, and this handle asks for "
+                               f"number {offset + 1}")
+        chunk, _attempted, reached, _handed = _rows_chunk(
+            heading_text, map_rows[offset:], 0, limit, fields[0], words=_encode(words), base=offset, kind=kind,
+            sfield=sfield)
+        if reached == offset:
+            scoped = f":{sfield}" if sfield else ""
+            return _cut_row(
+                heading_text, map_rows[offset], limit,
+                lambda fetched, scoped=scoped: (f"more:{kind}:{fields[0]}:{_encode(words)}:"
+                             f"{fetched}{scoped}"),
+                offset, total=len(map_rows)) or chunk
+        return chunk
+    raise _StaleHandle(f"no section called {fields[0]!r} mentions {words!r}")
+
+
+def _more_ranked(map_path: str, parsed: _Handle, limit: int) -> str:
+    try:
+        words, terms, expanded, candidates = _handle_words(parsed.fields[-2])
+    except ValueError as exc:
+        raise _StaleHandle(f"{parsed.fields[-2]!r} is not a question this wrote: {exc}") from exc
+    if not terms:
+        raise _StaleHandle(f"{words!r} holds no word to ask about")
+
+    if parsed.kind == "defs":
+        return _more_defs(map_path, parsed, words, terms, candidates, limit=limit)
+
+    try:
+        scored = _ranked(map_path, expanded, terms)
+    except OSError as exc:
+        return f"no map at {map_path}: {exc}"
+
+    if parsed.kind == "sections":
+        return _more_sections(parsed, scored, words, expanded, limit)
+    return _more_rows(parsed, scored, words, expanded, limit)
+
+
+def _continue_handle(map_path: str, parsed: _Handle, limit: int) -> str:
+    kind = parsed.kind
+    if kind == "at":
+        return _more_at(map_path, parsed, limit)
+    if kind == "ctx":
+        return _more_context(map_path, parsed, limit)
+    if kind == "aff":
+        return _more_affected(map_path, parsed, limit)
+    if kind in _GRAPH_MORE:
+        return _graph_more(map_path, kind, parsed.fields, parsed.offset, limit)
+    if kind == "find":
+        return _more_find(map_path, parsed, limit)
+    return _more_ranked(map_path, parsed, limit)
+
+
 def more(map_path: str, handle: str, limit: int = 4000) -> str:
     """The rest of a list an answer cut short, from the handle it printed.
 
@@ -1674,252 +1952,10 @@ def more(map_path: str, handle: str, limit: int = 4000) -> str:
     as a ceiling and not a target, and a tail carrying the next handle when
     there is still more after this.
     """
-    handle = (handle or "").strip()
-    if not handle.startswith(HANDLE_PREFIX):
-        return _stale(f"{handle!r} is not a handle; they start with 'more:'")
-    pieces = handle[len(HANDLE_PREFIX):].split(":")
-    kind = pieces[0] if pieces else ""
-    fields = pieces[1:]
-    widths = {"rows": 3, "unmatched": 3, "defs": 2, "sections": 2, "find": 2,
-              "at": 2, "ctx": 3, "aff": 4}
-    # The graph answers say how wide their own handles are, so an answer
-    # added there is resolvable here without a second list to keep true.
-    widths.update({kind: how[0] for kind, how in _GRAPH_MORE.items()})
-    # The four kinds an answer's scope can reach. `find` searches the lines
-    # and `at` a definition; neither is ordered by `--files`, so neither
-    # carries the field and a handle that puts one there is malformed. `ctx`
-    # is out for the same reason from the other side: `context` takes no
-    # files, so no answer it prints is ordered by a scope. If it ever gains
-    # one, it belongs in this tuple and nowhere else. `aff` carries a file
-    # list of its own and is still not scoped: those files are the question
-    # it answers rather than an ordering laid over an answer to another one.
-    scoped = ("rows", "unmatched", "defs", "sections")
-    if kind not in widths:
-        return _stale(f"{kind!r} is not one of " + ", ".join(widths))
-    sfield = ""
-    if kind in scoped and len(fields) == widths[kind] + 1:
-        sfield, fields = fields[-1], fields[:-1]
-    if len(fields) != widths[kind]:
-        want = (f"{widths[kind]} fields after the kind, or {widths[kind] + 1} "
-                f"with a scope," if kind in scoped
-                else f"{widths[kind]} fields after the kind,")
-        return _stale(f"a more:{kind} handle has {want} this one has "
-                      f"{len(fields) + (1 if sfield else 0)}")
     try:
-        scope = _scope_from_field(map_path, sfield) if sfield else None
-    except ValueError as exc:
-        return _stale(f"{sfield!r} is not a file list this wrote: {exc}")
-    try:
-        offset = int(fields[-1])
-    except ValueError:
-        return _stale(f"{fields[-1]!r} is not an offset")
-    if offset < 0:
-        return _stale("an offset cannot be negative")
-
-    if kind == "at":
-        # The same lookup `at()` did, from the same map, continuing from the
-        # line this offset counts to. Nothing is stored between the two calls:
-        # the place is in the handle, and the definition it names is whatever
-        # the map on disk now says it is.
-        try:
-            place = _decode(fields[0])
-        except ValueError as exc:
-            return _stale(f"{fields[0]!r} is not a place this wrote: {exc}")
-        return at(map_path, place, limit, offset)
-
-    if kind == "ctx":
-        # One block of a `context` answer, from the line this offset counts
-        # to. Nothing is stored between the two calls either: the block and
-        # the name are in the handle, and the block is composed again from
-        # the same functions over the map on disk, at this call's own budget.
-        block = fields[0]
-        if block not in CONTEXT_NAMES:
-            return _stale(f"{block!r} is not a context block; they are "
-                          + ", ".join(CONTEXT_NAMES))
-        try:
-            named = _decode(fields[1])
-        except ValueError as exc:
-            return _stale(f"{fields[1]!r} is not a name this wrote: {exc}")
-        lines = _context_lines(map_path, block, named, limit)
-        if offset >= len(lines):
-            return _stale(f"the {block} block for {named!r} is {len(lines)} "
-                          f"line{'' if len(lines) == 1 else 's'} long, and "
-                          f"this handle asks for line {offset + 1} of it")
-        def ctx_handle(received: int) -> str:
-            return f"more:ctx:{block}:{fields[1]}:{received}"
-
-        chunk, reached = _context_chunk(CONTEXT_HEADS[block], lines[offset:],
-                                        limit, block, fields[1], base=offset)
-        if reached == offset:
-            return _cut_row(CONTEXT_HEADS[block], lines[offset], limit,
-                            ctx_handle, offset, total=len(lines)) or chunk
-        return chunk
-
-    if kind == "aff":
-        # The same walk `affected` did, from the same map, continuing from
-        # the line this offset counts to. Nothing is stored between the two
-        # calls: the block, the files and the depth are in the handle, and
-        # the graph is whatever the map on disk now holds.
-        block = fields[0]
-        if block not in AFFECTED_NAMES and block not in AFFECTED_FORMATS:
-            return _stale(f"{block!r} is not an affected block; they are "
-                          + ", ".join(AFFECTED_NAMES + AFFECTED_FORMATS))
-        try:
-            named = [file_path for file_path in _decode(fields[1]).split(",") if file_path]
-        except ValueError as exc:
-            return _stale(f"{fields[1]!r} is not a file list this wrote: {exc}")
-        try:
-            walked = int(fields[2])
-        except ValueError:
-            return _stale(f"{fields[2]!r} is not a depth")
-        outcome = affected(load_map(os.path.dirname(map_path) or "."), named,
-                          walked)
-        lines = block_lines(outcome, block)
-        if offset >= len(lines):
-            return _stale(f"the {block} block for {', '.join(named)} is "
-                          f"{len(lines)} line{'' if len(lines) == 1 else 's'} "
-                          f"long, and this handle asks for line {offset + 1} "
-                          "of it")
-        heading = (format_head(outcome, block) if block in AFFECTED_FORMATS
-                else AFFECTED_HEADS[block])
-        def aff_handle(obtained: int) -> str:
-            return f"more:aff:{block}:{fields[1]}:{walked}:{obtained}"
-
-        chunk, reached = _block_chunk(heading, lines[offset:], limit, aff_handle,
-                                      offset)
-        if reached == offset:
-            return _cut_row(heading, lines[offset], limit, aff_handle, offset,
-                            total=len(lines)) or chunk
-        return chunk
-
-    if kind in _GRAPH_MORE:
-        return _graph_more(map_path, kind, fields, offset, limit)
-
-    if kind == "find":
-        from where_are_we._mapper.declare import find_text
-        try:
-            phrase = _decode(fields[0])
-        except ValueError as exc:
-            return _stale(f"{fields[0]!r} is not a phrase this wrote: {exc}")
-        # Two ceilings, because `find` counts hits and `more` counts
-        # characters: 40 is `find`'s own limit, so `more` never returns more
-        # hits than `find` would, and `room` is this call's budget, which
-        # `find_text` fills with whole hits and no more.
-        return find_text(os.path.dirname(map_path) or ".", phrase, 40,
-                         offset, room=limit)
-
-    try:
-        words, terms, expanded, candidates = _handle_words(fields[-2])
-    except ValueError as exc:
-        return _stale(f"{fields[-2]!r} is not a question this wrote: {exc}")
-    if not terms:
-        return _stale(f"{words!r} holds no word to ask about")
-
-    if kind == "defs":
-        map_rows = _files_first(definitions_for(map_path, terms, candidates, cap=0),
-                            scope)
-        if offset >= len(map_rows):
-            return _stale(f"{len(map_rows)} names in this map hold {words!r}, "
-                          f"and this handle asks for number {offset + 1}")
-        block, reached = _defined_here(map_rows[offset:], limit, words, offset,
-                                       sfield)
-        if reached == offset:
-            scoped = f":{sfield}" if sfield else ""
-            return _cut_row(
-                "## Defined here", map_rows[offset], limit,
-                lambda received: f"more:defs:{_encode(words)}:{received}{scoped}",
-                offset, total=len(map_rows)) or block
-        return block
-
-    try:
-        scored = _ranked(map_path, expanded, terms)
-    except OSError as exc:
-        return f"no map at {map_path}: {exc}"
-
-    if kind == "sections":
-        if offset >= len(scored):
-            return _stale(f"{len(scored)} sections mention {words!r}, and this "
-                          f"handle asks for number {offset + 1}")
-        # Contiguous, unlike `ask()`'s own loop: this is walking a list from
-        # an offset, and the handle it prints has to be further along than the
-        # one it was given or a caller chaining handles never terminates. So
-        # it stops at the first section that does not fit rather than skipping
-        # it for a shorter one behind it.
-        # The note is held back before anything else is printed, not offered
-        # whatever is left at the end. It carries the handle that continues
-        # this walk, and a continuation that cannot say where it stopped ends
-        # the chain in the middle of the list it was asked to finish.
-        hold = len(f"… more sections match; ask for something narrower, or "
-                   f"more:sections:{_encode(words)}:{len(scored)}"
-                   f"{':' + sfield if sfield else ''}") + 2
-        collected, room, reached = [], limit - hold, offset
-        for index, (_hits, heading_text, block_text) in enumerate(scored[offset:], offset):
-            chunk, attempted, handed = _section_answer(heading_text, block_text, expanded, room,
-                                                       words, scope=scope)
-            if not attempted:
-                break
-            if chunk and not handed and index > offset:
-                break  # leave this whole section to the next call, with room
-            reached = index + 1
-            if chunk:
-                collected.append(chunk)
-                room -= len(chunk) + 2
-        if reached == offset:
-            # A section whose head alone overruns. The unit this chain
-            # carries is a section rather than a row, so there is nothing to
-            # cut to fit; what matters is the same, that the chain advances,
-            # so this names the section it stepped over and hands on a handle
-            # past it. Refusing here put every section after it out of reach.
-            symbol_name = scored[offset][1].lstrip("#").strip()
-            text_line = _skipped_line(symbol_name, offset, limit)
-            if not text_line:
-                # Below about thirty characters there is no sentence to say
-                # this in. `_block_chunk` returns nothing in the same corner
-                # rather than overrunning to explain itself.
-                return ""
-            # The room the note may take is what this line left, not the
-            # whole budget: `limit` is a ceiling here as it is everywhere
-            # else in this module, and handing `_more_note` the ceiling
-            # defeats both halves of its own job. And a handle only where
-            # there is a section after this one to fetch, which is the guard
-            # the normal path below has as `reached < len(scored)`; without
-            # it the last section printed a handle for an offset one past
-            # the end, and following it was refused.
-            note = (_more_note(limit - len(text_line) - 1, words, offset + 1, unshown=True,
-                               sfield=sfield)
-                    if offset + 1 < len(scored) else "")
-            return "\n".join([text_line] + ([note.strip()] if note else []))
-        room += hold
-        if reached < len(scored):
-            note = _more_note(room, words, reached, unshown=True, sfield=sfield)
-            if note:
-                collected.append(note)
-        return "\n\n".join(collected) or (
-            f"sections {offset + 1} to {reached} of {len(scored)} hold no row "
-            f"that mentions {words!r}")
-
-    for _hits, heading_text, block_text in scored:
-        if _head_slug(heading_text) != fields[0]:
-            continue
-        matching, other = _rows_by_match(block_text, expanded)
-        map_rows = _files_first(matching if kind == "rows" else other, scope)
-        what = "matching rows" if kind == "rows" else "rows that do not mention it"
-        if offset >= len(map_rows):
-            return _stale(f"{heading_text.lstrip('#').strip()!r} has {len(map_rows)} "
-                          f"{what} for {words!r}, and this handle asks for "
-                          f"number {offset + 1}")
-        chunk, _attempted, reached, _handed = _rows_chunk(
-            heading_text, map_rows[offset:], 0, limit, fields[0], words=_encode(words), base=offset, kind=kind,
-            sfield=sfield)
-        if reached == offset:
-            scoped = f":{sfield}" if sfield else ""
-            return _cut_row(
-                heading_text, map_rows[offset], limit,
-                lambda fetched, scoped=scoped: (f"more:{kind}:{fields[0]}:{_encode(words)}:"
-                             f"{fetched}{scoped}"),
-                offset, total=len(map_rows)) or chunk
-        return chunk
-    return _stale(f"no section called {fields[0]!r} mentions {words!r}")
+        return _continue_handle(map_path, _parse_handle(map_path, handle), limit)
+    except _StaleHandle as exc:
+        return _stale(str(exc))
 
 
 LOG_NAME = ".wawe-ask.log"
@@ -2197,42 +2233,33 @@ def _at_files(paths, wanted: str) -> list:
     return [path_text for path_text in paths if os.path.basename(path_text) == base]
 
 
-def at(map_path: str, target: str, limit: int = AT_BUDGET,
-       offset: int = 0) -> str:
-    """The whole definition enclosing `FILE:LINE`, from the map's own index.
+class _NoDefinition(Exception):
+    """The answer `at()` gives when no definition can be read for the place."""
 
-    The move an agent makes after every stack trace, which until now was a
-    `Read` with a guessed offset around the line and a second one when the
-    guess cut the function in half. The map already knows where that
-    definition starts and ends, and already holds the lines.
 
-    The innermost enclosing definition, because a method inside a class is
-    what a line inside that method is part of; ask about the class's own line
-    to get the class. A definition whose end nothing knew cannot be said to
-    enclose anything, so it is offered as a neighbour instead: that is the
-    honest answer for a language read by the regex table, and `file:10-?` is
-    what it looks like.
+class _Definition(NamedTuple):
+    heading: str
+    symbol_name: str
+    body_text: list[str]
 
-    Whole lines, up to `limit`, with a tail carrying the handle that fetches
-    the rest. `offset` is how many lines of the definition to skip, which is
-    what `more:at:` continues from.
-    """
+
+def _at_definition(map_path: str, target: str) -> _Definition:
     where, complaint = _at_target(target)
     if where is None:
-        return complaint
+        raise _NoDefinition(complaint)
     wanted, text_line = where
     path = os.path.join(os.path.dirname(map_path) or ".", "framework_map.json")
     try:
         with open(path, encoding="utf-8") as file_handle:
             document = json.load(file_handle) or {}
     except (OSError, ValueError) as exc:
-        return f"no map at {path}: {exc}"
+        raise _NoDefinition(f"no map at {path}: {exc}") from exc
     # `"spans" not in doc`, not `not spans`: a 1.5.0 map of a tree that
     # declares nothing holds an empty index, and telling its reader the map is
     # from an older release would send them to rebuild something that is
     # already current.
     if "spans" not in document:
-        return ("this map has no spans index: it was built by a version "
+        raise _NoDefinition("this map has no spans index: it was built by a version "
                 "before 1.5.0, which recorded one line per name and no end. "
                 "Rebuild with --force: a build skips a tree that has not "
                 "moved, so an upgrade alone does not add the key")
@@ -2241,7 +2268,7 @@ def at(map_path: str, target: str, limit: int = AT_BUDGET,
     files = _at_files(set(indexed) | {text_s["file"] for row_items in spans.values()
                                       for text_s in row_items}, wanted)
     if not files:
-        return (f"no file in this map is called {wanted!r}; "
+        raise _NoDefinition(f"no file in this map is called {wanted!r}; "
                 f"{len(indexed)} files were indexed")
     here = [(site["file"], site["start"], site.get("end"),
              site.get("kind") or "name", symbol_name)
@@ -2249,7 +2276,7 @@ def at(map_path: str, target: str, limit: int = AT_BUDGET,
             for site in map_rows
             if site.get("file") in files]
     if not here:
-        return (f"no definition encloses {wanted}:{text_line} "
+        raise _NoDefinition(f"no definition encloses {wanted}:{text_line} "
                 f"(nothing in this map is declared in {', '.join(files)})")
     # Innermost first: the deepest declaration that still contains the line,
     # then the tightest of those, then by name, so the answer to one question
@@ -2270,7 +2297,7 @@ def at(map_path: str, target: str, limit: int = AT_BUDGET,
         if any(string_item[2] is None and string_item[1] <= text_line for string_item in here):
             answer += ("; an end of ? is a declaration this map could not "
                        "measure, so one of them may be the one you are in")
-        return answer
+        raise _NoDefinition(answer)
     # One file answers. Where a bare name matched several and more than one of
     # them holds a definition here, the header names them all: an answer that
     # picked one silently would be the map choosing, which is the thing it
@@ -2279,13 +2306,40 @@ def at(map_path: str, target: str, limit: int = AT_BUDGET,
     file, start, end, kind, symbol_name = next(string_item for string_item in holding if string_item[0] == also[0])
     body_text = source.body_lines(document, file)[start - 1:end]
     if not body_text:
-        return (f"{file}:{start}-{end} {symbol_name} ({kind}), and there is no text "
+        raise _NoDefinition(f"{file}:{start}-{end} {symbol_name} ({kind}), and there is no text "
                 "to read for that file")
     heading = f"{file}:{start}-{end} {symbol_name} ({kind})"
     if len(also) > 1:
         heading += (f" ({wanted} also matches "
                  + ", ".join(file_path for file_path in also if file_path != file)
                  + "; this is the first in path order)")
+    return _Definition(heading, symbol_name, body_text)
+
+
+def definition_at(map_path: str, target: str, limit: int = AT_BUDGET,
+       offset: int = 0) -> str:
+    """The whole definition enclosing `FILE:LINE`, from the map's own index.
+
+    The move an agent makes after every stack trace, which until now was a
+    `Read` with a guessed offset around the line and a second one when the
+    guess cut the function in half. The map already knows where that
+    definition starts and ends, and already holds the lines.
+
+    The innermost enclosing definition, because a method inside a class is
+    what a line inside that method is part of; ask about the class's own line
+    to get the class. A definition whose end nothing knew cannot be said to
+    enclose anything, so it is offered as a neighbour instead: that is the
+    honest answer for a language read by the regex table, and `file:10-?` is
+    what it looks like.
+
+    Whole lines, up to `limit`, with a tail carrying the handle that fetches
+    the rest. `offset` is how many lines of the definition to skip, which is
+    what `more:at:` continues from.
+    """
+    try:
+        heading, symbol_name, body_text = _at_definition(map_path, target)
+    except _NoDefinition as exc:
+        return str(exc)
     if offset >= len(body_text):
         return _stale(f"{symbol_name} is {len(body_text)} lines long, and this handle asks "
                       f"for line {offset + 1} of it")
@@ -2460,64 +2514,6 @@ def _context_lines(map_path: str, block: str, symbol_name: str, limit: int) -> l
         hits = callees(json_path, symbol_name)
         return [f"- {heading_text}" for heading_text in hits] or [f"{symbol_name} calls nothing in the map"]
     return impact(json_path, symbol_name, CONTEXT_DEPTH).splitlines()
-
-
-# What a row too long for the budget is marked with when it is cut, and the
-# room that mark costs. The count is the row's whole length, so a reader can
-# see how much was taken off and decide whether to ask again at a wider
-# budget.
-ROW_CUT = "… (row cut to fit; {} of {} characters)"
-
-
-def _cut_row(heading: str, map_row: str, room: int, handle_at, offset: int,
-             *, total: int) -> str:
-    """The one row at `offset`, cut to `room`, with the marker and a handle
-    past it.
-
-    Every `more:` chain in this project continues a list by offset and stops
-    at the first row that will not fit. `fit_indices` skips such a row and
-    `_first_gap` puts the handle's offset back on it, so the handle the
-    answer printed lands on exactly the row nothing can print, the next call
-    refuses, and every row after it in that list is unreachable. Measured on
-    this repository's own `--dead` at 900 characters before this existed: one
-    row of 1501 characters stranded 25 of 39.
-
-    So when nothing fits, the row itself is the answer, cut, marked, and the
-    offset moves past it. A cut row counts as delivered: the reader has its
-    beginning, knows exactly what was taken off, and the chain advances,
-    which is the property the whole handle contract rests on. Better a row a
-    reader can see the front of than a row no budget below its own length can
-    ever reach.
-
-    Nothing is forced past `room`: the shapes below are tried in order and
-    the first that fits is printed. The tail outranks the head, because the
-    tail is what carries the chain on and a head names a block the reader
-    already asked for; and where even the handle will not fit, the count of
-    what is left is printed without it, which is the line `_block_chunk`
-    prints in the same corner. Under about the length of one handle there is
-    no chain to have, and then this delivers the row and says so.
-    """
-    left = total - offset - 1
-    plural = "" if left == 1 else "s"
-    tails = []
-    if left:
-        # The handle first, then the count without it, which is the line
-        # `_block_chunk` prints in the same corner: a reader told there is
-        # more and not told how to get it has been handed a fact with
-        # nothing behind it, but the count is still worth more than silence.
-        tails.append(f"… {left} more line{plural} ({handle_at(offset + 1)})")
-        tails.append(f"… {left} more line{plural}; no room for a handle")
-    tails.append("")
-    for tail in tails:
-        for head_too in (True, False):
-            above = f"{heading}\n" if head_too and heading else ""
-            below = f"\n{tail}" if tail else ""
-            mark = ROW_CUT.format(len(map_row), len(map_row))
-            fits = room - len(above) - len(below) - len(mark)
-            if fits >= 1:
-                cut = map_row[:fits]
-                return above + cut + ROW_CUT.format(len(cut), len(map_row)) + below
-    return ""
 
 
 def _context_chunk(heading: str, lines: list, room: int, block: str,
@@ -3232,9 +3228,9 @@ def _unr_again(map_doc: dict, fields: list):
 # `more()` reads the widths off this, so an answer is here or it is nowhere.
 _GRAPH_MORE = {
     "pth": (5, PATH_NAMES, path_head, path_lines, _pth_again),
-    "rch": (3, REACHES_NAMES, lambda _r, block: REACHES_HEADS[block],
+    "rch": (3, REACHES_NAMES, lambda _, block: REACHES_HEADS[block],
             reaches_lines, _rch_again),
-    "unr": (3, UNREACHED_NAMES, lambda _r, block: UNREACHED_HEADS[block],
+    "unr": (3, UNREACHED_NAMES, lambda _, block: UNREACHED_HEADS[block],
             unreached_lines, _unr_again),
     "rng": (3, RANGE_NAMES, range_head, range_lines, _rng_again),
     "dead": (3, DEAD_NAMES, dead_head, dead_lines, _dead_again),
