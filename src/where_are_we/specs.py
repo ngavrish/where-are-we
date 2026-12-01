@@ -31,7 +31,8 @@ import re
 import shlex
 import signal
 import subprocess
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 # How far from the starting ticket to walk. Two hops reaches a parent's other
 # children — the sibling work that explains why a ticket is worded as it is —

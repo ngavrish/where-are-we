@@ -263,7 +263,7 @@ def page_rank(nodes: list, out_edges: dict, personal: dict) -> dict:
     """
     rank = dict(personal)
     for _ in range(ITERATIONS):
-        nxt = {node: 0.0 for node in nodes}
+        nxt = dict.fromkeys(nodes, 0.0)
         dangling = 0.0
         for src in nodes:
             edges = out_edges.get(src)
@@ -294,7 +294,7 @@ def _personal(nodes: list, root: str, files) -> dict:
     for node in nodes:
         total += weights[node]
     if total <= 0.0:
-        return {node: 0.0 for node in nodes}
+        return dict.fromkeys(nodes, 0.0)
     return {node: weights[node] / total for node in nodes}
 
 

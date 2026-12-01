@@ -46,7 +46,7 @@ def db_constraints(ctx) -> dict:
         found = re.findall(
             r"(?:CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:IF NOT EXISTS\s+)?([\w.]+)"
             r"|CONSTRAINT\s+([\w.]+)|(?:PRIMARY|FOREIGN)\s+KEY\s*\(([^)]{1,60})\)"
-            r"|UNIQUE\s*\(([^)]{1,60})\))", body, re.I)[:20]
+            r"|UNIQUE\s*\(([^)]{1,60})\))", body, re.IGNORECASE)[:20]
         names = [next(x for x in t if x) for t in found]
         if names:
             db_constraints[rel] = sorted(set(names))[:15]

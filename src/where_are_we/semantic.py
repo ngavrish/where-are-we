@@ -21,7 +21,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import re
 import sqlite3
 import sys
 
@@ -88,7 +87,7 @@ def token_counter():
     function returns its name and a callable that counts a string, and the
     label follows from that name with nothing else to change.
     """
-    return None
+    return
 
 
 def _embedder():

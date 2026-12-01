@@ -20,11 +20,16 @@ from .walk import _write_atomic
 VOCAB_CAP = int(os.getenv("WAWE_VOCAB", "0")) or 10 ** 9
 
 try:
-    from ..ask import (BRIEF_NAME, _blocks, fit_lines, is_row, map_heads,
-                       map_text)
+    from ..ask import BRIEF_NAME, _blocks, fit_lines, is_row, map_heads, map_text
 except ImportError:  # run as a plain file, with no package around it
-    from ask import (BRIEF_NAME, _blocks,  # type: ignore[no-redef]
-                     fit_lines, is_row, map_heads, map_text)
+    from ask import (  # type: ignore[no-redef]
+        BRIEF_NAME,
+        _blocks,
+        fit_lines,
+        is_row,
+        map_heads,
+        map_text,
+    )
 
 
 def digest(m: dict) -> str:
@@ -311,7 +316,7 @@ def brief(m: dict) -> str:
     ds = _as_dict(m.get("data_stack"))
     _sect("Data engineering",
           ([f"- dbt models: {len(ds['dbt_models'])}"] if ds.get("dbt_models") else [])
-          + ([f"- Airflow: " + ", ".join(f"`{os.path.basename(k)}` ({len(v)} tasks)"
+          + (["- Airflow: " + ", ".join(f"`{os.path.basename(k)}` ({len(v)} tasks)"
                                         for k, v in list(ds["airflow_dags"].items())[:6])]
              if ds.get("airflow_dags") else [])
           + ([f"- Spark jobs: {len(ds['spark_jobs'])}"] if ds.get("spark_jobs") else [])
@@ -432,8 +437,8 @@ def brief(m: dict) -> str:
           [f"- `{k}`: " + ", ".join(str(x)[:40] for x in v[:8]) for k, v in dsi.items()])
     ep = _as_dict(m.get("env_parity"))
     _sect("Environment parity",
-          ([f"- set in CI only: " + ", ".join(ep["in_ci_only"][:15])] if ep.get("in_ci_only") else [])
-          + ([f"- in the example only: " + ", ".join(ep["in_example_only"][:15])]
+          (["- set in CI only: " + ", ".join(ep["in_ci_only"][:15])] if ep.get("in_ci_only") else [])
+          + (["- in the example only: " + ", ".join(ep["in_example_only"][:15])]
              if ep.get("in_example_only") else []))
     br = _as_dict(m.get("binaries_routes"))
     _sect("Which binary serves what",
@@ -1014,7 +1019,7 @@ def pointer(map_path: str, brief_path: str = "", changed: list[str] | None = Non
     what = "this suite and the product it tests" if suite else "this repository"
 
     lines = [
-        f"## The framework map",
+        "## The framework map",
         "",
         f"`{map_path}` ({size} KB with its brief) is a generated map of {what}. "
         "It is on disk on purpose: read from it, do not carry "

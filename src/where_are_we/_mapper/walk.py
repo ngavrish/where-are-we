@@ -14,8 +14,7 @@ import stat
 import subprocess
 
 from . import state
-from .state import (TRUNCATED, _FILE_CACHE, _IGNORE_CACHE, _LINK_CACHE,
-                    _TRACKED_CACHE, _WALK_CACHE)
+from .state import _FILE_CACHE, _IGNORE_CACHE, _LINK_CACHE, _TRACKED_CACHE, _WALK_CACHE, TRUNCATED
 
 # `CACHE_SCHEMA`, `HASH_COUNT`, `PARSE_COUNT`, `_HASH_CACHE`, `_PARSE_CACHE`
 # and `__version__` are reached through `state` rather than imported by name:
@@ -1239,7 +1238,7 @@ def _manifest(repo: str) -> dict:
         # 1 MB, and the block this looks for belongs near the top of a
         # README. A README longer than that has other problems.
         body = _slurp(fp, 1024 * 1024)
-        m = re.search(r"```framework-map\s*(.+?)```", body, re.S)
+        m = re.search(r"```framework-map\s*(.+?)```", body, re.DOTALL)
         if m:
             try:
                 return json.loads(m.group(1)) or {}

@@ -1,4 +1,5 @@
-from behave import given, when, then
+from behave import given, then, when
+
 
 # NOTE: near-duplicate of auth_steps."the user is logged in" — the overlap
 # where-are-we surfaces. Two phrases, two modules, same intent.

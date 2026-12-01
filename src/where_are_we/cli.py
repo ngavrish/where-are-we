@@ -27,24 +27,65 @@ import sys
 # package around this file, plain when `mapper.py` is being run by path and
 # `src/where_are_we` is itself the import root.
 try:
-    from . import ask as _ask, effects, graph, hooks, lsp, mcp, specs
-    from .ask import (AFFECTED_BUDGET, GRAPH_BUDGET, IMPACT_MAX_DEPTH,
-                       RANK_LIMIT, UNREACHED_LIMIT, affected_answer, ask, at,
-                       callees_line, callers, context, dead_answer, file_list,
-                       hot_answer, impact, log_answer, map_heads, path_answer,
-                       range_answer, rank_lines, reaches_answer,
-                       selection_lines, spans_for, unreached_answer)
-    from ._mapper.build import build, declares_rows, sort_xrefs
-    from ._mapper.render import (CTAGS_NAME, _as_dict, _cap_sections, brief,
-                                 changed_since, cost, ctags, digest, export,
-                                 for_audience, meaning_tail, pointer)
-    from ._mapper.declare import spans_index
+    from . import ask as _ask
+    from . import effects, graph, hooks, lsp, mcp, specs
     from ._mapper import state
+    from ._mapper.build import build, declares_rows, sort_xrefs
+    from ._mapper.declare import spans_index
+    from ._mapper.render import (
+        CTAGS_NAME,
+        _as_dict,
+        _cap_sections,
+        brief,
+        changed_since,
+        cost,
+        ctags,
+        digest,
+        export,
+        for_audience,
+        meaning_tail,
+        pointer,
+    )
     from ._mapper.state import DEFINITIONS, INDEXED
-    from ._mapper.walk import (SKIP_DIRS, skipped, _PARSE_CACHE_FILE, _config,
-                               _load_parse_cache, _product_roots,
-                               _write_atomic, _write_atomic_group,
-                               content_root, fingerprint, redact)
+    from ._mapper.walk import (
+        _PARSE_CACHE_FILE,
+        SKIP_DIRS,
+        _config,
+        _load_parse_cache,
+        _product_roots,
+        _write_atomic,
+        _write_atomic_group,
+        content_root,
+        fingerprint,
+        redact,
+        skipped,
+    )
+    from .ask import (
+        AFFECTED_BUDGET,
+        GRAPH_BUDGET,
+        IMPACT_MAX_DEPTH,
+        RANK_LIMIT,
+        UNREACHED_LIMIT,
+        affected_answer,
+        ask,
+        at,
+        callees_line,
+        callers,
+        context,
+        dead_answer,
+        file_list,
+        hot_answer,
+        impact,
+        log_answer,
+        map_heads,
+        path_answer,
+        range_answer,
+        rank_lines,
+        reaches_answer,
+        selection_lines,
+        spans_for,
+        unreached_answer,
+    )
 except ImportError:  # run as a plain file, with no package around it
     import ask as _ask  # type: ignore[no-redef]
     import effects  # type: ignore[no-redef]
@@ -53,26 +94,62 @@ except ImportError:  # run as a plain file, with no package around it
     import lsp  # type: ignore[no-redef]
     import mcp  # type: ignore[no-redef]
     import specs  # type: ignore[no-redef]
-    from ask import (AFFECTED_BUDGET, GRAPH_BUDGET, IMPACT_MAX_DEPTH,
-                     RANK_LIMIT, UNREACHED_LIMIT, affected_answer, ask, at,
-                     callees_line, callers, context, dead_answer, file_list,
-                     hot_answer, impact, log_answer, map_heads, path_answer,
-                     range_answer, rank_lines, reaches_answer, selection_lines,
-                     spans_for, unreached_answer)
-    from _mapper.build import (build,  # type: ignore[no-redef]
-                               declares_rows, sort_xrefs)
-    from _mapper.render import (CTAGS_NAME,  # type: ignore[no-redef]
-                                _as_dict, _cap_sections, brief, changed_since,
-                                cost, ctags, digest, export, for_audience,
-                                meaning_tail, pointer)
-    from _mapper.declare import spans_index  # type: ignore[no-redef]
     from _mapper import state  # type: ignore[no-redef]
+    from _mapper.build import build, declares_rows, sort_xrefs  # type: ignore[no-redef]
+    from _mapper.declare import spans_index  # type: ignore[no-redef]
+    from _mapper.render import (  # type: ignore[no-redef]
+        CTAGS_NAME,
+        _as_dict,
+        _cap_sections,
+        brief,
+        changed_since,
+        cost,
+        ctags,
+        digest,
+        export,
+        for_audience,
+        meaning_tail,
+        pointer,
+    )
     from _mapper.state import DEFINITIONS, INDEXED  # type: ignore[no-redef]
-    from _mapper.walk import (SKIP_DIRS, skipped,  # type: ignore[no-redef]
-                              _PARSE_CACHE_FILE, _config, _load_parse_cache,
-                              _product_roots, _write_atomic,
-                              _write_atomic_group, content_root, fingerprint,
-                              redact)
+    from _mapper.walk import (  # type: ignore[no-redef]
+        _PARSE_CACHE_FILE,
+        _config,
+        _load_parse_cache,
+        _product_roots,
+        _write_atomic,
+        _write_atomic_group,
+        content_root,
+        fingerprint,
+        redact,
+        skipped,
+    )
+    from ask import (
+        AFFECTED_BUDGET,
+        GRAPH_BUDGET,
+        IMPACT_MAX_DEPTH,
+        RANK_LIMIT,
+        UNREACHED_LIMIT,
+        affected_answer,
+        ask,
+        at,
+        callees_line,
+        callers,
+        context,
+        dead_answer,
+        file_list,
+        hot_answer,
+        impact,
+        log_answer,
+        map_heads,
+        path_answer,
+        range_answer,
+        rank_lines,
+        reaches_answer,
+        selection_lines,
+        spans_for,
+        unreached_answer,
+    )
 
 
 def _write_error(exc: OSError, fallback: str = "") -> int:
@@ -223,7 +300,7 @@ def _write_artifacts(out_dir: str, m: dict, args) -> None:
             cur = ""
         if start in cur and end in cur:
             cur = re.sub(re.escape(start) + r".*?" + re.escape(end), block.rstrip("\n"),
-                         cur, flags=re.S)
+                         cur, flags=re.DOTALL)
         else:
             cur = (cur.rstrip() + "\n\n" if cur.strip() else "") + block
         os.makedirs(os.path.dirname(os.path.abspath(args.agent_file)), exist_ok=True)
@@ -246,8 +323,7 @@ def init_manifest(repo: str, m: dict) -> str:
         "purpose": "TODO: one sentence on what this suite tests.",
         "layers": dict(_as_dict(m.get("layers"))),
         "product_src": _product_roots(),
-        "entry_points": {k: "TODO: what this runs"
-                         for k in list((_as_dict(m.get("entry_points"))).keys())[:6]},
+        "entry_points": dict.fromkeys(list(_as_dict(m.get("entry_points")).keys())[:6], "TODO: what this runs"),
         "conventions": ["TODO: the rules a newcomer must not break."],
         "notes": "",
     }

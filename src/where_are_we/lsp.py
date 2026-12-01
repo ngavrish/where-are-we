@@ -123,7 +123,7 @@ def _workspace_symbols(json_path: str, repo: str, params: dict) -> list:
     return out
 
 
-def _read_message(stream) -> "dict | None":
+def _read_message(stream) -> dict | None:
     """One Content-Length framed message, or None at end of stream."""
     headers: dict = {}
     while True:
@@ -163,7 +163,7 @@ def _reply_error(code: int, message: str, ident) -> None:
 
 
 def _dispatch(mapper, map_path: str, json_path: str, repo: str,
-              method, ident, params) -> "bool | None":
+              method, ident, params) -> bool | None:
     """One request. Returns True to end the session (an `exit` notification),
     otherwise None. Raises `_BadParams` for a malformed request."""
     if method == "initialize":

@@ -20,14 +20,26 @@ import sys
 import urllib.request
 
 from . import extract, rank, state
-from .declare import (_kind_of, _step_texts, index_declarations,
-                      record_span, spans_index)
+from .declare import _kind_of, _step_texts, index_declarations, record_span, spans_index
 from .state import DEFINITIONS, INDEXED, LINES, TRUNCATED
-from .walk import (AST_LIMIT, SKIP_DIRS, skipped, _cached, _lines_matching,
-                   _load_parse_cache, _manifest, _product_roots, _root_of,
-                   _save_parse_cache, _slurp, _slurp_source, _tree, _walk,
-                   content_pairs, redact, sweep_out_dir)
-
+from .walk import (
+    AST_LIMIT,
+    _cached,
+    _lines_matching,
+    _load_parse_cache,
+    _manifest,
+    _product_roots,
+    _root_of,
+    _save_parse_cache,
+    _slurp,
+    _slurp_source,
+    _tree,
+    _walk,
+    content_pairs,
+    redact,
+    skipped,
+    sweep_out_dir,
+)
 
 # How much of each call graph the map keeps. `ask.impact` tells its reader
 # these numbers, because a blast radius drawn from a sampled graph is a floor
@@ -523,7 +535,7 @@ def build(repo: str, out_dir: str | None = None,
             body = _slurp(os.path.join(repo, rel))
         except OSError:
             continue
-        docs[rel] = {"headings": re.findall(r"^#{1,3}\s+(.+)$", body, re.M)[:30],
+        docs[rel] = {"headings": re.findall(r"^#{1,3}\s+(.+)$", body, re.MULTILINE)[:30],
                      "bytes": len(body)}
 
     module_docs = {}
@@ -694,7 +706,7 @@ def build(repo: str, out_dir: str | None = None,
                 r"^\s*export\s+(?:type|interface)\s+([A-Za-z_$][\w$]*)",
                 r"^\s*(?:export\s+)?enum\s+([A-Za-z_$][\w$]*)",
             ):
-                for m2 in re.finditer(pattern, src, re.M):
+                for m2 in re.finditer(pattern, src, re.MULTILINE):
                     line = src[:m2.start()].count("\n") + 1
                     DEFINITIONS.setdefault(m2.group(1), f"{p2}:{line}")
                     # No end: this is a regex over a file the walk has not
@@ -717,11 +729,11 @@ def build(repo: str, out_dir: str | None = None,
         except OSError:
             continue
         loc = re.findall(r"^([A-Z_0-9]*(?:XPATH|SELECTOR|LOCATOR|CSS)[A-Z_0-9]*)\s*=\s*(.+)$",
-                         src, re.M)
+                         src, re.MULTILINE)
         if loc:
             locators[rel] = [f"{k} = {v.strip()[:90]}" for k, v in loc[:25]]
         tim = re.findall(r"^([A-Z_0-9]*(?:TIMEOUT|SETTLE|WAIT|RETRY|BUDGET|DEADLINE|POLL)[A-Z_0-9]*)\s*=\s*(.+)$",
-                         src, re.M)
+                         src, re.MULTILINE)
         if tim:
             timings[rel] = [f"{k} = {v.strip()[:60]}" for k, v in tim[:25]]
 
@@ -748,7 +760,7 @@ def build(repo: str, out_dir: str | None = None,
             continue
         coverage_docs[rel] = {
             "tickets": sorted(set(re.findall(r"\b(APF-\d+)\b", body)))[:120],
-            "headings": re.findall(r"^#{1,3}\s+(.+)$", body, re.M)[:40],
+            "headings": re.findall(r"^#{1,3}\s+(.+)$", body, re.MULTILINE)[:40],
         }
 
     # How the environment is brought up and proven ready.
@@ -776,7 +788,7 @@ def build(repo: str, out_dir: str | None = None,
         except OSError:
             continue
         backend["endpoints"] += re.findall(r"[\"\'`](/api/v\d[\w/{}.-]*)", src)
-        backend["tables"] += re.findall(r"\bFROM\s+([a-z_][\w.]*)", src, re.I)
+        backend["tables"] += re.findall(r"\bFROM\s+([a-z_][\w.]*)", src, re.IGNORECASE)
     backend["seed_scripts"] = [r for r in scripts
                                if any(k in os.path.basename(r)
                                       for k in ("seed", "fixture", "snapshot", "data"))][:12]
@@ -861,7 +873,7 @@ def build(repo: str, out_dir: str | None = None,
             dir_readmes[os.path.dirname(rel) or "."] = {
                 "path": rel,
                 "summary": first[:300],
-                "headings": re.findall(r"^#{1,3}\s+(.+)$", body, re.M)[:12],
+                "headings": re.findall(r"^#{1,3}\s+(.+)$", body, re.MULTILINE)[:12],
             }
 
     # ---- the state of the suite itself, not just its shape ----------------
@@ -955,7 +967,7 @@ def build(repo: str, out_dir: str | None = None,
         except OSError:
             continue
         for m2 in re.findall(r"[\"\']([\w./-]*(?:report|screenshot|junit|allure|video|trace|log)[\w./-]*)[\"\']",
-                             src, re.I):
+                             src, re.IGNORECASE):
             if "/" in m2 or m2.endswith((".xml", ".json", ".html", ".png", ".log")):
                 artefacts.setdefault(m2, [])
                 if rel not in artefacts[m2]:
@@ -1062,7 +1074,7 @@ def build(repo: str, out_dir: str | None = None,
                 continue
             deps[name] = sorted(set(re.findall(
                 r"^\s*[\"\']?([A-Za-z][\w.-]+)[\"\']?\s*[=><~^]{1,2}\s*[\"\']?([\d][\w.+-]*)",
-                body, re.M)))[:40]
+                body, re.MULTILINE)))[:40]
     ci = {}
     for base, dirs, files in _tree(repo):
         rel = os.path.relpath(base, repo)
@@ -1076,7 +1088,7 @@ def build(repo: str, out_dir: str | None = None,
             except OSError:
                 continue
             ci[os.path.join(rel, fn)] = {
-                "jobs": re.findall(r"^\s{0,4}([a-z][\w-]*):\s*$", body, re.M)[:12],
+                "jobs": re.findall(r"^\s{0,4}([a-z][\w-]*):\s*$", body, re.MULTILINE)[:12],
                 "runs": re.findall(r"(?:behave|pytest|run_[\w]+\.sh)[^\n]{0,60}", body)[:6],
             }
 
@@ -1107,7 +1119,7 @@ def build(repo: str, out_dir: str | None = None,
             src = _slurp(os.path.join(repo, rel))
         except OSError:
             continue
-        for m2 in re.findall(r"^([A-Z_0-9]+)\s*=\s*(?:\{|\[|dict\(|list\()", src, re.M):
+        for m2 in re.findall(r"^([A-Z_0-9]+)\s*=\s*(?:\{|\[|dict\(|list\()", src, re.MULTILINE):
             concurrency["shared_state"].append(f"{os.path.basename(rel)}:{m2}")
         for m2 in _lines_matching(src, ('lock', 'mutex', 'not.thread.safe', 'serial', 'shared', 'singleton'), 2):
             concurrency["notes"].append(f"{os.path.basename(rel)}: {m2.strip()[:110]}")
@@ -1137,7 +1149,7 @@ def build(repo: str, out_dir: str | None = None,
         except OSError:
             continue
         ids = re.findall(r"[\"\'](?:id|productId|lineItemId|o1_?product)[\"\']\s*:\s*[\"\']?(\w{3,})",
-                         body, re.I)[:20]
+                         body, re.IGNORECASE)[:20]
         if ids:
             safe_data[rel] = sorted(set(ids))[:20]
     for rel in list(features)[:60]:
@@ -1178,7 +1190,7 @@ def build(repo: str, out_dir: str | None = None,
     fragile = {}
     for rel, items in locators.items():
         flagged = [x for x in items
-                   if re.search(r"(?:deprecated|fragile|flaky|legacy|fallback|old)", x, re.I)]
+                   if re.search(r"(?:deprecated|fragile|flaky|legacy|fallback|old)", x, re.IGNORECASE)]
         if flagged:
             fragile[rel] = flagged[:8]
 
@@ -1238,7 +1250,7 @@ def build(repo: str, out_dir: str | None = None,
             except OSError:
                 continue
             infra[rel] = {
-                "services": re.findall(r"^\s{2}([a-z][\w-]*):\s*$", body, re.M)[:20],
+                "services": re.findall(r"^\s{2}([a-z][\w-]*):\s*$", body, re.MULTILINE)[:20],
                 "ports": sorted(set(re.findall(r"(\d{2,5}):(?:\d{2,5})", body)))[:15],
                 "health": re.findall(r"(?:healthcheck|test:)\s*(.{0,80})", body)[:4],
             }
@@ -1262,7 +1274,7 @@ def build(repo: str, out_dir: str | None = None,
         except OSError:
             continue
         for tbl, cols in re.findall(r"SELECT\s+(.{5,300}?)\s+FROM\s+([a-z_][\w.]*)",
-                                    src, re.I | re.S)[:20]:
+                                    src, re.IGNORECASE | re.DOTALL)[:20]:
             name = cols.strip()
             fields = [c.strip().split()[-1] for c in tbl.split(",")][:12]
             schemas.setdefault(name, set()).update(f for f in fields if re.match(r"^\w+$", f))
@@ -1342,7 +1354,7 @@ def build(repo: str, out_dir: str | None = None,
             "sample": rel,
             "first_scenario": "\n".join(body.splitlines()[:40])[:1200],
             "uses_outlines": "Scenario Outline" in body,
-            "example_headers": re.findall(r"^\s*\|(.+)\|\s*$", body, re.M)[:3],
+            "example_headers": re.findall(r"^\s*\|(.+)\|\s*$", body, re.MULTILINE)[:3],
         }
 
     # Not every suite is behave. A pytest suite keeps its cases in functions and
@@ -1437,9 +1449,9 @@ def build(repo: str, out_dir: str | None = None,
             body = _slurp(p2)
         except OSError:
             continue
-        cases = re.findall(r"^(\S.+)$", body.split("*** Test Cases ***")[-1], re.M)[:20] \
+        cases = re.findall(r"^(\S.+)$", body.split("*** Test Cases ***")[-1], re.MULTILINE)[:20] \
             if "*** Test Cases ***" in body else []
-        kws = re.findall(r"^(\S.+)$", body.split("*** Keywords ***")[-1], re.M)[:20] \
+        kws = re.findall(r"^(\S.+)$", body.split("*** Keywords ***")[-1], re.MULTILINE)[:20] \
             if "*** Keywords ***" in body else []
         robot[rel] = {"tests": [c.strip() for c in cases][:15],
                       "keywords": [k.strip() for k in kws][:15]}
@@ -1504,7 +1516,7 @@ def build(repo: str, out_dir: str | None = None,
             body = _slurp(p2)
         except OSError:
             continue
-        go_tests[rel] = re.findall(r"^func\s+(Test\w+|Benchmark\w+|Fuzz\w+)\s*\(", body, re.M)[:25]
+        go_tests[rel] = re.findall(r"^func\s+(Test\w+|Benchmark\w+|Fuzz\w+)\s*\(", body, re.MULTILINE)[:25]
     if go_tests:
         other_suites["go"] = dict(list(go_tests.items())[:30])
 
@@ -1583,7 +1595,7 @@ def build(repo: str, out_dir: str | None = None,
             body = _slurp(p2)
         except OSError:
             continue
-        glue = re.findall(r"^(?:Given|When|Then)\s*[(/]\s*[\"\'/]?([^\"\'/\n]{5,90})", body, re.M)[:20]
+        glue = re.findall(r"^(?:Given|When|Then)\s*[(/]\s*[\"\'/]?([^\"\'/\n]{5,90})", body, re.MULTILINE)[:20]
         if glue:
             ruby_cucumber[rel] = glue
     if ruby_cucumber:
@@ -1637,7 +1649,7 @@ def build(repo: str, out_dir: str | None = None,
         except OSError:
             continue
         contracts["secret_paths"] += re.findall(
-            r"(?:vault|secretsmanager|ssm|aws_secret|SecretId)\W{1,4}([\w/.-]{4,60})", src, re.I)[:10]
+            r"(?:vault|secretsmanager|ssm|aws_secret|SecretId)\W{1,4}([\w/.-]{4,60})", src, re.IGNORECASE)[:10]
     contracts = {k: sorted(set(v))[:30] for k, v in contracts.items()}
 
     # Contracts are worth reading, not just listing: an agent asserting on an
@@ -1672,15 +1684,15 @@ def build(repo: str, out_dir: str | None = None,
         except OSError:
             continue
         contract_details["graphql"] += re.findall(
-            r"^\s*(?:type|input|enum|interface)\s+(\w+)", body, re.M)[:40]
+            r"^\s*(?:type|input|enum|interface)\s+(\w+)", body, re.MULTILINE)[:40]
     for rel in contracts.get("migrations", []):
         try:
             body = _slurp(os.path.join(repo, rel))
         except OSError:
             continue
         for tbl, cols in re.findall(r"CREATE TABLE(?:\s+IF NOT EXISTS)?\s+([\w.\"]+)\s*\(([^;]{0,600})",
-                                    body, re.I):
-            names = re.findall(r"^\s*[\"`]?(\w+)[\"`]?\s+\w", cols, re.M)[:15]
+                                    body, re.IGNORECASE):
+            names = re.findall(r"^\s*[\"`]?(\w+)[\"`]?\s+\w", cols, re.MULTILINE)[:15]
             contract_details["migration_tables"].append(f"{tbl.strip()}({', '.join(names)})")
     for rel in contracts.get("i18n", [])[:10]:
         try:
@@ -1744,13 +1756,13 @@ def build(repo: str, out_dir: str | None = None,
                 body = _slurp(fp)
             except OSError:
                 body = ""
-            entry["make targets"] = re.findall(r"^([a-zA-Z][\w.-]*):(?!=)", body, re.M)[:20]
+            entry["make targets"] = re.findall(r"^([a-zA-Z][\w.-]*):(?!=)", body, re.MULTILINE)[:20]
         elif rel == "Dockerfile":
             try:
                 body = _slurp(fp)
             except OSError:
                 body = ""
-            cmds = re.findall(r"^(?:CMD|ENTRYPOINT)\s+(.+)$", body, re.M)[:4]
+            cmds = re.findall(r"^(?:CMD|ENTRYPOINT)\s+(.+)$", body, re.MULTILINE)[:4]
             if cmds:
                 entry["container starts with"] = cmds
         else:
@@ -1798,8 +1810,8 @@ def build(repo: str, out_dir: str | None = None,
             body = _slurp(p2)
         except OSError:
             continue
-        names = re.findall(r"^func\s+(?:\([^)]*\)\s*)?([A-Z]\w+)", body, re.M)
-        names += re.findall(r"^type\s+([A-Z]\w+)", body, re.M)
+        names = re.findall(r"^func\s+(?:\([^)]*\)\s*)?([A-Z]\w+)", body, re.MULTILINE)
+        names += re.findall(r"^type\s+([A-Z]\w+)", body, re.MULTILINE)
         if names:
             exports[rel] = sorted(set(names))[:20]
     exports = dict(sorted(exports.items(), key=lambda kv: -len(kv[1]))[:60])
@@ -1813,7 +1825,7 @@ def build(repo: str, out_dir: str | None = None,
             continue
         body = _slurp(p2)
         for m2 in re.findall(r"@(?:app|router|blueprint|bp)\.(get|post|put|patch|delete)\(\s*[\"\']([^\"\']+)",
-                             body, re.I):
+                             body, re.IGNORECASE):
             routes_served.append(f"{m2[0].upper()} {m2[1]}  ({os.path.basename(rel)})")
         for m2 in re.findall(r"(?:app|router)\.(get|post|put|patch|delete)\(\s*[\"\'`]([^\"\'`]+)",
                              body):
@@ -1823,7 +1835,7 @@ def build(repo: str, out_dir: str | None = None,
         for m2 in re.findall(r"@(?:Get|Post|Put|Patch|Delete|RequestMapping)\w*\(\s*[\"\']([^\"\']+)",
                              body):
             routes_served.append(f"{m2}  ({os.path.basename(rel)})")
-        for m2 in re.findall(r"^\s*(get|post|put|patch|delete)\s+[\"\']([^\"\']+)", body, re.M):
+        for m2 in re.findall(r"^\s*(get|post|put|patch|delete)\s+[\"\']([^\"\']+)", body, re.MULTILINE):
             routes_served.append(f"{m2[0].upper()} {m2[1]}  ({os.path.basename(rel)})")
     routes_served = sorted(set(routes_served))[:80]
 
@@ -1833,7 +1845,7 @@ def build(repo: str, out_dir: str | None = None,
         rel = os.path.relpath(p2, repo)
         body = _slurp(p2)
         for cls in re.findall(r"class\s+(\w+)\s*\((?:[\w.]*(?:Base|Model|Document)[\w.]*)\)", body):
-            fields = re.findall(r"^\s{4}(\w+)\s*[:=]\s*(?:Column|models\.|Field|mapped_column)", body, re.M)
+            fields = re.findall(r"^\s{4}(\w+)\s*[:=]\s*(?:Column|models\.|Field|mapped_column)", body, re.MULTILINE)
             models[f"{cls} ({os.path.basename(rel)})"] = sorted(set(fields))[:15]
     for p2 in _walk(repo, ".prisma"):
         try:
@@ -1841,7 +1853,7 @@ def build(repo: str, out_dir: str | None = None,
         except OSError:
             continue
         for name, fields in re.findall(r"model\s+(\w+)\s*\{([^}]*)\}", body):
-            models[f"{name} (prisma)"] = re.findall(r"^\s*(\w+)\s+\w", fields, re.M)[:15]
+            models[f"{name} (prisma)"] = re.findall(r"^\s*(\w+)\s+\w", fields, re.MULTILINE)[:15]
     models = dict(list(models.items())[:30])
 
     # How the top-level packages depend on each other, and the import line
@@ -1860,7 +1872,7 @@ def build(repo: str, out_dir: str | None = None,
         except OSError:
             continue
         for mod in re.finditer(r"(?:^from\s+([\w.]+)|^import\s+([\w.]+)|from\s+[\"\']([^\"\']+))",
-                               body, re.M):
+                               body, re.MULTILINE):
             name = (mod.group(1) or mod.group(2) or mod.group(3)) \
                 .lstrip("./").split(".")[0].split("/")[0]
             if name in tops and name != top:
@@ -1926,7 +1938,7 @@ def build(repo: str, out_dir: str | None = None,
         low = rel.lower()
 
         topics = re.findall(r"(?:topic|queue|exchange|subject|channel)\W{1,4}[\"\']([\w.\-/]{3,60})[\"\']",
-                            body, re.I)[:10]
+                            body, re.IGNORECASE)[:10]
         if topics:
             messaging.setdefault(rel, [])
             messaging[rel] = sorted(set(messaging[rel] + topics))[:12]
@@ -1941,16 +1953,16 @@ def build(repo: str, out_dir: str | None = None,
         if cron or dag:
             schedules[rel] = sorted(set(cron + dag))[:8]
 
-        if rel.endswith((".yaml", ".yml")) and re.search(r"^kind:\s*\w+", body, re.M):
-            kinds = re.findall(r"^kind:\s*(\w+)", body, re.M)
-            names = re.findall(r"^\s{2}name:\s*([\w.-]+)", body, re.M)
+        if rel.endswith((".yaml", ".yml")) and re.search(r"^kind:\s*\w+", body, re.MULTILINE):
+            kinds = re.findall(r"^kind:\s*(\w+)", body, re.MULTILINE)
+            names = re.findall(r"^\s{2}name:\s*([\w.-]+)", body, re.MULTILINE)
             k8s[rel] = {"kinds": sorted(set(kinds))[:8], "names": sorted(set(names))[:8]}
 
         if rel.endswith(".tf"):
-            iac[rel] = re.findall(r'^resource\s+"([\w.-]+)"\s+"([\w.-]+)"', body, re.M)[:15]
+            iac[rel] = re.findall(r'^resource\s+"([\w.-]+)"\s+"([\w.-]+)"', body, re.MULTILINE)[:15]
 
         cache_keys += re.findall(r"(?:redis|cache)\w*\.(?:get|set|setex|hset|expire)\(\s*[\"\'`f]{0,2}([\w:{}.\-]{3,50})",
-                                 body, re.I)[:10]
+                                 body, re.IGNORECASE)[:10]
 
         perms = re.findall(r"(?:@(?:requires?|has_perm|roles?|scope|authorize)\w*\(\s*[\"\']([^\"\']{2,40})"
                            r"|PERMISSION\w*\s*=\s*[\"\']([^\"\']{2,40}))", body)
@@ -1993,7 +2005,7 @@ def build(repo: str, out_dir: str | None = None,
 
         if base_name in ("package.json", "requirements.txt", "go.mod", "Cargo.toml", "pom.xml"):
             dep_licenses[rel] = re.findall(r"[\"\']?license[\"\']?\s*[:=]\s*[\"\']?([\w.\-+ ]{2,30})",
-                                           body, re.I)[:8]
+                                           body, re.IGNORECASE)[:8]
 
     for rel in code_files:
         try:
@@ -2170,8 +2182,7 @@ def build(repo: str, out_dir: str | None = None,
         hits = set()
         for home in where:
             stem = home.replace(os.sep, "/")
-            if stem.endswith(".py"):
-                stem = stem[:-3]
+            stem = stem.removesuffix(".py")
             if not target:
                 if "/" not in stem:
                     hits.add(home)
@@ -2726,20 +2737,20 @@ def build(repo: str, out_dir: str | None = None,
     def _tsjs_def_names(body: str) -> list:
         found = []
         for m in re.finditer(r"^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s+(\w+)\s*\(",
-                              body, re.M):
+                              body, re.MULTILINE):
             found.append((m.group(1), body.count("\n", 0, m.start())))
-        for m in re.finditer(r"^\s*(?:export\s+)?const\s+(\w+)\s*=\s*(?:async\s*)?\(", body, re.M):
+        for m in re.finditer(r"^\s*(?:export\s+)?const\s+(\w+)\s*=\s*(?:async\s*)?\(", body, re.MULTILINE):
             found.append((m.group(1), body.count("\n", 0, m.start())))
-        for m in re.finditer(r"^  (\w+)\s*\([^)]*\)\s*\{", body, re.M):
+        for m in re.finditer(r"^  (\w+)\s*\([^)]*\)\s*\{", body, re.MULTILINE):
             if m.group(1) not in _js_not_a_method:
                 found.append((m.group(1), body.count("\n", 0, m.start())))
         return found
 
     def _go_def_names(body: str) -> list:
         found = []
-        for m in re.finditer(r"^func\s+(\w+)\s*\(", body, re.M):
+        for m in re.finditer(r"^func\s+(\w+)\s*\(", body, re.MULTILINE):
             found.append((m.group(1), body.count("\n", 0, m.start())))
-        for m in re.finditer(r"^func\s+\([^)]*\)\s+(\w+)\s*\(", body, re.M):
+        for m in re.finditer(r"^func\s+\([^)]*\)\s+(\w+)\s*\(", body, re.MULTILINE):
             found.append((m.group(1), body.count("\n", 0, m.start())))
         return found
 
@@ -2767,7 +2778,7 @@ def build(repo: str, out_dir: str | None = None,
         """
         out: dict[str, str] = {}
         for m in re.finditer(r"^\s*import\s+([^;'\"]+?)\s+from\s+['\"]([^'\"]+)['\"]",
-                              body, re.M):
+                              body, re.MULTILINE):
             for part in re.findall(r"\w+", m.group(1)):
                 out.setdefault(part, m.group(2))
         return out
@@ -2961,8 +2972,8 @@ def build(repo: str, out_dir: str | None = None,
         for p2 in _walk(repo, ext):
             rel = os.path.relpath(p2, repo)
             body = _slurp(p2)
-            comps[rel] = re.findall(r"(?:export\s+default\s*\{|<script[^>]*>)", body)[:1] and \
-                [os.path.splitext(os.path.basename(rel))[0]] or []
+            comps[rel] = (re.findall(r"(?:export\s+default\s*\{|<script[^>]*>)", body)[:1] and \
+                [os.path.splitext(os.path.basename(rel))[0]]) or []
         comps = {k: v for k, v in comps.items() if v}
         if comps:
             frontend.setdefault("components", [])
@@ -3025,16 +3036,16 @@ def build(repo: str, out_dir: str | None = None,
         low = rel.lower()
         if low.endswith((".yaml", ".yml")) and re.search(r"AWSTemplateFormatVersion|Resources:", body):
             iac.setdefault(rel, []).extend(
-                [("cloudformation", x) for x in re.findall(r"^\s{2,4}(\w+):\s*$", body, re.M)[:10]])
-        elif "pulumi" in low or re.search(r"\bpulumi\b", body[:2000], re.I):
+                [("cloudformation", x) for x in re.findall(r"^\s{2,4}(\w+):\s*$", body, re.MULTILINE)[:10]])
+        elif "pulumi" in low or re.search(r"\bpulumi\b", body[:2000], re.IGNORECASE):
             iac.setdefault(rel, []).append(("pulumi", os.path.basename(rel)))
         elif low.endswith(".bicep"):
             iac.setdefault(rel, []).extend(
-                [("bicep", x) for x in re.findall(r"^resource\s+(\w+)", body, re.M)[:10]])
-        elif re.search(r"^\s*-\s*(?:hosts|name):", body, re.M) and low.endswith((".yml", ".yaml")) \
-                and re.search(r"\btasks:|\bansible", body, re.I):
+                [("bicep", x) for x in re.findall(r"^resource\s+(\w+)", body, re.MULTILINE)[:10]])
+        elif re.search(r"^\s*-\s*(?:hosts|name):", body, re.MULTILINE) and low.endswith((".yml", ".yaml")) \
+                and re.search(r"\btasks:|\bansible", body, re.IGNORECASE):
             iac.setdefault(rel, []).extend(
-                [("ansible", x) for x in re.findall(r"^\s*-\s*name:\s*(.+)$", body, re.M)[:10]])
+                [("ansible", x) for x in re.findall(r"^\s*-\s*name:\s*(.+)$", body, re.MULTILINE)[:10]])
         elif low.endswith(".rb") and ("/recipes/" in "/" + low or "cookbook" in low):
             iac.setdefault(rel, []).append(("chef", os.path.basename(rel)))
         elif low.endswith(".pp"):
@@ -3049,12 +3060,12 @@ def build(repo: str, out_dir: str | None = None,
             ci[rel] = {"jobs": re.findall(r"stage\s*\(\s*[\"\']([^\"\']+)", body)[:12],
                        "runs": re.findall(r"sh\s+[\"\']([^\"\']{3,60})", body)[:6]}
         elif "circleci" in rel.lower() and base_name.endswith((".yml", ".yaml")):
-            ci[rel] = {"jobs": re.findall(r"^\s{2}([\w-]+):\s*$", body, re.M)[:12],
+            ci[rel] = {"jobs": re.findall(r"^\s{2}([\w-]+):\s*$", body, re.MULTILINE)[:12],
                        "runs": re.findall(r"command:\s*(.{3,60})", body)[:6]}
         elif base_name in ("azure-pipelines.yml", ".travis.yml", "bitbucket-pipelines.yml") \
                 or "buildkite" in rel.lower() or "drone" in rel.lower():
-            ci[rel] = {"jobs": re.findall(r"^\s*-?\s*(?:job|label|name):\s*(.+)$", body, re.M)[:12],
-                       "runs": re.findall(r"^\s*-?\s*(?:script|command):\s*(.+)$", body, re.M)[:6]}
+            ci[rel] = {"jobs": re.findall(r"^\s*-?\s*(?:job|label|name):\s*(.+)$", body, re.MULTILINE)[:12],
+                       "runs": re.findall(r"^\s*-?\s*(?:script|command):\s*(.+)$", body, re.MULTILINE)[:6]}
     ci = dict(list(ci.items())[:15])
 
     # Environment by service, not one flat list: a compose file says which
@@ -3085,7 +3096,7 @@ def build(repo: str, out_dir: str | None = None,
         fp = os.path.join(repo, name)
         if os.path.isfile(fp):
             body = _slurp(fp, 4000)
-            templates[name] = re.findall(r"^#{1,3}\s+(.+)$|^-\s*\[ \]\s*(.+)$", body, re.M)[:12]
+            templates[name] = re.findall(r"^#{1,3}\s+(.+)$|^-\s*\[ \]\s*(.+)$", body, re.MULTILINE)[:12]
             templates[name] = [a or b for a, b in templates[name]]
         elif os.path.isdir(fp):
             templates[name] = sorted(os.listdir(fp))[:10]
@@ -3101,8 +3112,8 @@ def build(repo: str, out_dir: str | None = None,
             continue
         body = _slurp(fp, 300000)
         pins = re.findall(r'name\s*=\s*"([\w.-]+)"\s*\nversion\s*=\s*"([\w.+-]+)"', body)
-        pins += re.findall(r'^\s{4}"?([\w@/.-]+)"?:\s*\n\s+version\s+"([\w.+-]+)"', body, re.M)
-        pins += re.findall(r'^([\w./-]+)\s+v([\w.+-]+)', body, re.M)
+        pins += re.findall(r'^\s{4}"?([\w@/.-]+)"?:\s*\n\s+version\s+"([\w.+-]+)"', body, re.MULTILINE)
+        pins += re.findall(r'^([\w./-]+)\s+v([\w.+-]+)', body, re.MULTILINE)
         locked[name] = [f"{a}=={b}" for a, b in pins[:60]] or [f"{body.count(chr(10))} lines"]
     locked = {k: v[:40] for k, v in locked.items()}
 
@@ -3207,8 +3218,8 @@ def build(repo: str, out_dir: str | None = None,
             continue
         body = _slurp(fp, 20000)
         rules = re.findall(r"^\s*(?:select|extend-select|rules?|plugins?|repos?|"
-                           r"enable|linters)\s*[:=]\s*(.{0,120})", body, re.M)[:6]
-        hooks = re.findall(r"^\s*-\s*id:\s*([\w.-]+)", body, re.M)[:12]
+                           r"enable|linters)\s*[:=]\s*(.{0,120})", body, re.MULTILINE)[:6]
+        hooks = re.findall(r"^\s*-\s*id:\s*([\w.-]+)", body, re.MULTILINE)[:12]
         if rules or hooks:
             quality_tools[name] = [x.strip() for x in (rules + hooks)][:12]
     if os.path.isdir(os.path.join(repo, ".husky")):
@@ -3234,7 +3245,7 @@ def build(repo: str, out_dir: str | None = None,
         fp = os.path.join(repo, name)
         if os.path.exists(fp):
             changelog_entries = re.findall(r"^#{1,3}\s*\[?v?([\d.]+)\]?\s*(?:-|—|\()?\s*([\d-]{0,10})",
-                                           _slurp(fp, 60000), re.M)[:20]
+                                           _slurp(fp, 60000), re.MULTILINE)[:20]
             break
 
     # The documentation site, where there is one.
@@ -3245,20 +3256,20 @@ def build(repo: str, out_dir: str | None = None,
         if os.path.exists(fp):
             body = _slurp(fp, 20000)
             docs_site[name] = re.findall(r"^\s*-\s*([\w /.-]+):\s*[\w/.-]+\.md|title:\s*(.+)",
-                                         body, re.M)[:15]
+                                         body, re.MULTILINE)[:15]
             docs_site[name] = [a or b for a, b in docs_site[name]][:15]
 
     # Environment parity: what CI sets that the example file never mentions.
     ci_env, example_env = set(), set()
     for path, _meta in (ci or {}).items():
         body = _slurp(os.path.join(repo, path))
-        ci_env.update(re.findall(r"^\s*([A-Z][A-Z0-9_]{2,}):\s", body, re.M))
+        ci_env.update(re.findall(r"^\s*([A-Z][A-Z0-9_]{2,}):\s", body, re.MULTILINE))
         ci_env.update(re.findall(r"secrets\.([A-Z][A-Z0-9_]{2,})", body))
     for name in (".env.example", ".env.sample", ".env.template", "tests/.envrc", ".envrc"):
         fp = os.path.join(repo, name)
         if os.path.exists(fp):
             example_env.update(re.findall(r"^\s*(?:export\s+)?([A-Z][A-Z0-9_]{2,})=",
-                                          _slurp(fp), re.M))
+                                          _slurp(fp), re.MULTILINE))
     env_parity = {"in_ci_only": sorted(ci_env - example_env)[:30],
                   "in_example_only": sorted(example_env - ci_env)[:30]}
 
@@ -3535,13 +3546,13 @@ def build(repo: str, out_dir: str | None = None,
         "tags": dict(sorted(tags.items(), key=lambda kv: -kv[1])[:60]),
         "environment": {k: sorted(v) for k, v in sorted(env_names.items())},
         # Anything the repository stated about itself replaces the guess.
-        **({"layers": {**{
+        **({"layers": {
             "features": _layer_line(sorted(features), "Gherkin features"),
             "steps": _layer_line(sorted(steps), "step definitions the features bind to"),
             "page_objects": _layer_line(page_objects, "classes that own selectors and page actions"),
             "driver": _layer_line(drivers, "browser/session driver: waits, screenshots"),
-            "environment": _layer_line(envs, "hooks and per-scenario setup"),
-        }, **stated["layers"]}} if isinstance(stated.get("layers"), dict) else {}),
+            "environment": _layer_line(envs, "hooks and per-scenario setup")
+        , **stated["layers"]}} if isinstance(stated.get("layers"), dict) else {}),
         "symbols": symbols,
         "steps": steps,
         "features": features,

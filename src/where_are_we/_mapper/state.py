@@ -13,7 +13,6 @@ why that forwarding has to exist.
 
 import os
 
-
 # Not `from ... import __version__`: `where_are_we`'s own `__init__.py`
 # imports `mapper`, which imports this module, so that relative import is
 # circular, and the

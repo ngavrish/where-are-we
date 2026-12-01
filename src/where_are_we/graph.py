@@ -27,11 +27,11 @@ import shlex
 import subprocess
 
 try:
-    from ._mapper import rank as _rank_graph
     from . import source
+    from ._mapper import rank as _rank_graph
 except ImportError:  # run as a plain file, with no package around it
-    from _mapper import rank as _rank_graph  # type: ignore[no-redef]
     import source  # type: ignore[no-redef]
+    from _mapper import rank as _rank_graph  # type: ignore[no-redef]
 
 MAP_NAME = "framework_map.json"
 
@@ -1260,9 +1260,9 @@ def range_lines(result: dict, block: str) -> list:
                 rows.append(f"- {label} {number}: a blank line")
             else:
                 rows.append(f"- {label} {number}: `{text}`"
-                            + (f"  (this map redacted a value on this line, "
-                               f"so it is not the line on disk; do not anchor "
-                               f"on it)" if REDACTED in text else ""))
+                            + ("  (this map redacted a value on this line, "
+                               "so it is not the line on disk; do not anchor "
+                               "on it)" if REDACTED in text else ""))
         return rows
     return []
 
@@ -2165,7 +2165,7 @@ def reaches_lines(result: dict, block: str) -> list:
     if block == "sites":
         out = []
         for rel, start, end, kind, members in result["sites"]:
-            line = f"- `{rel}:{start}-{end if end else '?'}` {kind}"
+            line = f"- `{rel}:{start}-{end or '?'}` {kind}"
             if kind == "class":
                 # What the class owns, because that is what was walked from
                 # and there is no other way for a reader to see the join.

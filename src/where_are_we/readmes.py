@@ -72,7 +72,7 @@ def describe(d: str) -> str | None:
                 body = open(p, encoding="utf-8", errors="replace").read()
             except OSError:
                 continue
-            scenarios.append((f, len(re.findall(r"^\s*Scenario(?: Outline)?:", body, re.M))))
+            scenarios.append((f, len(re.findall(r"^\s*Scenario(?: Outline)?:", body, re.MULTILINE))))
         elif f.endswith(".sh"):
             try:
                 head = open(p, encoding="utf-8", errors="replace").read(1200)

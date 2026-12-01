@@ -46,7 +46,7 @@ def observability_config(ctx) -> dict:
     for rel in code_files:
         low = rel.lower()
         body = _slurp(os.path.join(repo, rel))
-        if low.endswith((".yml", ".yaml")) and re.search(r"^groups:|alert:", body, re.M):
+        if low.endswith((".yml", ".yaml")) and re.search(r"^groups:|alert:", body, re.MULTILINE):
             obs_config.setdefault("prometheus_rules", []).append(
                 f"{rel}: " + ", ".join(re.findall(r"alert:\s*(\w+)", body)[:8]))
         elif low.endswith(".json") and '"panels"' in body[:4000]:
@@ -55,7 +55,7 @@ def observability_config(ctx) -> dict:
             obs_config.setdefault("otel", []).append(rel)
         elif low.endswith(".rego"):
             obs_config.setdefault("opa_policies", []).append(
-                f"{rel}: " + ", ".join(re.findall(r"^(\w+)\s*(?:\[|:=|=)", body, re.M)[:8]))
+                f"{rel}: " + ", ".join(re.findall(r"^(\w+)\s*(?:\[|:=|=)", body, re.MULTILINE)[:8]))
         elif "launchdarkly" in low or "unleash" in low:
             obs_config.setdefault("flag_platform", []).append(rel)
     obs_config = {k: v[:15] for k, v in obs_config.items()}
@@ -116,7 +116,7 @@ def sdks(ctx) -> dict:
         if not body:
             continue
         for name, pat in SDK_HINTS.items():
-            if re.search(pat, body, re.I):
+            if re.search(pat, body, re.IGNORECASE):
                 sdks.setdefault(name, []).append(os.path.basename(rel))
     sdks = {k: sorted(set(v))[:8] for k, v in sorted(sdks.items(), key=lambda kv: -len(kv[1]))[:20]}
     return {"sdks": sdks}

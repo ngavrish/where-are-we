@@ -15,7 +15,7 @@ from typing import Protocol
 
 from . import code, data, infra, tests
 
-__all__ = ["Ctx", "EXTRACTORS", "Read", "code", "data", "infra", "tests"]
+__all__ = ["EXTRACTORS", "Ctx", "Read", "code", "data", "infra", "tests"]
 
 
 class Read(Protocol):

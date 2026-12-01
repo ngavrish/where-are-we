@@ -32,7 +32,7 @@ def test_behave_suite_is_recognised(tmp_path):
     m = mapper.build(repo)
     assert m["counts"]["steps"] == 1
     assert m["counts"]["scenarios"] == 1
-    assert any("opens" == sc["name"] for f in m["features"].values() for sc in f["scenarios"])
+    assert any(sc["name"] == "opens" for f in m["features"].values() for sc in f["scenarios"])
 
 
 def test_scenarios_carry_line_numbers(tmp_path):

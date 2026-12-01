@@ -134,7 +134,7 @@ _PER_FILE_CAP = 6
 _DECLARES = re.compile(
     r"^\s*(?:@(?:given|when|then|step)\b|def\s|class\s|async\s+def\s"
     r"|(?:export\s+)?(?:const|let|var|function|class|interface|type)\s)",
-    re.I)
+    re.IGNORECASE)
 
 
 def find_text(out_dir: str, phrase: str, limit: int = 40,
@@ -530,7 +530,7 @@ _HEREDOC_START = re.compile(
           | (?P<bare>[A-Za-z_]\w*) )
         [ \t]*
         (?: [0-9]?[<>|&;].* )?
-        $""", re.X)
+        $""", re.VERBOSE)
 
 # Where `<<` is a left shift and not a heredoc. Shell has no bare arithmetic
 # statement, so a shift only ever appears inside `$(( ))` or `(( ))`, after

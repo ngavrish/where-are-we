@@ -114,7 +114,7 @@ def _merge_block(path: str, block_body: str, boundary: str) -> tuple[bool, str]:
         cur = ""
     if _BLOCK_START in cur and _BLOCK_END in cur:
         new = re.sub(re.escape(_BLOCK_START) + r".*?" + re.escape(_BLOCK_END),
-                     block.rstrip("\n"), cur, flags=re.S)
+                     block.rstrip("\n"), cur, flags=re.DOTALL)
     else:
         new = (cur.rstrip() + "\n\n" if cur.strip() else "") + block
     if new == cur:

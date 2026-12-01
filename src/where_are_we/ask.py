@@ -17,7 +17,7 @@ try:
     from . import source
 except ImportError:  # run as a plain file, with no package around it
     import source  # type: ignore[no-redef]
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 # Named imports rather than `from . import graph`: that spelling names the
 # package as well as the module, and this module is one the package's own
@@ -25,36 +25,112 @@ from datetime import datetime, timezone
 # `tests/golden/import_graph.py` is what says so.
 try:
     from ._mapper import rank as _rank_graph
-    from .graph import (BLOCKS as AFFECTED_BLOCKS, DEAD_BLOCKS, DEAD_LIMIT,
-                        DEAD_NAMES, DEFAULT_DEPTH, FORMATS as AFFECTED_FORMATS,
-                        HEADS as AFFECTED_HEADS, HOT_BLOCKS, HOT_LIMIT,
-                        HOT_NAMES, NAMES as AFFECTED_NAMES, PATH_BLOCKS,
-                        PATH_NAMES, RANGE_BLOCKS, RANGE_NAMES, REACHES_BLOCKS,
-                        REACHES_HEADS, REACHES_NAMES, UNREACHED_BLOCKS,
-                        UNREACHED_HEADS, UNREACHED_LIMIT, UNREACHED_NAMES,
-                        affected, block_lines, dead, dead_head, dead_lines,
-                        dead_summary, format_head, hot, hot_head, hot_lines,
-                        hot_summary, load as load_map, path, path_head,
-                        path_lines, path_summary, range_head, range_lines,
-                        range_summary, reaches, reaches_lines, reaches_summary,
-                        selectors, summary, symbol_range, unreached,
-                        unreached_lines, unreached_summary)
+    from .graph import BLOCKS as AFFECTED_BLOCKS
+    from .graph import (
+        DEAD_BLOCKS,
+        DEAD_LIMIT,
+        DEAD_NAMES,
+        DEFAULT_DEPTH,
+        HOT_BLOCKS,
+        HOT_LIMIT,
+        HOT_NAMES,
+        PATH_BLOCKS,
+        PATH_NAMES,
+        RANGE_BLOCKS,
+        RANGE_NAMES,
+        REACHES_BLOCKS,
+        REACHES_HEADS,
+        REACHES_NAMES,
+        UNREACHED_BLOCKS,
+        UNREACHED_HEADS,
+        UNREACHED_LIMIT,
+        UNREACHED_NAMES,
+        affected,
+        block_lines,
+        dead,
+        dead_head,
+        dead_lines,
+        dead_summary,
+        format_head,
+        hot,
+        hot_head,
+        hot_lines,
+        hot_summary,
+        path,
+        path_head,
+        path_lines,
+        path_summary,
+        range_head,
+        range_lines,
+        range_summary,
+        reaches,
+        reaches_lines,
+        reaches_summary,
+        selectors,
+        summary,
+        symbol_range,
+        unreached,
+        unreached_lines,
+        unreached_summary,
+    )
+    from .graph import FORMATS as AFFECTED_FORMATS
+    from .graph import HEADS as AFFECTED_HEADS
+    from .graph import NAMES as AFFECTED_NAMES
+    from .graph import load as load_map
 except ImportError:  # run as a plain file, with no package around it
     from _mapper import rank as _rank_graph  # type: ignore[no-redef]
-    from graph import (BLOCKS as AFFECTED_BLOCKS, DEAD_BLOCKS, DEAD_LIMIT,
-                       DEAD_NAMES, DEFAULT_DEPTH, FORMATS as AFFECTED_FORMATS,
-                       HEADS as AFFECTED_HEADS, HOT_BLOCKS, HOT_LIMIT,
-                       HOT_NAMES, NAMES as AFFECTED_NAMES, PATH_BLOCKS,
-                       PATH_NAMES, RANGE_BLOCKS, RANGE_NAMES, REACHES_BLOCKS,
-                       REACHES_HEADS, REACHES_NAMES, UNREACHED_BLOCKS,
-                       UNREACHED_HEADS, UNREACHED_LIMIT, UNREACHED_NAMES,
-                       affected, block_lines, dead, dead_head, dead_lines,
-                       dead_summary, format_head, hot, hot_head, hot_lines,
-                       hot_summary, load as load_map, path, path_head,
-                       path_lines, path_summary, range_head, range_lines,
-                       range_summary, reaches, reaches_lines, reaches_summary,
-                       selectors, summary, symbol_range, unreached,
-                       unreached_lines, unreached_summary)
+    from graph import BLOCKS as AFFECTED_BLOCKS
+    from graph import (
+        DEAD_BLOCKS,
+        DEAD_LIMIT,
+        DEAD_NAMES,
+        DEFAULT_DEPTH,
+        HOT_BLOCKS,
+        HOT_LIMIT,
+        HOT_NAMES,
+        PATH_BLOCKS,
+        PATH_NAMES,
+        RANGE_BLOCKS,
+        RANGE_NAMES,
+        REACHES_BLOCKS,
+        REACHES_HEADS,
+        REACHES_NAMES,
+        UNREACHED_BLOCKS,
+        UNREACHED_HEADS,
+        UNREACHED_LIMIT,
+        UNREACHED_NAMES,
+        affected,
+        block_lines,
+        dead,
+        dead_head,
+        dead_lines,
+        dead_summary,
+        format_head,
+        hot,
+        hot_head,
+        hot_lines,
+        hot_summary,
+        path,
+        path_head,
+        path_lines,
+        path_summary,
+        range_head,
+        range_lines,
+        range_summary,
+        reaches,
+        reaches_lines,
+        reaches_summary,
+        selectors,
+        summary,
+        symbol_range,
+        unreached,
+        unreached_lines,
+        unreached_summary,
+    )
+    from graph import FORMATS as AFFECTED_FORMATS
+    from graph import HEADS as AFFECTED_HEADS
+    from graph import NAMES as AFFECTED_NAMES
+    from graph import load as load_map
 
 # The default `--rank` and the MCP `rank` tool print, and the length of the
 # map's own `rank` key. The same number in both, so `--rank` with no files is
@@ -952,7 +1028,7 @@ def callers(map_json_path: str, name: str) -> list:
 def _bare(name: str) -> str:
     """A name as the call graphs spell it: `charge(` and `charge` are one."""
     name = (name or "").strip()
-    return name[:-1] if name.endswith("(") else name
+    return name.removesuffix("(")
 
 
 def _call_graphs(map_json_path: str) -> dict:
@@ -1918,7 +1994,7 @@ def log_answer(out_dir: str, tool: str, words: str, answer: str, room: int) -> N
     if not LOG_ANSWERS:
         return
     row = {
-        "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "ts": datetime.now(UTC).isoformat(timespec="seconds"),
         "tool": tool,
         "words": words,
         "chars": len(answer),
