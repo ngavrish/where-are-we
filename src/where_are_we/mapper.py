@@ -108,6 +108,9 @@ from where_are_we.ask import (
 
 __version__ = state.__version__
 
+_definitions_for = definitions_for
+_fingerprint = fingerprint
+
 
 # The names that live in `_mapper.state` and are read and written through this
 # module. Deliberately not imported into this namespace: an imported name would
@@ -170,11 +173,29 @@ def _cli():
 # must not import the layer above it, and a star import that pulled in the MCP
 # server and the language server would do exactly that.
 __all__ = [
+    "CACHE_SCHEMA",
     "DECLARATIONS",
+    "DEFINITIONS",
+    "HASHES_ADDED",
+    "HASHES_GONE",
+    "HASHES_MOVED",
+    "HASH_COUNT",
+    "INDEXED",
+    "LINES",
     "MAX_FILES",
+    "PARSED_FILES",
+    "PARSE_COUNT",
+    "POINTER_MAX",
     "SKIP_DIRS",
+    "SPANS",
     "STEP_DECORATORS",
+    "TRUNCATED",
     "TS_LANG_BY_EXT",
+    "_FILE_CACHE",
+    "_HASH_CACHE",
+    "_IGNORE_CACHE",
+    "_PARSE_CACHE",
+    "_WALK_CACHE",
     "ask",
     "at",
     "brief",
@@ -207,8 +228,26 @@ __all__ = [
     "spans_for",
     "spans_index",
 ]
-__all__ += sorted(_STATE_NAMES)
 
+
+CACHE_SCHEMA: int
+DEFINITIONS: dict[str, str]
+HASHES_ADDED: list[str]
+HASHES_GONE: list[str]
+HASHES_MOVED: list[str]
+HASH_COUNT: int
+INDEXED: dict[str, int]
+LINES: dict[str, list[object]]
+PARSED_FILES: set[str]
+PARSE_COUNT: int
+POINTER_MAX: int
+SPANS: dict[str, list[object]]
+TRUNCATED: list[str]
+_FILE_CACHE: dict[str, str]
+_HASH_CACHE: dict[str, object]
+_IGNORE_CACHE: dict[str, list[object]]
+_PARSE_CACHE: dict[str, object]
+_WALK_CACHE: dict[tuple[object, ...], list[object]]
 
 class _Facade(types.ModuleType):
     """This module, with `_mapper.state` readable and writable through it."""

@@ -37,7 +37,6 @@ from where_are_we.ask import (
     RANK_LIMIT,
     REACHES_BUDGET,
     UNREACHED_BUDGET,
-    UNREACHED_LIMIT,
     affected_tool_answer,
     at,
     callees_line,
@@ -55,6 +54,7 @@ from where_are_we.ask import (
     reaches_answer,
     unreached_answer,
 )
+from where_are_we.graph import UNREACHED_LIMIT
 
 PROTOCOL = "2024-11-05"
 

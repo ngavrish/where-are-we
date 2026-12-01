@@ -18,11 +18,13 @@ import os
 import pathlib
 import re
 
+from where_are_we import mapper
+
 # Top level, both ways round: `mapper` is the layer below this one and does
 # not import back. This used to be four function-local imports, one per
 # writer, because the facade re-exported the command line and the command
 # line imported this module.
-from where_are_we import mapper
+from where_are_we._mapper.walk import _PARSE_CACHE_FILE
 
 _BLOCK_START = "<!-- where-are-we:start -->"
 _BLOCK_END = "<!-- where-are-we:end -->"
@@ -247,7 +249,7 @@ def paths(repo: str, kind: str, home: str | None = None) -> list[str]:
         wawe_dir = os.path.join(repo, ".wawe")
         if not os.path.exists(os.path.join(wawe_dir, "framework_map.md")):
             # A build leaves its parse cache in the directory it writes into.
-            out.append(os.path.join(wawe_dir, mapper._PARSE_CACHE_FILE))
+            out.append(os.path.join(wawe_dir, _PARSE_CACHE_FILE))
             out += [os.path.join(wawe_dir, name) for name in _MAP_FILES]
         out.append(os.path.join(wawe_dir, ".gitignore"))
     return out + list(targets(repo, kind, home).values())

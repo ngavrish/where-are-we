@@ -63,7 +63,6 @@ from where_are_we.ask import (
     GRAPH_BUDGET,
     IMPACT_MAX_DEPTH,
     RANK_LIMIT,
-    UNREACHED_LIMIT,
     affected_answer,
     ask,
     at,
@@ -84,6 +83,7 @@ from where_are_we.ask import (
     spans_for,
     unreached_answer,
 )
+from where_are_we.graph import UNREACHED_LIMIT
 
 EDGE_ENDS = 2
 

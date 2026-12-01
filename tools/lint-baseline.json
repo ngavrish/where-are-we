@@ -1,7 +1,7 @@
 {
   "mypy-arg-type": 9,
   "mypy-assignment": 22,
-  "mypy-attr-defined": 13,
+  "mypy-attr-defined": 10,
   "mypy-call-overload": 3,
   "mypy-index": 3,
   "mypy-misc": 4,
@@ -24,7 +24,6 @@
   "ruff-FBT003": 6,
   "ruff-PGH003": 1,
   "ruff-PLC0415": 29,
-  "ruff-PLE0605": 1,
   "ruff-PLR0911": 9,
   "ruff-PLR0917": 20,
   "ruff-PLW0603": 4,
@@ -39,6 +38,6 @@
   "ruff-S311": 1,
   "ruff-S602": 1,
   "ruff-S608": 1,
-  "ruff-SLF001": 20,
+  "ruff-SLF001": 19,
   "ruff-TRY300": 3
 }
