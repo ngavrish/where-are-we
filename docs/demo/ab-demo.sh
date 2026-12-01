@@ -1,10 +1,4 @@
 #!/bin/sh
-# A/B demo for a meetup: one question a tester asks about an unfamiliar suite,
-# answered first by hand (grep), then by where-are-we. Watch the difference in
-# what you have to sift through.
-#
-#   docs/demo/ab-demo.sh            # uses the bundled sample suite
-#   docs/demo/ab-demo.sh <path>     # or your own behave/pytest suite
 set -eu
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -28,7 +22,6 @@ echo "    scenario. Where is it defined — and has someone already written it"
 echo "    twice under slightly different wording?"
 pause
 
-# ---------------------------------------------------------------- WITHOUT
 clear 2>/dev/null || true
 amb "WITHOUT where-are-we  —  grep the tree, read every hit"
 rule
@@ -43,7 +36,6 @@ dim "  precondition. You reuse one, the other stays a silent duplicate, and the"
 dim "  suite now asserts the payment is captured two different ways."
 pause
 
-# ---------------------------------------------------------------- WITH
 clear 2>/dev/null || true
 amb "WITH where-are-we  —  build the map once, then ask"
 rule
@@ -65,7 +57,6 @@ b "\$ awk '/Steps that overlap/,/^## /' \$OUT/framework_map_brief.md"
 awk '/## Steps that overlap/{f=1} f{if(/^## /&&!/overlap/){exit} print}' "$OUT/framework_map_brief.md" | strip
 pause
 
-# ---------------------------------------------------------------- SCORE
 clear 2>/dev/null || true
 amb "Side by side"
 rule

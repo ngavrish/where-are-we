@@ -1,53 +1,23 @@
-"""Wire the map into something that already runs, so nobody has to remember it.
-
-git: post-checkout, post-merge and post-commit -- the three moments the tree
-becomes something other than what the map describes. The command is the
-cheap one: it exits immediately when the repository has not moved.
-
-claude (alias agent): a SessionStart hook for Claude Code, and the same
-command works as a task in any other harness -- it writes the brief into the
-agent file, so the first turn of a session already knows where it is.
-
-cursor, codex, gemini: those CLIs read their own conventions rather than a
-SessionStart hook, so each gets a pointer written where it already looks
-(a Cursor rule, an AGENTS.md/GEMINI.md block) plus an MCP server entry, so
-the map is both read on the first turn and askable as a tool after that.
-"""
 import json
 import os
+import pathlib
 import re
+import stat
 
-# Top level, both ways round: `mapper` is the layer below this one and does
-# not import back. This used to be four function-local imports, one per
-# writer, because the facade re-exported the command line and the command
-# line imported this module.
-try:
-    from . import mapper
-except ImportError:  # run as a plain file, with no package around it
-    import mapper  # type: ignore[no-redef]
+from where_are_we import mapper
+from where_are_we._mapper.walk import _PARSE_CACHE_FILE
+from where_are_we.model import JsonObject, JsonValue
 
 _BLOCK_START = "<!-- where-are-we:start -->"
 _BLOCK_END = "<!-- where-are-we:end -->"
 _MCP_ARGS = ["--repo", ".", "--out", ".wawe", "--mcp"]
 
-# The three moments the tree becomes something other than what the map says.
 _GIT_HOOKS = ("post-checkout", "post-merge", "post-commit")
 
-# The map `_ensure_map` writes for the three kinds that read one before they
-# can point at it, in the order it writes them.
 _MAP_FILES = ("framework_map.json", "framework_map.md", "framework_map_brief.md")
 
 
 def _symlink_refusal(path: str, boundary: str) -> str | None:
-    """None when it is safe to write `path`; otherwise the message to hand
-    back instead of writing anything.
-
-    Checks the target itself and every directory between it and `boundary`
-    (the repository, or the home directory for the two files this writes
-    under `~`). A symlink anywhere in that chain redirects the write to a
-    file the caller never named -- following it is how a hook installer
-    truncates something outside the repository it was pointed at.
-    """
     boundary = os.path.abspath(boundary)
     check = os.path.abspath(path)
     while True:
@@ -61,140 +31,119 @@ def _symlink_refusal(path: str, boundary: str) -> str | None:
         check = parent
 
 
-def _write_file(path: str, data: str) -> str:
-    """Write `data` to `path`, turning an unwritable directory (a read-only
-    HOME, a full disk) into a message instead of a traceback. Returns "" on
-    success."""
+def _write_file(path: str, payload: str) -> str:
     try:
         os.makedirs(os.path.dirname(os.path.abspath(path)) or ".", exist_ok=True)
-        with open(path, "w", encoding="utf-8") as fh:
-            fh.write(data)
-        return ""
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(payload)
     except OSError as exc:
         return f"cannot write {path}: {exc}; nothing was written"
+    return ""
 
 
 def _ensure_map(repo: str) -> None:
-    """Build the map into <repo>/.wawe if it is not there yet, same three
-    files main() writes, and keep .wawe out of the repository's own history --
-    an agent harness reads it, nobody commits it."""
 
     wawe_dir = os.path.join(repo, ".wawe")
     map_md = os.path.join(wawe_dir, "framework_map.md")
-    # Created before the build: build() saves its parse cache into out_dir
-    # itself, and only into a directory that already exists.
     os.makedirs(wawe_dir, exist_ok=True)
     if not os.path.exists(map_md):
-        m = mapper.redact(mapper.build(repo, out_dir=wawe_dir))
-        m["fingerprint"] = mapper.fingerprint(repo)
-        text = {"framework_map.json": json.dumps(m, indent=2),
-                "framework_map.md": mapper.digest(m),
-                "framework_map_brief.md": mapper.brief(m)}
-        for name in _MAP_FILES:
-            with open(os.path.join(wawe_dir, name), "w", encoding="utf-8") as fh:
-                fh.write(text[name])
-    with open(os.path.join(wawe_dir, ".gitignore"), "w", encoding="utf-8") as fh:
-        fh.write("*\n")
+        map_doc = mapper.redact_document(mapper.build(repo, out_dir=wawe_dir))
+        map_doc["fingerprint"] = mapper.fingerprint(repo)
+        content = {"framework_map.json": json.dumps(map_doc, indent=2),
+                "framework_map.md": mapper.digest(map_doc),
+                "framework_map_brief.md": mapper.brief(map_doc)}
+        for symbol_name in _MAP_FILES:
+            with open(os.path.join(wawe_dir, symbol_name), "w", encoding="utf-8") as handle:
+                handle.write(content[symbol_name])
+    with open(os.path.join(wawe_dir, ".gitignore"), "w", encoding="utf-8") as handle:
+        handle.write("*\n")
 
 
 def _merge_block(path: str, block_body: str, boundary: str) -> tuple[bool, str]:
-    """Replace the where-are-we block between markers, or append one.
-
-    Whatever else is in the file -- a human's prose, another tool's block --
-    stays. Returns (changed, error): `changed` lets a caller tell "installed"
-    from "already installed"; `error` is non-empty (and `changed` is always
-    False alongside it) when `path` cannot be written -- a symlink inside
-    `boundary`, or an unwritable directory.
-    """
     block = f"{_BLOCK_START}\n{block_body}{_BLOCK_END}\n"
     try:
-        with open(path, encoding="utf-8") as fh:
-            cur = fh.read()
+        with open(path, encoding="utf-8") as handle:
+            current = handle.read()
     except OSError:
-        cur = ""
-    if _BLOCK_START in cur and _BLOCK_END in cur:
+        current = ""
+    if _BLOCK_START in current and _BLOCK_END in current:
         new = re.sub(re.escape(_BLOCK_START) + r".*?" + re.escape(_BLOCK_END),
-                     block.rstrip("\n"), cur, flags=re.S)
+                     block.rstrip("\n"), current, flags=re.DOTALL)
     else:
-        new = (cur.rstrip() + "\n\n" if cur.strip() else "") + block
-    if new == cur:
+        new = (current.rstrip() + "\n\n" if current.strip() else "") + block
+    if new == current:
         return False, ""
-    bad = _symlink_refusal(path, boundary)
-    if bad:
-        return False, bad
+    invalid = _symlink_refusal(path, boundary)
+    if invalid:
+        return False, invalid
     err = _write_file(path, new)
     if err:
         return False, err
     return True, ""
 
 
-def _load_json_conf(path: str, key: str) -> tuple[dict | None, str]:
-    """Read a JSON config file this hook merges a `key` section into, or say
-    why it can't be merged into.
-
-    A missing file is the normal first run, not an error: it becomes {}. A
-    file that exists but does not parse, or whose `key` is present and not
-    an object, is left exactly as it is -- guessing what a broken file meant
-    and overwriting it would lose whatever put it in that shape.
-    """
+def _load_json_conf(path: str, lookup_key: str) -> tuple[JsonObject, str]:
     if not os.path.exists(path):
         return {}, ""
+    invalid_json = f"{path} is not valid JSON; fix it or move it aside, nothing was written"
     try:
-        with open(path, encoding="utf-8") as fh:
-            conf = json.load(fh)
+        with open(path, encoding="utf-8") as handle:
+            conf: JsonValue = json.load(handle)
     except (OSError, ValueError):
-        return None, f"{path} is not valid JSON; fix it or move it aside, nothing was written"
-    if not isinstance(conf, dict) or not isinstance(conf.get(key, {}), dict):
-        return None, f"{path} is not valid JSON; fix it or move it aside, nothing was written"
+        return {}, invalid_json
+    if not isinstance(conf, dict) or not isinstance(conf.get(lookup_key, {}), dict):
+        return {}, invalid_json
     return conf, ""
 
 
-def _mcp_entry_changed(conf: dict) -> bool:
-    entry = {"command": "where-are-we", "args": list(_MCP_ARGS)}
-    return conf.get("mcpServers", {}).get("where-are-we") != entry
+def _object_at(conf: JsonObject, section_name: str) -> JsonObject:
+    existing = conf.get(section_name)
+    if isinstance(existing, dict):
+        return existing
+    created: JsonObject = {}
+    conf[section_name] = created
+    return created
 
 
-def _write_mcp_conf(path: str, conf: dict, boundary: str) -> str:
-    """Add the where-are-we server to a Cursor/Gemini style mcpServers file,
-    leaving any server already configured there untouched. Returns "" on
-    success, or the message to hand back when `path` is a symlink inside
-    `boundary` or its directory cannot be written."""
-    bad = _symlink_refusal(path, boundary)
-    if bad:
-        return bad
-    conf.setdefault("mcpServers", {})["where-are-we"] = {
-        "command": "where-are-we", "args": list(_MCP_ARGS)}
+def _list_at(conf: JsonObject, section_name: str) -> list[JsonValue]:
+    existing = conf.get(section_name)
+    if isinstance(existing, list):
+        return existing
+    created: list[JsonValue] = []
+    conf[section_name] = created
+    return created
+
+
+def _mcp_entry() -> JsonObject:
+    return {"command": "where-are-we", "args": list(_MCP_ARGS)}
+
+
+def _mcp_entry_changed(conf: JsonObject) -> bool:
+    servers = conf.get("mcpServers", {})
+    installed = servers.get("where-are-we") if isinstance(servers, dict) else None
+    return installed != _mcp_entry()
+
+
+def _write_mcp_conf(path: str, conf: JsonObject, boundary: str) -> str:
+    invalid = _symlink_refusal(path, boundary)
+    if invalid:
+        return invalid
+    _object_at(conf, "mcpServers")["where-are-we"] = _mcp_entry()
     return _write_file(path, json.dumps(conf, indent=2, ensure_ascii=False))
 
 
-def _trigger_command(repo: str, product: str, out: str, agent_file: str) -> str:
-    """The line a hook runs: rebuild this repository's map, quietly, and never
-    fail the thing that triggered it.
-
-    The two kinds that install a command both need this and nothing else of
-    what `install()` was given, so it is built once here and each of them is
-    handed the line instead of the four values it was made from.
-    """
+def _trigger_command(repo: str, product: str, collected: str, agent_file: str) -> str:
     cmd = ["where-are-we", "--repo", repo]
     if product:
         cmd += ["--product", product]
-    if out:
-        cmd += ["--out", out]
+    if collected:
+        cmd += ["--out", collected]
     if agent_file:
         cmd += ["--agent-file", agent_file]
     return " ".join(cmd) + " --quiet || true"
 
 
 def home_refusal(kind: str) -> str:
-    """The refusal `install()` hands back when `kind` writes under `~` and
-    HOME is not set, or "" when there is nothing to refuse.
-
-    `os.path.expanduser` falls back to the passwd entry when HOME is unset,
-    which is the *real* home of whoever is running this process and exactly
-    wrong for a CI job or a sandboxed harness that never set it on purpose.
-    The installer and the `--dry-run` preview ask the same question here, so
-    a preview cannot advertise a path the real run refuses to touch.
-    """
     if kind == "agent":
         kind = "claude"
     if kind in ("claude", "codex") and not os.environ.get("HOME"):
@@ -202,19 +151,14 @@ def home_refusal(kind: str) -> str:
     return ""
 
 
-def targets(repo: str, kind: str, home: str | None = None) -> dict:
-    """The files `kind` installs, by name, in the order they are written.
-
-    Named rather than positional: an installer takes `targets(...)["mcp"]`,
-    so adding a file to a kind cannot silently redirect one of its writes.
-    """
+def targets(repo: str, kind: str, home: str | None = None) -> dict[str, str]:
     if kind == "agent":
         kind = "claude"
     if home is None:
         home = os.path.expanduser("~")
     if kind == "git":
         hooks_dir = os.path.join(repo, ".git", "hooks")
-        return {name: os.path.join(hooks_dir, name) for name in _GIT_HOOKS}
+        return {symbol_name: os.path.join(hooks_dir, symbol_name) for symbol_name in _GIT_HOOKS}
     if kind == "claude":
         return {"settings": os.path.join(home, ".claude", "settings.json")}
     if kind == "cursor":
@@ -230,86 +174,73 @@ def targets(repo: str, kind: str, home: str | None = None) -> dict:
 
 
 def paths(repo: str, kind: str, home: str | None = None) -> list[str]:
-    """Every file `install()` can write for `kind`, in the order it writes
-    them: the map the three pointer kinds need first, then that kind's own
-    files.
-
-    One computation, used by the installers themselves and by `--dry-run`, so
-    a preview names the files the real run touches and cannot drift from
-    them. Whether a given file is then written depends on what is already in
-    it: a target that already carries this tool's block is left alone.
-    """
     if kind == "agent":
         kind = "claude"
-    out = []
+    collected: list[str] = []
     if kind in ("cursor", "codex", "gemini"):
-        # These three point at a map, so they have to have one: `_ensure_map`
-        # builds it when `framework_map.md` is not there, and writes the
-        # .gitignore either way.
         wawe_dir = os.path.join(repo, ".wawe")
         if not os.path.exists(os.path.join(wawe_dir, "framework_map.md")):
-            # A build leaves its parse cache in the directory it writes into.
-            out.append(os.path.join(wawe_dir, mapper._PARSE_CACHE_FILE))
-            out += [os.path.join(wawe_dir, name) for name in _MAP_FILES]
-        out.append(os.path.join(wawe_dir, ".gitignore"))
-    return out + list(targets(repo, kind, home).values())
+            collected.append(os.path.join(wawe_dir, _PARSE_CACHE_FILE))
+            collected += [os.path.join(wawe_dir, symbol_name) for symbol_name in _MAP_FILES]
+        collected.append(os.path.join(wawe_dir, ".gitignore"))
+    return collected + list(targets(repo, kind, home).values())
 
 
-def _install_git(repo: str, line: str) -> str:
-    """The three hooks are one unit: every target is checked before any is
-    written, so a refusal names its reason with nothing installed, and a
-    rerun after the cause is fixed installs the rest. Until 1.1.3 a refused
-    third hook left the first two in place and said "installed: ..." first,
-    which read as success while the map went stale on the first commit.
-    """
+def _install_git(repo: str, text_line: str) -> str:
     hooks_dir = os.path.join(repo, ".git", "hooks")
     if not os.path.isdir(hooks_dir):
         return f"{hooks_dir} does not exist -- is {repo} a git repository?"
-    todo = []
-    for name, path in targets(repo, "git").items():
-        body = ""
+    pending: list[tuple[str, str, str]] = []
+    for symbol_name, path in targets(repo, "git").items():
+        body_text = ""
         if os.path.exists(path):
             try:
-                body = open(path, encoding="utf-8", errors="replace").read()
+                body_text = pathlib.Path(path).read_text(encoding="utf-8", errors="replace")
             except OSError:
-                body = ""
-            if "where-are-we" in body:
+                body_text = ""
+            if "where-are-we" in body_text:
                 continue
-        bad = _symlink_refusal(path, repo)
-        if bad:
-            return bad
-        if not body.strip():
-            body = "#!/bin/sh\n"
-        body = body.rstrip("\n") + f"\n\n# keep the map in step with the tree\n{line}\n"
-        todo.append((name, path, body))
-    if not todo:
+        invalid = _symlink_refusal(path, repo)
+        if invalid:
+            return invalid
+        if not body_text.strip():
+            body_text = "#!/bin/sh\n"
+        body_text = body_text.rstrip("\n") + f"\n\n# keep the map in step with the tree\n{text_line}\n"
+        pending.append((symbol_name, path, body_text))
+    if not pending:
         return "already installed"
-    written = []
-    for name, path, body in todo:
-        err = _write_file(path, body)
+    written: list[str] = []
+    for symbol_name, path, body_text in pending:
+        err = _write_file(path, body_text)
         if err:
             prefix = f"installed: {', '.join(written)}; " if written else ""
             return prefix + err
-        os.chmod(path, 0o755)
-        written.append(name)
+        os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR)
+        written.append(symbol_name)
     return "installed: " + ", ".join(written)
 
 
-def _install_claude(line: str, home: str) -> str:
-    # No repository is involved in this one: the single file it writes is
-    # under `home`.
+def _runs_where_are_we(element: JsonValue) -> bool:
+    if not isinstance(element, dict):
+        return False
+    commands = element.get("hooks", [])
+    return isinstance(commands, list) and any(
+        isinstance(heading, dict) and "where-are-we" in str(heading.get("command", ""))
+        for heading in commands)
+
+
+def _install_claude(text_line: str, home: str) -> str:
     settings = targets("", "claude", home)["settings"]
     conf, error = _load_json_conf(settings, "hooks")
     if error:
         return error
-    entries = conf.setdefault("hooks", {}).setdefault("SessionStart", [])
-    if any("where-are-we" in h.get("command", "")
-           for e in entries for h in e.get("hooks", [])):
+    entry_list = _list_at(_object_at(conf, "hooks"), "SessionStart")
+    if any(_runs_where_are_we(element) for element in entry_list):
         return f"already installed in {settings}"
-    entries.append({"hooks": [{"type": "command", "command": line}]})
-    bad = _symlink_refusal(settings, home)
-    if bad:
-        return bad
+    entry_list.append({"hooks": [{"type": "command", "command": text_line}]})
+    invalid = _symlink_refusal(settings, home)
+    if invalid:
+        return invalid
     err = _write_file(settings, json.dumps(conf, indent=2, ensure_ascii=False))
     if err:
         return err
@@ -321,11 +252,9 @@ def _install_cursor(repo: str) -> str:
     rule_path, mcp_path = own["rule"], own["mcp"]
     map_path = os.path.join(repo, ".wawe", "framework_map.md")
 
-    # A symlinked config is refused as a symlink, not as "not valid JSON":
-    # the check comes before the read so the message names the real cause.
-    bad = _symlink_refusal(mcp_path, repo)
-    if bad:
-        return bad
+    invalid = _symlink_refusal(mcp_path, repo)
+    if invalid:
+        return invalid
     conf, error = _load_json_conf(mcp_path, "mcpServers")
     if error:
         return error
@@ -336,28 +265,22 @@ def _install_cursor(repo: str) -> str:
                "---\n"
                + mapper.pointer(map_path))
     try:
-        with open(rule_path, encoding="utf-8") as fh:
-            cur = fh.read()
+        with open(rule_path, encoding="utf-8") as handle:
+            current = handle.read()
     except OSError:
-        cur = None
-    changed_rule = cur != content
+        current = None
+    changed_rule = current != content
     changed_mcp = _mcp_entry_changed(conf)
 
-    # Both files are checked before either is written: a refused mcp.json
-    # must not leave a fresh rule file behind, and the other way round.
     for path, changed in ((rule_path, changed_rule), (mcp_path, changed_mcp)):
         if changed:
-            bad = _symlink_refusal(path, repo)
-            if bad:
-                return bad
-    if changed_rule:
-        err = _write_file(rule_path, content)
-        if err:
-            return err
-    if changed_mcp:
-        err = _write_mcp_conf(mcp_path, conf, repo)
-        if err:
-            return err
+            invalid = _symlink_refusal(path, repo)
+            if invalid:
+                return invalid
+    err = _write_file(rule_path, content) if changed_rule else ""
+    err = err or (_write_mcp_conf(mcp_path, conf, repo) if changed_mcp else "")
+    if err:
+        return err
 
     if changed_rule or changed_mcp:
         return f"installed: {rule_path}, {mcp_path}"
@@ -368,30 +291,28 @@ def _install_codex(repo: str, home: str) -> str:
     own = targets(repo, "codex", home)
     agents_path, toml_path = own["agents"], own["config"]
     map_path = os.path.join(repo, ".wawe", "framework_map.md")
-    # Both targets checked before AGENTS.md is merged, so a refused toml does
-    # not leave the markdown half installed.
     for path, boundary in ((agents_path, repo), (toml_path, home)):
-        bad = _symlink_refusal(path, boundary)
-        if bad:
-            return bad
+        invalid = _symlink_refusal(path, boundary)
+        if invalid:
+            return invalid
     changed_agents, err = _merge_block(agents_path, mapper.pointer(map_path), repo)
     if err:
         return err
 
     try:
-        with open(toml_path, encoding="utf-8") as fh:
-            cur = fh.read()
+        with open(toml_path, encoding="utf-8") as handle:
+            current = handle.read()
     except OSError:
-        cur = ""
-    changed_toml = "[mcp_servers.where-are-we]" not in cur
+        current = ""
+    changed_toml = "[mcp_servers.where-are-we]" not in current
     if changed_toml:
         section = ('[mcp_servers.where-are-we]\n'
                    'command = "where-are-we"\n'
                    'args = ["--repo", ".", "--out", ".wawe", "--mcp"]\n')
-        new = (cur.rstrip("\n") + "\n\n" if cur.strip() else "") + section
-        bad = _symlink_refusal(toml_path, home)
-        if bad:
-            return bad
+        new = (current.rstrip("\n") + "\n\n" if current.strip() else "") + section
+        invalid = _symlink_refusal(toml_path, home)
+        if invalid:
+            return invalid
         err = _write_file(toml_path, new)
         if err:
             return err
@@ -406,62 +327,46 @@ def _install_gemini(repo: str) -> str:
     md_path, settings_path = own["md"], own["settings"]
     map_path = os.path.join(repo, ".wawe", "framework_map.md")
 
-    bad = _symlink_refusal(settings_path, repo)
-    if bad:
-        return bad
+    invalid = _symlink_refusal(settings_path, repo)
+    if invalid:
+        return invalid
     conf, error = _load_json_conf(settings_path, "mcpServers")
     if error:
         return error
     changed_settings = _mcp_entry_changed(conf)
-    # Checked before the markdown block is merged, so a refused settings
-    # file does not leave GEMINI.md half installed.
     for path, changed in ((md_path, True), (settings_path, changed_settings)):
         if changed:
-            bad = _symlink_refusal(path, repo)
-            if bad:
-                return bad
+            invalid = _symlink_refusal(path, repo)
+            if invalid:
+                return invalid
 
     changed_md, err = _merge_block(md_path, mapper.pointer(map_path), repo)
+    err = err or (_write_mcp_conf(settings_path, conf, repo) if changed_settings else "")
     if err:
         return err
-    if changed_settings:
-        err = _write_mcp_conf(settings_path, conf, repo)
-        if err:
-            return err
 
     if changed_md or changed_settings:
         return f"installed: {md_path}, {settings_path}"
     return f"already installed in {md_path} and {settings_path}"
 
 
-def install(repo: str, kind: str, product: str, out: str, agent_file: str,
-            home: str | None = None) -> str:
-    """Wire the map into something that already runs. See the module
-    docstring for what each kind does; `home` overrides `~` so tests never
-    touch a real home directory. Only cursor, codex and gemini pre-build the
-    map into .wawe: git and claude already build into whatever --out the
-    caller passed on their own first trigger, so a pre-build for them would
-    be a second map in a different place."""
+def install(repo: str, kind: str, product: str, collected: str, agent_file: str,
+            *, home: str | None = None) -> str:
     if kind == "agent":
         kind = "claude"
     if home is None:
-        # claude and codex write under ~, and a home this process only found
-        # in the passwd entry is not one it was pointed at. `--dry-run` asks
-        # the same function, so the preview refuses where the write refuses.
         refusal = home_refusal(kind)
         if refusal:
             return refusal
         home = os.path.expanduser("~")
 
     if kind == "git":
-        return _install_git(repo, _trigger_command(repo, product, out, agent_file))
+        return _install_git(repo, _trigger_command(repo, product, collected, agent_file))
     if kind == "claude":
-        return _install_claude(_trigger_command(repo, product, out, agent_file), home)
+        return _install_claude(_trigger_command(repo, product, collected, agent_file), home)
     if kind in ("cursor", "codex", "gemini"):
         _ensure_map(repo)
-        if kind == "cursor":
-            return _install_cursor(repo)
         if kind == "codex":
             return _install_codex(repo, home)
-        return _install_gemini(repo)
+        return _install_cursor(repo) if kind == "cursor" else _install_gemini(repo)
     raise ValueError(f"unknown --install-hook kind: {kind}")

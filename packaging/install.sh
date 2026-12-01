@@ -1,16 +1,8 @@
 #!/bin/sh
-# Install where-are-we on Debian or Ubuntu, with upgrades.
-#
-#   curl -fsSL https://ngavrish.github.io/where-are-we/install.sh | sh
-#
-# Adds the signed repository and installs the package: after this, the tool is
-# upgraded by apt like anything else. Nothing here needs to be memorised, which
-# is the whole reason the script exists.
 set -eu
 
 REPO_URL="https://ngavrish.github.io/where-are-we"
 
-# Fedora, RHEL and their relatives take the same repository through dnf.
 if command -v dnf >/dev/null 2>&1 || command -v yum >/dev/null 2>&1; then
   PM=$(command -v dnf || command -v yum)
   if [ "$(id -u)" = 0 ]; then SUDO=""; else SUDO="sudo"; fi

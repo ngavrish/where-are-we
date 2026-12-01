@@ -1,18 +1,3 @@
-"""Serve the map over LSP, so an editor's go to definition and workspace
-symbol search answer from the map instead of grepping or waiting on a real
-language server.
-
-`textDocument/definition` reads the word under the cursor straight off disk,
-looks it up in the map's own index of what was declared where (the same
-index `mcp.py`'s `defines` tool reads), and hands back a location. No
-parsing of the editor's document beyond finding the identifier at a point:
-the map already did the parsing once, at build time.
-
-    where-are-we --lsp --out /runs/APF-1934 --repo .
-
-Speaks JSON-RPC over stdin and stdout with `Content-Length` framing, the LSP
-wire format. No dependencies, like the rest of this project.
-"""
 
 from __future__ import annotations
 
@@ -21,22 +6,16 @@ import os
 import pathlib
 import re
 import sys
+from typing import TYPE_CHECKING, BinaryIO, TextIO
 from urllib.parse import unquote, urlparse
 
-# Top level, both ways round: `mapper` is the layer below this one and does
-# not import back. This used to be an import inside `serve()`, because the
-# facade re-exported the command line and the command line imported this
-# module.
-try:
-    from . import mapper
-except ImportError:  # run as a plain file, with no package around it
-    import mapper  # type: ignore[no-redef]
+from where_are_we import mapper
+from where_are_we.model import SURVIVABLE_FAILURES, load_json, parse_json
+
+if TYPE_CHECKING:
+    from where_are_we.model import JsonObject, JsonValue
 
 _IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-# definitions_for renders each hit as "- `name` <em dash> path:line"; the
-# em dash is written as an escape here rather than the character itself so a
-# grep for the character in new prose does not also flag a format this
-# module only reads, never writes.
 _HIT = re.compile(r"^- `(?P<name>.+)` \u2014 (?P<where>.+)$")
 
 _ERR_METHOD_NOT_FOUND = -32601
@@ -45,127 +24,142 @@ _ERR_INTERNAL = -32603
 
 
 class _BadParams(Exception):
-    """A request's shape was wrong: reply -32602, do not touch the map."""
+    ...
 
 
 def _uri_to_path(uri: str) -> str:
     return unquote(urlparse(uri).path)
 
 
-def _identifier_at(line: str, character: int) -> str:
-    for m in _IDENT.finditer(line):
-        if m.start() <= character < m.end():
-            return m.group(0)
+def _identifier_at(text_line: str, character: int) -> str:
+    for map_doc in _IDENT.finditer(text_line):
+        if map_doc.start() <= character < map_doc.end():
+            return map_doc.group(0)
     return ""
 
 
-def _split_where(where: str):
-    """Split 'path:line' into (path, line). A path can hold colons of its
-    own, so this splits on the last one, where the line number lives."""
-    path, sep, line = where.rpartition(":")
-    if not sep or not line.isdigit():
+def _object_or_empty(json_value: JsonValue) -> JsonObject:
+    if isinstance(json_value, dict):
+        return json_value
+    return {}
+
+
+def _integer_or_zero(json_value: JsonValue) -> int:
+    if isinstance(json_value, int):
+        return json_value
+    return 0
+
+
+def _split_where(where: str) -> tuple[str, int] | None:
+    path, sep, text_line = where.rpartition(":")
+    if not sep or not text_line.isdigit():
         return None
-    return path, int(line)
+    return path, int(text_line)
 
 
-def _location(path: str, line: int, repo: str) -> dict:
+def _location(path: str, text_line: int, repo: str) -> JsonObject:
     abspath = os.path.abspath(os.path.join(repo, path))
-    pos = {"line": max(line - 1, 0), "character": 0}
-    # `Path.as_uri()` percent-encodes a space or a non-ASCII character; the
-    # old "file://" + abspath concatenation left them raw, a URI no editor
-    # could open.
+    pos: JsonObject = {"line": max(text_line - 1, 0), "character": 0}
     uri = pathlib.Path(abspath).as_uri()
     return {"uri": uri, "range": {"start": pos, "end": pos}}
 
 
-def _definition(mapper_mod, map_path: str, repo: str, params: dict) -> list:
-    text_doc = params.get("textDocument") or {}
-    position = params.get("position") or {}
-    path = _uri_to_path(text_doc.get("uri", ""))
+def _definition(map_path: str, repo: str, request_params: JsonObject) -> list[JsonValue]:
+    text_doc = _object_or_empty(request_params.get("textDocument"))
+    position = _object_or_empty(request_params.get("position"))
+    document_uri = text_doc.get("uri", "")
+    path = _uri_to_path(document_uri if isinstance(document_uri, str) else "")
     try:
-        with open(path, encoding="utf-8", errors="replace") as fh:
-            lines = fh.read().splitlines()
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            lines = handle.read().splitlines()
     except OSError:
         return []
-    line_no = position.get("line", 0)
+    line_no = _integer_or_zero(position.get("line", 0))
     if not (0 <= line_no < len(lines)):
         return []
-    name = _identifier_at(lines[line_no], position.get("character", 0))
-    if not name:
+    character = _identifier_at(lines[line_no], _integer_or_zero(position.get("character", 0)))
+    if not character:
         return []
-    hits = mapper_mod.definitions_for(map_path, [name.lower()])
-    locations = []
-    for hit in hits:
-        found = _HIT.match(hit)
-        if not found:
+    hits = mapper.definitions_for(map_path, [character.lower()])
+    locations: list[JsonValue] = []
+    for matched in hits:
+        matches = _HIT.match(matched)
+        if not matches:
             continue
-        split = _split_where(found.group("where"))
+        split = _split_where(matches.group("where"))
         if split:
             locations.append(_location(split[0], split[1], repo))
     return locations
 
 
-def _workspace_symbols(json_path: str, repo: str, params: dict) -> list:
-    query = str(params.get("query") or "").lower()
+def _workspace_symbols(json_path: str, repo: str, request_params: JsonObject) -> list[JsonValue]:
+    query = str(request_params.get("query") or "").lower()
     try:
-        with open(json_path, encoding="utf-8") as fh:
-            defs = (json.load(fh) or {}).get("definitions") or {}
+        with open(json_path, encoding="utf-8") as handle:
+            payload = load_json(handle)
     except (OSError, ValueError):
         return []
-    names = sorted(n for n in defs if query in n.lower())
-    out = []
-    for name in names[:100]:
-        split = _split_where(defs[name])
+    defs = _object_or_empty(_object_or_empty(payload).get("definitions"))
+    names = sorted(number for number in defs if query in number.lower())
+    collected: list[JsonValue] = []
+    for symbol_name in names[:100]:
+        where = defs[symbol_name]
+        split = _split_where(where) if isinstance(where, str) else None
         if not split:
             continue
-        out.append({"name": name, "kind": 12,
+        collected.append({"name": symbol_name, "kind": 12,
                     "location": _location(split[0], split[1], repo)})
-    return out
+    return collected
 
 
-def _read_message(stream) -> "dict | None":
-    """One Content-Length framed message, or None at end of stream."""
-    headers: dict = {}
+def _read_message(stream: BinaryIO) -> JsonValue:
+    headers: dict[bytes, bytes] = {}
     while True:
-        line = stream.readline()
-        if not line:
-            return None  # stdin closed mid-headers: nothing more is coming
-        line = line.rstrip(b"\r\n")
-        if line == b"":
+        text_line = stream.readline()
+        if not text_line:
+            return None
+        text_line = text_line.rstrip(b"\r\n")
+        if text_line == b"":
             break
-        key, sep, value = line.partition(b":")
+        lookup_key, sep, entry_value = text_line.partition(b":")
         if sep:
-            headers[key.strip().lower()] = value.strip()
+            headers[lookup_key.strip().lower()] = entry_value.strip()
     try:
         length = int(headers.get(b"content-length", b"0"))
     except ValueError:
         return None
     if length <= 0:
         return None
-    body = stream.read(length)
-    if len(body) < length:
-        return None  # truncated: stdin closed mid-body
+    body_text = stream.read(length)
+    if len(body_text) < length:
+        return None
     try:
-        return json.loads(body.decode("utf-8"))
+        message = parse_json(body_text.decode("utf-8"))
     except ValueError:
         return None
+    return message
 
 
-def _write_message(obj: dict) -> None:
-    body = json.dumps(obj).encode("utf-8")
-    sys.stdout.buffer.write(b"Content-Length: %d\r\n\r\n%s" % (len(body), body))
-    sys.stdout.buffer.flush()
+def _write_message(json_object: JsonObject) -> None:
+    body_text = json.dumps(json_object).encode("utf-8")
+    stdout_buffer: BinaryIO = sys.stdout.buffer
+    stdout_buffer.write(b"Content-Length: %d\r\n\r\n%s" % (len(body_text), body_text))
+    stdout_buffer.flush()
 
 
-def _reply_error(code: int, message: str, ident) -> None:
+def _reply_error(code: int, message: str, ident: JsonValue) -> None:
     _write_message({"jsonrpc": "2.0", "id": ident,
                     "error": {"code": code, "message": message}})
 
 
-def _dispatch(mapper, map_path: str, json_path: str, repo: str,
-              method, ident, params) -> "bool | None":
-    """One request. Returns True to end the session (an `exit` notification),
-    otherwise None. Raises `_BadParams` for a malformed request."""
+def _object_params(request_params: JsonValue) -> JsonObject:
+    if not isinstance(request_params, dict):
+        raise _BadParams("params must be an object")
+    return request_params
+
+
+def _dispatch(map_path: str, json_path: str, repo: str,
+              method: JsonValue, *, ident: JsonValue, request_params: JsonValue) -> bool | None:
     if method == "initialize":
         _write_message({"jsonrpc": "2.0", "id": ident, "result": {
             "capabilities": {"definitionProvider": True,
@@ -173,16 +167,13 @@ def _dispatch(mapper, map_path: str, json_path: str, repo: str,
             "serverInfo": {"name": "where-are-we"}}})
         return None
     if method == "initialized":
-        return None  # a notification: nothing to answer
-    if method in ("textDocument/definition", "workspace/symbol"):
-        if not isinstance(params, dict):
-            raise _BadParams("params must be an object")
+        return None
     if method == "textDocument/definition":
-        result = _definition(mapper, map_path, repo, params)
-        _write_message({"jsonrpc": "2.0", "id": ident, "result": result})
+        outcome = _definition(map_path, repo, _object_params(request_params))
+        _write_message({"jsonrpc": "2.0", "id": ident, "result": outcome})
     elif method == "workspace/symbol":
-        result = _workspace_symbols(json_path, repo, params)
-        _write_message({"jsonrpc": "2.0", "id": ident, "result": result})
+        outcome = _workspace_symbols(json_path, repo, _object_params(request_params))
+        _write_message({"jsonrpc": "2.0", "id": ident, "result": outcome})
     elif method == "shutdown":
         _write_message({"jsonrpc": "2.0", "id": ident, "result": None})
     elif method == "exit":
@@ -191,24 +182,14 @@ def _dispatch(mapper, map_path: str, json_path: str, repo: str,
         _write_message({"jsonrpc": "2.0", "id": ident, "error": {
             "code": _ERR_METHOD_NOT_FOUND,
             "message": f"method not found: {method}"}})
-    # else: an unknown notification, with no id to reply to, is ignored
     return None
 
 
 def serve(out_dir: str, repo: str) -> int:
-    """Read Content-Length framed requests until stdin closes or exit
-    arrives. One request, one reply, no state kept across them: the same
-    read-only shape as `mcp.serve`, framed for an editor instead of an
-    agent.
-
-    A malformed request never ends the session: its dispatch is wrapped so
-    a bad shape gets -32602 and anything else gets -32603, and the loop
-    reads the next frame either way. An editor that closes its end of the
-    pipe mid-reply gets a quiet exit instead of a BrokenPipeError traceback.
-    """
     map_path = os.path.join(out_dir, "framework_map.md")
     json_path = os.path.join(out_dir, "framework_map.json")
-    stdin = sys.stdin.buffer
+    stdin: BinaryIO = sys.stdin.buffer
+    stdout: TextIO = sys.stdout
 
     try:
         while True:
@@ -216,27 +197,24 @@ def serve(out_dir: str, repo: str) -> int:
             if message is None:
                 return 0
             if not isinstance(message, dict):
-                continue  # not a JSON-RPC object; nothing sane to reply to
+                continue
             method = message.get("method")
             ident = message.get("id")
-            params = message.get("params")
-            if params is None:
-                params = {}
+            params_section = message.get("params")
+            if params_section is None:
+                params_section = {}
             try:
-                if _dispatch(mapper, map_path, json_path, repo, method,
-                             ident, params):
+                if _dispatch(map_path, json_path, repo, method,
+                             ident=ident, request_params=params_section):
                     return 0
             except _BadParams as exc:
                 _reply_error(_ERR_INVALID_PARAMS, str(exc), ident)
             except BrokenPipeError:
                 raise
-            except Exception as exc:  # noqa: BLE001 - keep serving the pipe
+            except SURVIVABLE_FAILURES as exc:
                 _reply_error(_ERR_INTERNAL, str(exc), ident)
     except BrokenPipeError:
-        # The reader went away (an editor killed, `| head`). Redirect our
-        # stdout to devnull first so the interpreter's own shutdown flush
-        # does not raise the same error a second time on the way out.
         devnull = os.open(os.devnull, os.O_WRONLY)
-        os.dup2(devnull, sys.stdout.fileno())
+        os.dup2(devnull, stdout.fileno())
         os.close(devnull)
         return 0

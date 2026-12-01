@@ -1,72 +1,40 @@
-"""Three small, fully deterministic repositories, mapped the same way
-`mapper.main()` maps a real checkout: `build()` then `digest()` and `brief()`
-written to `framework_map.json/.md/_brief.md` under an `--out` directory.
-
-No dates, no random data, no absolute path baked into any file's content: two
-calls with two different roots produce byte-identical maps once the root
-itself is stripped out, which is what `test_map_is_deterministic` checks.
-
-Three fixtures:
-- `suite`: a behave suite (features, steps, a page object).
-- `code`: a plain repository with no test framework at all.
-- `poly`: two languages and a migration, to exercise more than Python.
-"""
 
 import json
 import os
 import sys
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "src"))
-from where_are_we import mapper  # noqa: E402
+from where_are_we import mapper
 
 FIXTURES = ("suite", "code", "poly")
 
-# The three files `build_all()` writes per fixture, and the only three
-# `check.py` pins byte for byte against `tests/golden/maps/`.
 MAP_FILES = ("framework_map.md", "framework_map_brief.md", "framework_map.json")
 
 
 def normalised_map(out_dir: str, filename: str, root: str) -> str:
-    """One map file's text with everything run-specific taken out of it.
-
-    Two things move between runs and mean nothing: the temporary root the
-    fixture was built under (it lands inside absolute paths, the same way
-    `check.py` strips it out of an `ask()` answer), and the JSON's own
-    `fingerprint` and `repo`, which record which checkout was mapped and
-    when. Both are replaced by fixed markers so a map built here and a map
-    built by `regen.py` a month ago compare byte for byte.
-    """
-    text = open(os.path.join(out_dir, filename), encoding="utf-8").read()
-    text = text.replace(root, "<root>")
+    content = open(os.path.join(out_dir, filename), encoding="utf-8").read()
+    content = content.replace(root, "<root>")
     if filename.endswith(".json"):
-        m = json.loads(text)
-        for key in ("fingerprint", "repo"):
-            if key in m:
-                m[key] = "<" + key + ">"
-        text = json.dumps(m, indent=2)
-    return text
+        map_doc = json.loads(content)
+        for lookup_key in ("fingerprint", "repo"):
+            if lookup_key in map_doc:
+                map_doc[lookup_key] = "<" + lookup_key + ">"
+        content = json.dumps(map_doc, indent=2)
+    return content
 
-_STEP_COUNT = 40  # steps/pay_steps.py: step_pay_1..40, each calling page.click_N()
-_CLICK_COUNT = 40  # pages/checkout.py: CheckoutPage.click_1..40
+_STEP_COUNT = 40
+_CLICK_COUNT = 40
 
 
 def _write(path: str, content: str) -> None:
-    # Skips the write, and so the mtime bump, when the content already
-    # matches: `build_all()` regenerates a fixture's repo on every call, and
-    # a real, unchanged tree does not get every file rewritten between two
-    # builds of it either. Without this, calling `build_all()` twice on the
-    # same root looks cold to the parse cache both times - every file's
-    # mtime moved even though nothing in it did - and a "warm rebuild"
-    # check built on top of that would never actually be warm.
     os.makedirs(os.path.dirname(path), exist_ok=True)
     try:
-        with open(path, encoding="utf-8") as fh:
-            if fh.read() == content:
+        with open(path, encoding="utf-8") as handle:
+            if handle.read() == content:
                 return
     except OSError:
         pass
-    with open(path, "w", encoding="utf-8") as fh:
-        fh.write(content)
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(content)
 
 
 def _build_suite(repo: str) -> None:
@@ -114,12 +82,12 @@ Feature: Log in
         "page = CheckoutPage()",
         "",
     ]
-    for i in range(1, _STEP_COUNT + 1):
+    for index in range(1, _STEP_COUNT + 1):
         pay_lines += [
             "",
-            f'@step("pay step {i}")',
-            f"def step_pay_{i}(context):",
-            f"    page.click_{i}()",
+            f'@step("pay step {index}")',
+            f"def step_pay_{index}(context):",
+            f"    page.click_{index}()",
         ]
     _write(os.path.join(repo, "steps", "pay_steps.py"), "\n".join(pay_lines) + "\n")
 
@@ -161,10 +129,10 @@ def step_login_error(context):
         "class CheckoutPage:",
         '    """Page object for the checkout flow."""',
     ]
-    for i in range(1, _CLICK_COUNT + 1):
+    for index in range(1, _CLICK_COUNT + 1):
         page_lines += [
             "",
-            f"    def click_{i}(self):",
+            f"    def click_{index}(self):",
             "        pass",
         ]
     _write(os.path.join(repo, "pages", "checkout.py"), "\n".join(page_lines) + "\n")
@@ -312,85 +280,36 @@ _BUILDERS = {"suite": _build_suite, "code": _build_code, "poly": _build_poly}
 
 
 def build_all(root: str) -> dict:
-    """Build the three fixtures under `root`, map each the way `main()` maps a
-    repository, and return `{fixture: out_dir}`.
-
-    Mirrors `main()`'s three writes (read there: `build()`, then `digest()`
-    and `brief()` written to `framework_map.json`, `.md` and `_brief.md`)
-    without the parts `main()` adds around them that do not affect those
-    three files: the CLI's `--only`/`--skip`/`--max-lines` trimming (all off
-    by default) and the git/mtime fingerprint (recorded in the JSON for cache
-    invalidation, never read back out of it here).
-
-    Nothing here resets the mapper's module-level indexes between fixtures.
-    It used to, through a private `_reset_state()` that reached into
-    `mapper.DEFINITIONS` and six siblings by hand, because three unrelated
-    fixtures in one process would otherwise each carry the previous one's
-    names, counts and truncation notes. `build()` now clears them itself, so
-    every in-process caller gets what a fresh process would, not only this
-    one.
-
-    `redact(m)`, which `main()` also calls, is deliberately skipped: it
-    replaces anything shaped like a credential with `[redacted]`, and its
-    generic base64-like pattern occasionally matches a long, separator-free
-    stretch of a real temporary directory name, redacting part of a path
-    unpredictably depending on what that run's OS-assigned temp name happens
-    to be. A fixture never carries a real secret, so there is nothing here
-    for `redact()` to protect, and skipping it keeps the absolute paths that
-    land in `## Defined here` intact and equally easy to normalise away in
-    `check.py`/`regen.py`.
-
-    `redact_lines=False` says the same thing one layer in. `build()` now
-    redacts each file's lines as it records them, so that what it returns is
-    what the published map holds and anything computed over `lines` inside
-    the build is computed over that same text. A fixture wants the raw lines
-    for the reason above, and says so here rather than being an exception the
-    default quietly makes for it.
-    """
-    saved_env = {k: os.environ.get(k)
-                 for k in ("AGENT_REPO", "PRODUCT_SRC", "WAWE_JUNIT_DIRS")}
+    saved_env = {entry_key: os.environ.get(entry_key)
+                 for entry_key in ("AGENT_REPO", "PRODUCT_SRC", "WAWE_JUNIT_DIRS")}
     outs = {}
     try:
-        for name in FIXTURES:
-            repo = os.path.join(root, name, "repo")
-            out_dir = os.path.join(root, name, "out")
+        for symbol_name in FIXTURES:
+            repo = os.path.join(root, symbol_name, "repo")
+            out_dir = os.path.join(root, symbol_name, "out")
             os.makedirs(repo, exist_ok=True)
-            _BUILDERS[name](repo)
+            _BUILDERS[symbol_name](repo)
 
             os.environ["AGENT_REPO"] = repo
-            # A fixture has no product checked out beside it; without this,
-            # `_product_roots()` would look for an `src` sibling of `repo` and,
-            # given three fixtures living under one `root`, could see another
-            # fixture's directory and index it as "the product".
             os.environ["PRODUCT_SRC"] = "none"
-            # `build()`'s default junit roots include `/runs` when it exists,
-            # which a machine set up for real scoped runs (this project's own)
-            # may well have. A fixture has no scenario history of its own, so
-            # it points at a directory that never exists rather than at
-            # nothing: an empty `WAWE_JUNIT_DIRS` is treated as unset, and
-            # falls back to that same default.
             os.environ["WAWE_JUNIT_DIRS"] = os.path.join(repo, ".no-junit-dirs")
 
-            # Before the build, not after: build() saves its parse cache into
-            # out_dir itself, and only into a directory that already exists
-            # (main() creates out_dir the same way, before its own build()
-            # call, for the same reason).
             os.makedirs(out_dir, exist_ok=True)
-            m = mapper.build(repo, out_dir=out_dir, redact_lines=False)
+            map_doc = mapper.build(repo, out_dir=out_dir, redact_lines=False)
             with open(os.path.join(out_dir, "framework_map.json"), "w",
-                      encoding="utf-8") as fh:
-                json.dump(m, fh, indent=2)
+                      encoding="utf-8") as handle:
+                json.dump(map_doc, handle, indent=2)
             with open(os.path.join(out_dir, "framework_map.md"), "w",
-                      encoding="utf-8") as fh:
-                fh.write(mapper.digest(m))
+                      encoding="utf-8") as handle:
+                handle.write(mapper.digest(map_doc))
             with open(os.path.join(out_dir, "framework_map_brief.md"), "w",
-                      encoding="utf-8") as fh:
-                fh.write(mapper.brief(m))
-            outs[name] = out_dir
+                      encoding="utf-8") as handle:
+                handle.write(mapper.brief(map_doc))
+            outs[symbol_name] = out_dir
     finally:
-        for k, v in saved_env.items():
-            if v is None:
-                os.environ.pop(k, None)
+        for entry_key, entry_value in saved_env.items():
+            if entry_value is None:
+                os.environ.pop(entry_key, None)
             else:
-                os.environ[k] = v
+                os.environ[entry_key] = entry_value
     return outs

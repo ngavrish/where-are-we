@@ -1,4 +1,4 @@
-from behave import given, when, then
+from behave import given, then, when
 from pages.login_page import LoginPage
 
 
@@ -14,4 +14,5 @@ def open_billing(context):
 
 @then("the account balance is shown")
 def balance_shown(context):
-    assert context.page == "billing"
+    if context.page != "billing":
+        raise AssertionError('assert context.page == "billing"')

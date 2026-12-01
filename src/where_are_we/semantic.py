@@ -1,162 +1,187 @@
-"""The semantic half of the map: local embeddings, no service, no database.
-
-The keyword ask answers when the asker knows the words the map used. The
-sessions that pay the most do not: they ask "how do I close the values
-dropdown" and the section says "dismiss an open picker". A local embedding
-index closes that gap - built next to the map as two flat files, a float32
-matrix and a JSON of chunks, rebuilt only when the sources' content hash
-moves. At this scale (thousands of chunks, 384 dims) a numpy dot product IS
-the vector database; anything heavier is dependencies looking for a job.
-
-Models are fastembed's ONNX ones, small enough for a CPU container:
-  - bi-encoder  BAAI/bge-small-en-v1.5   (~130 MB)  recall
-  - cross-encoder Xenova/ms-marco-MiniLM-L-6-v2 (~90 MB) precision on top
-Both load lazily and only if the `fastembed` package is present; without it
-every entry point degrades to "no index", and the keyword path stands alone,
-which is exactly what it did before this module existed.
-"""
-
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import importlib
 import json
 import os
-import re
 import sqlite3
 import sys
+from typing import TYPE_CHECKING, BinaryIO, Protocol, Self
 
-try:
-    from ._mapper.walk import _write_atomic
-except ImportError:  # run as a plain file, with no package around it
-    from _mapper.walk import _write_atomic  # type: ignore[no-redef]
+from where_are_we._mapper.walk import _write_atomic
+from where_are_we.model import Chunk, JsonObject, JsonValue, ScoredChunk, TokenCounter, query_rows
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable, Iterator
+
+
+class FloatArray(Protocol):
+    def __getitem__(self, index: int) -> FloatArray: ...
+    def __len__(self) -> int: ...
+    def __float__(self) -> float: ...
+    def __neg__(self) -> FloatArray: ...
+    def __add__(self, other: float | FloatArray) -> FloatArray: ...
+    def __mul__(self, other: float | FloatArray) -> FloatArray: ...
+    def __truediv__(self, other: float | FloatArray) -> FloatArray: ...
+    def __itruediv__(self, other: float | FloatArray) -> Self: ...
+    def __matmul__(self, other: FloatArray) -> FloatArray: ...
+    def tobytes(self) -> bytes: ...
+    def copy(self) -> FloatArray: ...
+
+
+class IndexArray(Protocol):
+    def __getitem__(self, index: slice) -> IndexArray: ...
+    def __iter__(self) -> Iterator[int]: ...
+
+
+class NumpyModule(Protocol):
+    def array(self, vectors: list[FloatArray] | FloatArray, dtype: str) -> FloatArray: ...
+    def asarray(self, vector: FloatArray, dtype: str) -> FloatArray: ...
+    def frombuffer(self, buffer: bytes, dtype: str, count: int) -> FloatArray: ...
+    def stack(self, arrays: list[FloatArray]) -> FloatArray: ...
+    def argsort(self, scores: FloatArray) -> IndexArray: ...
+    def load(self, path: str) -> FloatArray: ...
+    def save(self, handle: BinaryIO, matrix: FloatArray) -> None: ...
+
+
+class LinalgModule(Protocol):
+    def norm(self, vectors: FloatArray, *, axis: int | None = None, keepdims: bool = False) -> FloatArray: ...
+
+
+class Embedder(Protocol):
+    def embed(self, texts: list[str]) -> Iterable[FloatArray]: ...
+
+
+class Reranker(Protocol):
+    def rerank(self, query: str, texts: list[str]) -> Iterable[float]: ...
+
+
+class FastembedModule(Protocol):
+    TextEmbedding: Callable[[str], Embedder]
+
+
+class CrossEncoderModule(Protocol):
+    TextCrossEncoder: Callable[[str], Reranker]
+
+
+_SEMANTIC_OFF = os.getenv("WAWE_SEMANTIC", "").strip().lower() in {
+    "0", "off", "no", "false"}
+SEMANTIC_LIBRARIES_PRESENT = False
+RERANKER_PRESENT = False
+fastembed_module: FastembedModule | None = None
+numpy_module: NumpyModule | None = None
+linalg_module: LinalgModule | None = None
+cross_encoder_module: CrossEncoderModule | None = None
+if not _SEMANTIC_OFF:
+    try:
+        fastembed_module = importlib.import_module("fastembed")
+        numpy_module = importlib.import_module("numpy")
+        linalg_module = importlib.import_module("numpy.linalg")
+    except ImportError:
+        pass
+    else:
+        SEMANTIC_LIBRARIES_PRESENT = True
+    try:
+        cross_encoder_module = importlib.import_module("fastembed.rerank.cross_encoder")
+    except ImportError:
+        pass
+    else:
+        RERANKER_PRESENT = True
 
 INDEX_MATRIX = "semantic_index.npy"
 INDEX_CHUNKS = "semantic_index.json"
-# Empty is not a value. `os.getenv(name, default)` hands back the default only
-# when the variable is absent, so a name set to "" travelled on as the name of a
-# model and reached fastembed, which said `Model  is not supported` and took the
-# process with it. An empty setting here means the same as an unset one.
 _BI_MODEL = os.getenv("WAWE_EMBED_MODEL") or "BAAI/bge-small-en-v1.5"
 _CROSS_MODEL = os.getenv("WAWE_RERANK_MODEL") or "Xenova/ms-marco-MiniLM-L-6-v2"
-# And turning the semantic side off is a switch of its own, because that is what
-# it is: a state, not the absence of a model name. A deployment that does not
-# want to pay for embeddings - measured at 2.3-5.3s a `find` against 1.0s, and
-# eleven map servers starting at once that never finished starting - says so
-# here, and every reader below asks available() rather than guessing from a
-# name. Off, 0, no and false all mean off; anything else means on.
-_SEMANTIC_OFF = os.getenv("WAWE_SEMANTIC", "").strip().lower() in {
-    "0", "off", "no", "false"}
-# One sqlite file to keep embeddings in between runs, or "" for no cache. Read
-# beside the two model names it belongs with rather than in the middle of the
-# function that embeds.
 EMBED_CACHE = os.getenv("WAWE_EMBED_CACHE", "")
 
-_bi = None
-_cross = None
-# One warning per process, not one per call: `search()` runs inside the MCP
-# request loop, and a session that keeps asking would otherwise get the same
-# stderr line on every question.
-_warned_corrupt_index = False
+_EMBEDDERS: dict[str, Embedder] = {}
+_RERANKERS: dict[str, Reranker] = {}
+_WARNED: set[str] = set()
 
 
 def available() -> bool:
     if _SEMANTIC_OFF:
         return False
-    try:
-        import fastembed  # noqa: F401
-        import numpy  # noqa: F401
-        return True
-    except ImportError:
-        return False
+    return SEMANTIC_LIBRARIES_PRESENT
 
 
-def token_counter():
-    """`(name, count)` for an exact token count, or None to estimate one.
-
-    `--cost` reports what each section of the map costs, and a token figure
-    is worth more than a byte figure to anyone deciding what to carry. This
-    is the one place that says whether an exact one is available.
-
-    Today it never is. The tokenizer this project could reach lives inside a
-    fastembed model, and constructing one downloads roughly 130 MB the first
-    time; a report on what a file costs is not allowed to fetch a model
-    behind the caller's back, and a tokenizer for a different model than the
-    reader's would be a precise wrong answer, which is worse than an honest
-    division. So `--cost` divides by four and labels the column `estimate`.
-
-    When an extra does ship a tokenizer that is already on the machine, this
-    function returns its name and a callable that counts a string, and the
-    label follows from that name with nothing else to change.
-    """
+def token_counter() -> TokenCounter | None:
     return None
 
 
-def _embedder():
-    global _bi
-    if _bi is None:
-        from fastembed import TextEmbedding
-        _bi = TextEmbedding(_BI_MODEL)
-    return _bi
+def _numpy() -> NumpyModule:
+    if numpy_module is None:
+        raise ImportError("numpy is not installed")
+    return numpy_module
 
 
-def _reranker():
-    global _cross
-    if _cross is None:
-        from fastembed.rerank.cross_encoder import TextCrossEncoder
-        _cross = TextCrossEncoder(_CROSS_MODEL)
-    return _cross
+def _norm(vectors: FloatArray, *, axis: int | None = None, keepdims: bool = False) -> FloatArray:
+    if linalg_module is None:
+        raise ImportError("numpy is not installed")
+    return linalg_module.norm(vectors, axis=axis, keepdims=keepdims)
 
 
-def _split_sections(text: str) -> list[tuple[str, str]]:
-    """(heading, body) per markdown section; the preamble rides under ''."""
-    out, head, body = [], "", []
-    for line in text.splitlines():
-        if line.startswith("#") and line.lstrip("#").startswith(" "):
-            if head or body:
-                out.append((head, "\n".join(body)))
-            head, body = line.strip(), []
+def _embedder() -> Embedder:
+    if "bi" not in _EMBEDDERS:
+        if fastembed_module is None:
+            raise ImportError("fastembed is not installed")
+        _EMBEDDERS["bi"] = fastembed_module.TextEmbedding(_BI_MODEL)
+    return _EMBEDDERS["bi"]
+
+
+def _reranker() -> Reranker:
+    if "cross" not in _RERANKERS:
+        if cross_encoder_module is None:
+            raise ImportError("fastembed.rerank.cross_encoder is not installed")
+        _RERANKERS["cross"] = cross_encoder_module.TextCrossEncoder(_CROSS_MODEL)
+    return _RERANKERS["cross"]
+
+
+def _split_sections(content: str) -> list[tuple[str, str]]:
+    collected: list[tuple[str, str]] = []
+    heading = ""
+    body_text: list[str] = []
+    for text_line in content.splitlines():
+        if text_line.startswith("#") and text_line.lstrip("#").startswith(" "):
+            if heading or body_text:
+                collected.append((heading, "\n".join(body_text)))
+            heading, body_text = text_line.strip(), []
         else:
-            body.append(line)
-    out.append((head, "\n".join(body)))
-    return [(h, b) for h, b in out if (h + b).strip()]
+            body_text.append(text_line)
+    collected.append((heading, "\n".join(body_text)))
+    return [(heading_text, block) for heading_text, block in collected if (heading_text + block).strip()]
 
 
-def _chunks_of(name: str, path: str, piece: int = 2400) -> list[dict]:
-    """One source file into chunks: markdown by section, anything else whole,
-    and any body over `piece` characters split on blank lines."""
+def _chunks_of(symbol_name: str, path: str, piece: int = 2400) -> list[Chunk]:
     try:
-        with open(path, encoding="utf-8", errors="replace") as fh:
-            text = fh.read()
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            content = handle.read()
     except OSError:
         return []
-    sections = (_split_sections(text) if path.endswith((".md", ".mdc"))
-                else [("", text)])
-    out = []
-    for head, body in sections:
-        parts, buf = [], ""
-        for para in body.split("\n\n"):
-            if buf and len(buf) + len(para) > piece:
-                parts.append(buf)
-                buf = para
+    sections = (_split_sections(content) if path.endswith((".md", ".mdc"))
+                else [("", content)])
+    collected: list[Chunk] = []
+    for heading, body_text in sections:
+        pieces: list[str] = []
+        buffer_text = ""
+        for para in body_text.split("\n\n"):
+            if buffer_text and len(buffer_text) + len(para) > piece:
+                pieces.append(buffer_text)
+                buffer_text = para
             else:
-                buf = (buf + "\n\n" + para) if buf else para
-        if buf.strip():
-            parts.append(buf)
-        for i, part in enumerate(parts):
-            title = head or os.path.basename(path)
-            if len(parts) > 1:
-                title = f"{title} ({i + 1}/{len(parts)})"
-            out.append({"source": name, "path": path, "title": title,
-                        "text": part.strip()})
-    return out
+                buffer_text = (buffer_text + "\n\n" + para) if buffer_text else para
+        if buffer_text.strip():
+            pieces.append(buffer_text)
+        for index, segment in enumerate(pieces):
+            title = heading or os.path.basename(path)
+            if len(pieces) > 1:
+                title = f"{title} ({index + 1}/{len(pieces)})"
+            collected.append(Chunk(source=symbol_name, path=path, title=title,
+                                   text=segment.strip()))
+    return collected
 
 
-# What a corpus may hold. Docs, and source: a product tree handed over as a
-# corpus is code, and "which component renders the values dropdown" is the
-# question a UI session pays twenty Reads to answer without it. Chunking by
-# blank lines works on source the way it works on prose - functions and
-# blocks separate on empty lines - and the size cap keeps a bundled artifact
-# or a lockfile from flooding the index.
 _CORPUS_EXTS = (".md", ".mdc", ".txt", ".py", ".ts", ".tsx", ".js", ".jsx",
                 ".go", ".java", ".sh", ".feature")
 _CORPUS_FILE_CAP = 200_000
@@ -164,211 +189,197 @@ _CORPUS_SKIP_DIRS = {"node_modules", ".git", "dist", "build", "__pycache__",
                      ".venv", "coverage"}
 
 
-def _walk(name: str, root: str) -> list[dict]:
-    """A corpus argument is a file or a directory of doc and source files."""
+def _walk(symbol_name: str, root: str) -> list[Chunk]:
     if os.path.isfile(root):
-        return _chunks_of(name, root)
-    out = []
+        return _chunks_of(symbol_name, root)
+    collected: list[str] = []
     for base, dirs, files in os.walk(root):
-        dirs[:] = [d for d in dirs if d not in _CORPUS_SKIP_DIRS]
-        for f in sorted(files):
-            path = os.path.join(base, f)
-            if not f.endswith(_CORPUS_EXTS):
+        dirs[:] = [dir_name for dir_name in dirs if dir_name not in _CORPUS_SKIP_DIRS]
+        for file_path in sorted(files):
+            path = os.path.join(base, file_path)
+            if not file_path.endswith(_CORPUS_EXTS):
                 continue
             try:
                 if os.path.getsize(path) > _CORPUS_FILE_CAP:
                     continue
             except OSError:
                 continue
-            out.append(path)
-    chunks = []
-    for path in sorted(out):
-        chunks.extend(_chunks_of(name, path))
+            collected.append(path)
+    chunks: list[Chunk] = []
+    for path in sorted(collected):
+        chunks.extend(_chunks_of(symbol_name, path))
     return chunks
 
 
 def build_index(out_dir: str, corpora: list[tuple[str, str]]) -> str:
-    """Embed every corpus into out_dir; a content hash makes rebuilds free.
-
-    Returns a one-line summary for the build log.
-    """
     if _SEMANTIC_OFF:
         return "semantic index skipped: WAWE_SEMANTIC is off"
     if not available():
         return "semantic index skipped: fastembed is not installed"
-    chunks = []
-    for name, root in corpora:
-        chunks.extend(_walk(name, root))
+    chunks: list[Chunk] = []
+    for symbol_name, root in corpora:
+        chunks.extend(_walk(symbol_name, root))
     if not chunks:
         return "semantic index skipped: nothing to embed"
-    fingerprint = hashlib.sha256(
-        json.dumps([(c["source"], c["title"], c["text"]) for c in chunks],
-                   ensure_ascii=False).encode()).hexdigest()
+    identity: list[tuple[str, str, str]] = [
+        (char_item["source"], char_item["title"], char_item["text"]) for char_item in chunks]
+    fingerprint = hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode()).hexdigest()
     meta_path = os.path.join(out_dir, INDEX_CHUNKS)
     try:
-        with open(meta_path, encoding="utf-8") as fh:
-            if (json.load(fh) or {}).get("fingerprint") == fingerprint:
+        with open(meta_path, encoding="utf-8") as handle:
+            if _index_payload(handle.read()).get("fingerprint") == fingerprint:
                 return f"semantic index current ({len(chunks)} chunks)"
     except (OSError, ValueError):
         pass
-    import numpy as np
     os.makedirs(out_dir, exist_ok=True)
-    texts = [f"{c['title']}\n{c['text']}" for c in chunks]
+    texts = [f"{candidate['title']}\n{candidate['text']}" for candidate in chunks]
     matrix = _embed_cached(texts)
-    matrix /= (np.linalg.norm(matrix, axis=1, keepdims=True) + 1e-9)
-    # Both replaced rather than written in place, and the matrix first, so a
-    # reader never meets a half-written index. np.save's own open(..., "wb")
-    # truncates, and a zero-byte .npy is what makes np.load raise EOFError,
-    # which search()'s except (OSError, ValueError) does not catch: a build
-    # rewriting the index while a session asked it took the MCP server down
-    # for the rest of that session.
+    matrix /= (_norm(matrix, axis=1, keepdims=True) + 1e-9)
     matrix_path = os.path.join(out_dir, INDEX_MATRIX)
     tmp_matrix = f"{matrix_path}.{os.getpid()}.tmp"
     try:
-        with open(tmp_matrix, "wb") as fh:
-            np.save(fh, matrix)
+        with open(tmp_matrix, "wb") as handle:
+            _numpy().save(handle, matrix)
         os.replace(tmp_matrix, matrix_path)
     except OSError:
-        try:
+        with contextlib.suppress(OSError):
             os.remove(tmp_matrix)
-        except OSError:
-            pass
         raise
-    _write_atomic(meta_path, json.dumps(
-        {"fingerprint": fingerprint, "model": _BI_MODEL, "chunks": chunks},
-        ensure_ascii=False))
-    return f"semantic index built: {len(chunks)} chunks from " \
-           f"{len(corpora)} corpus(es)"
+    meta: JsonObject = {"fingerprint": fingerprint, "model": _BI_MODEL,
+                        "chunks": [_chunk_json(chunk) for chunk in chunks]}
+    _write_atomic(meta_path, json.dumps(meta, ensure_ascii=False))
+    return f"semantic index built: {len(chunks)} chunks from {len(corpora)} corpus(es)"
 
 
-# An embedding never changes for the same text and the same model, and a
-# run's index is rebuilt from scratch in a fresh RUN_DIR every time - so on a
-# stack where the product source and the rules corpus barely move between
-# runs, five and a half of the six minutes of every index build were spent
-# recomputing vectors that were computed yesterday. The cache is sqlite -
-# already in the stdlib, one file, its own locking - keyed by (model, text
-# hash), living wherever WAWE_EMBED_CACHE points (unset = no cache, exactly
-# the old behavior). It stores raw vectors; normalization stays the caller's.
-def _embed_cached(texts: list):
-    import numpy as np
+def _chunk_json(chunk: Chunk) -> JsonObject:
+    return {"source": chunk["source"], "path": chunk["path"], "title": chunk["title"], "text": chunk["text"]}
+
+
+def _index_payload(raw_text: str) -> JsonObject:
+    payload: JsonValue = json.loads(raw_text)
+    if isinstance(payload, dict):
+        return payload
+    return {}
+
+
+def _loaded_chunks(payload: JsonObject) -> list[Chunk]:
+    stored = payload.get("chunks")
+    if not isinstance(stored, list):
+        return []
+    loaded: list[Chunk] = []
+    for stored_chunk in stored:
+        if not isinstance(stored_chunk, dict):
+            continue
+        source, path = stored_chunk.get("source"), stored_chunk.get("path")
+        title, body_text = stored_chunk.get("title"), stored_chunk.get("text")
+        if (isinstance(source, str) and isinstance(path, str)
+                and isinstance(title, str) and isinstance(body_text, str)):
+            loaded.append(Chunk(source=source, path=path, title=title, text=body_text))
+    return loaded
+
+
+def _embed_cached(texts: list[str]) -> FloatArray:
     cache_path = EMBED_CACHE
     if not cache_path:
-        return np.array(list(_embedder().embed(texts)), dtype="float32")
+        return _numpy().array(list(_embedder().embed(texts)), dtype="float32")
     try:
         return _embed_with_cache(cache_path, texts)
-    except Exception as exc:  # noqa: BLE001 - a locked/missing cache is not
-        # a build failure: a shared cache across CI jobs, a slow network
-        # filesystem, or a stale -journal from a killed build all degrade
-        # to "no cache", the same as WAWE_EMBED_CACHE never being set.
+    except (OSError, sqlite3.Error, ValueError) as exc:
         print(f"embed cache unavailable, embedding without it: {exc}",
               file=sys.stderr)
-        return np.array(list(_embedder().embed(texts)), dtype="float32")
+        return _numpy().array(list(_embedder().embed(texts)), dtype="float32")
 
 
-def _embed_with_cache(cache_path: str, texts: list):
-    import numpy as np
-    keys = [hashlib.sha256((_BI_MODEL + "\x00" + t).encode()).hexdigest()
-            for t in texts]
+def _embed_with_cache(cache_path: str, texts: list[str]) -> FloatArray:
+    keys = [hashlib.sha256((_BI_MODEL + "\x00" + token_text).encode()).hexdigest()
+            for token_text in texts]
     con = sqlite3.connect(cache_path, timeout=30)
     try:
-        # WAL lets a reader through while this connection holds the write
-        # lock, and survives a killed build's stale -journal better than
-        # the default rollback journal.
         con.execute("PRAGMA journal_mode=WAL")
         con.execute("CREATE TABLE IF NOT EXISTS vec "
                     "(key TEXT PRIMARY KEY, dim INTEGER, blob BLOB)")
-        have = {}
-        for i in range(0, len(keys), 500):
-            batch = keys[i:i + 500]
-            marks = ",".join("?" for _ in batch)
-            for key, dim, blob in con.execute(
-                    f"SELECT key, dim, blob FROM vec WHERE key IN ({marks})",
-                    batch):
-                have[key] = np.frombuffer(blob, dtype="float32", count=dim)
-        missing = [i for i, k in enumerate(keys) if k not in have]
+        have: dict[str, FloatArray] = {}
+        for index in range(0, len(keys), 500):
+            batch = keys[index:index + 500]
+            for stored_row in query_rows(
+                    con, "SELECT key, dim, blob FROM vec "
+                    "WHERE key IN (SELECT value FROM json_each(?))",
+                    (json.dumps(batch),)):
+                match stored_row:
+                    case (str() as lookup_key, int() as dim, bytes() as blob):
+                        have[lookup_key] = _numpy().frombuffer(blob, dtype="float32", count=dim)
+        missing = [index for index, key_item in enumerate(keys) if key_item not in have]
         if missing:
-            fresh = list(_embedder().embed([texts[i] for i in missing]))
-            rows = []
-            for i, vec in zip(missing, fresh):
-                arr = np.asarray(vec, dtype="float32")
-                have[keys[i]] = arr
-                rows.append((keys[i], len(arr), arr.tobytes()))
-            con.executemany("INSERT OR REPLACE INTO vec VALUES (?,?,?)", rows)
+            fresh = list(_embedder().embed([texts[index] for index in missing]))
+            map_rows = []
+            for index, vec in zip(missing, fresh, strict=False):
+                array_items = _numpy().asarray(vec, dtype="float32")
+                have[keys[index]] = array_items
+                map_rows.append((keys[index], len(array_items), array_items.tobytes()))
+            con.executemany("INSERT OR REPLACE INTO vec VALUES (?,?,?)", map_rows)
             con.commit()
     finally:
         con.close()
-    return np.stack([np.array(have[k], dtype="float32") for k in keys])
+    return _numpy().stack([_numpy().array(have[entry_key], dtype="float32") for entry_key in keys])
 
 
-def search(out_dir: str, query: str, k: int = 6,
-           rerank: bool = True) -> list[dict]:
-    """Top-k chunks for the query: bi-encoder recall, cross-encoder precision.
+def _descending_score(chunk: ScoredChunk) -> float:
+    return -chunk["score"]
 
-    Returns [] when there is no index or no library - the caller's keyword
-    path is the fallback, not an error.
-    """
-    global _warned_corrupt_index
+
+def search(out_dir: str, query: str, count: int = 6,
+           *, rerank: bool = True) -> list[ScoredChunk]:
     if not available():
         return []
     try:
-        import numpy as np
-        matrix = np.load(os.path.join(out_dir, INDEX_MATRIX))
-        with open(os.path.join(out_dir, INDEX_CHUNKS), encoding="utf-8") as fh:
-            chunks = (json.load(fh) or {}).get("chunks") or []
+        matrix = _numpy().load(os.path.join(out_dir, INDEX_MATRIX))
+        with open(os.path.join(out_dir, INDEX_CHUNKS), encoding="utf-8") as handle:
+            chunks = _loaded_chunks(_index_payload(handle.read()))
     except (OSError, ValueError, EOFError) as exc:
-        # A build rewriting the index mid-read (or a zero-byte file, which
-        # is exactly the state `np.save`'s own `open(..., "wb")` creates
-        # before it has written anything) is not an error for the caller:
-        # the keyword answer stands alone, the same as "no index at all".
-        if not _warned_corrupt_index:
+        if "corrupt_index" not in _WARNED:
             print(f"semantic index unreadable, answering without it: {exc}",
                   file=sys.stderr)
-            _warned_corrupt_index = True
+            _WARNED.add("corrupt_index")
         return []
     if len(chunks) != len(matrix):
         return []
-    q = np.array(list(_embedder().embed([query])), dtype="float32")[0]
-    q /= (np.linalg.norm(q) + 1e-9)
-    sims = matrix @ q
-    wide = min(len(chunks), max(k * 5, 30))
-    order = np.argsort(-sims)[:wide]
-    picked = [dict(chunks[i], score=float(sims[i])) for i in order]
-    if rerank and len(picked) > k:
-        try:
-            texts = [f"{c['title']}\n{c['text']}"[:2000] for c in picked]
+    query_text = _numpy().array(list(_embedder().embed([query])), dtype="float32")[0]
+    query_text /= (_norm(query_text) + 1e-9)
+    sims = matrix @ query_text
+    wide = min(len(chunks), max(count * 5, 30))
+    order = _numpy().argsort(-sims)[:wide]
+    picked = [ScoredChunk(source=chunks[index]["source"], path=chunks[index]["path"],
+                          title=chunks[index]["title"], text=chunks[index]["text"],
+                          score=float(sims[index])) for index in order]
+    if rerank and len(picked) > count:
+        with contextlib.suppress(OSError, ImportError, RuntimeError, ValueError):
+            texts = [f"{candidate['title']}\n{candidate['text']}"[:2000] for candidate in picked]
             scores = list(_reranker().rerank(query, texts))
-            for c, s in zip(picked, scores):
-                c["score"] = float(s)
-            picked.sort(key=lambda c: -c["score"])
-        except Exception:  # noqa: BLE001 - recall order stands when precision is unavailable
-            pass
-    return picked[:k]
+            for candidate, string_item in zip(picked, scores, strict=False):
+                candidate["score"] = float(string_item)
+            picked.sort(key=_descending_score)
+    return picked[:count]
 
 
 def cluster(texts: list[str], threshold: float = 0.82) -> list[list[int]]:
-    """Greedy cosine clustering, for the triage prefilter: one embedding per
-    text, first-fit against cluster centroids. Hundreds of failure messages
-    become a handful of groups a session can read whole.
-    """
     if not available() or not texts:
-        return [[i] for i in range(len(texts))]
-    import numpy as np
-    m = np.array(list(_embedder().embed(texts)), dtype="float32")
-    m /= (np.linalg.norm(m, axis=1, keepdims=True) + 1e-9)
+        return [[index] for index in range(len(texts))]
+    map_doc = _numpy().array(list(_embedder().embed(texts)), dtype="float32")
+    map_doc /= (_norm(map_doc, axis=1, keepdims=True) + 1e-9)
     groups: list[list[int]] = []
-    centroids: list = []
-    for i in range(len(texts)):
+    centroids: list[FloatArray] = []
+    for index in range(len(texts)):
         best, best_sim = -1, threshold
-        for g, c in enumerate(centroids):
-            sim = float(m[i] @ c)
+        for group, candidate in enumerate(centroids):
+            sim = float(map_doc[index] @ candidate)
             if sim >= best_sim:
-                best, best_sim = g, sim
+                best, best_sim = group, sim
         if best < 0:
-            groups.append([i])
-            centroids.append(m[i].copy())
+            groups.append([index])
+            centroids.append(map_doc[index].copy())
         else:
-            groups[best].append(i)
-            n = len(groups[best])
-            centroids[best] = (centroids[best] * (n - 1) + m[i]) / n
-            centroids[best] /= (np.linalg.norm(centroids[best]) + 1e-9)
+            groups[best].append(index)
+            number = len(groups[best])
+            centroids[best] = (centroids[best] * (number - 1) + map_doc[index]) / number
+            centroids[best] /= (_norm(centroids[best]) + 1e-9)
     return groups

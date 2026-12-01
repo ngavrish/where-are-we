@@ -1,4 +1,4 @@
-from behave import given, when, then
+from behave import given, then, when
 
 
 @given("the invoice is settled")
@@ -8,13 +8,15 @@ def invoice_settled(context):
 
 @when("they request a refund")
 def request_refund(context):
-    assert context.invoice_state == "settled"
+    if context.invoice_state != "settled":
+        raise AssertionError('assert context.invoice_state == "settled"')
     context.refund = "queued"
 
 
 @then("the refund is queued")
 def refund_queued(context):
-    assert context.refund == "queued"
+    if context.refund != "queued":
+        raise AssertionError('assert context.refund == "queued"')
 
 
 @given("the payment has been captured")
