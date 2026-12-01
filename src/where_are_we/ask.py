@@ -183,9 +183,9 @@ def _groups() -> list:
     `[synonyms]` merged in, one project's word added to the group its key
     already belongs to, or as a new group of its own when no group has it."""
     groups = [list(g) for g in SYNONYMS.values()]
-    for key, extra in _user_synonyms.items():
-        key = str(key).lower()
-        extra = [str(e).lower() for e in extra]
+    for raw_key, raw_extra in _user_synonyms.items():
+        key = str(raw_key).lower()
+        extra = [str(e).lower() for e in raw_extra]
         for g in groups:
             if key in g:
                 g.extend(e for e in extra if e not in g)
@@ -448,8 +448,8 @@ def _row_paths(row: str) -> list:
     what comes back.
     """
     out = []
-    for token in _ROW_SPLIT.split(row):
-        token = _LINE_SUFFIX.sub("", token).rstrip(".,;:")
+    for piece in _ROW_SPLIT.split(row):
+        token = _LINE_SUFFIX.sub("", piece).rstrip(".,;:")
         for form in (token, token.split(":", 1)[0]):
             if form and form not in out and ("/" in form or "." in form):
                 out.append(form)
@@ -1916,7 +1916,7 @@ def more(map_path: str, handle: str, limit: int = 4000) -> str:
             scoped = f":{sfield}" if sfield else ""
             return _cut_row(
                 h, rows[offset], limit,
-                lambda got: (f"more:{kind}:{fields[0]}:{_encode(words)}:"
+                lambda got, scoped=scoped: (f"more:{kind}:{fields[0]}:{_encode(words)}:"
                              f"{got}{scoped}"),
                 offset, len(rows)) or chunk
         return chunk
@@ -2056,8 +2056,8 @@ def file_list(text: "str | list[str] | tuple[str, ...] | None", read_stdin=None)
         given = [text]
     out = []
     for chunk in given:
-        for part in re.split(r"[,\n]", chunk):
-            part = part.strip()
+        for raw_part in re.split(r"[,\n]", chunk):
+            part = raw_part.strip()
             if part and part not in out:
                 out.append(part)
     return out

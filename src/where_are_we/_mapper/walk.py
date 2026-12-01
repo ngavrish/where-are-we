@@ -258,7 +258,7 @@ def _load_parse_cache(out_dir: str) -> None:
             # bump changes; the sha256 of a file's bytes means the same thing
             # in every release, and the hashes this process took itself are
             # not on disk to be distrusted in the first place.
-            state._PARSE_CACHE = {}
+            state.replace_parse_cache({})
             state.HASHES_AT_LOAD = hashes
             return
         entries = {}
@@ -269,7 +269,7 @@ def _load_parse_cache(out_dir: str) -> None:
             kind, _, path = k.partition("\x1e")
             entries[f"{kind}\x1e{_cache_path_out(out_dir, path)}"] = \
                 {"sha": sha, "value": []}
-        state._PARSE_CACHE = entries
+        state.replace_parse_cache(entries)
         state.HASHES_AT_LOAD = hashes
         # Under, not over: a hash this process took describes the file as it
         # is, and one read off disk describes it as it was when that file was
@@ -278,9 +278,9 @@ def _load_parse_cache(out_dir: str) -> None:
         # and had `build()` read every one of those files a second time.
         # Nothing can be served stale by keeping them, because `content_hash`
         # validates every entry against the file's current stat block anyway.
-        state._HASH_CACHE = {**hashes, **state._HASH_CACHE}
+        state.keep_hashes_over(hashes)
     except (OSError, ValueError):
-        state._PARSE_CACHE = {}
+        state.replace_parse_cache({})
         state.HASHES_AT_LOAD = {}
 
 
@@ -296,7 +296,7 @@ def _save_parse_cache(out_dir: str) -> None:
         # keeps its stale entry forever, and so does a record under a kind
         # this release no longer computes: nothing else ever prunes either.
         live, empty = {}, {}
-        for k, v in state._PARSE_CACHE.items():
+        for k, v in state.parse_cache().items():
             kind, _, path = k.partition("\x1e")
             if not os.path.exists(path) or not _kind_is_live(k):
                 continue
@@ -310,7 +310,7 @@ def _save_parse_cache(out_dir: str) -> None:
             else:
                 live[short] = v
         hashes = {_cache_path_in(out_dir, k): v
-                  for k, v in state._HASH_CACHE.items() if os.path.exists(k)}
+                  for k, v in state.hash_cache().items() if os.path.exists(k)}
         doc = {"schema": state.CACHE_SCHEMA, "version": state.__version__,
                "entries": live, "empty": empty, "hashes": hashes}
         # Atomically: a reader that lands mid-write used to see a prefix,
@@ -338,7 +338,7 @@ def content_hash(path: str) -> str | None:
     one `stat` per file and no reads at all, which is the whole reason this is
     affordable enough to key the parse cache on.
 
-    Read `state._HASH_CACHE` for why the ctime is in the pre-filter: without
+    Read `state.hash_cache` for why the ctime is in the pre-filter: without
     it, the one case content addressing exists to catch (a same-size rewrite
     with the timestamp put back) is the one case the pre-filter would skip.
 
@@ -351,12 +351,14 @@ def content_hash(path: str) -> str | None:
         st = os.stat(path)
     except OSError:
         return None
-    entry = state._HASH_CACHE.get(path)
-    trusted = state.PARSE_CACHE_READS or path in state._HASHED_THIS_BUILD
+    entry = state.hash_cache().get(path)
+    trusted = state.PARSE_CACHE_READS or path in state.hashed_this_build()
     if (trusted and entry is not None and entry.get("mtime") == st.st_mtime_ns
             and entry.get("size") == st.st_size
             and entry.get("ctime") == st.st_ctime_ns):
-        return entry.get("sha")
+        sha_on_file = entry.get("sha")
+        if isinstance(sha_on_file, str):
+            return sha_on_file
     digest = hashlib.sha256()
     try:
         with open(path, "rb") as fh:
@@ -369,8 +371,8 @@ def content_hash(path: str) -> str | None:
         return None
     sha = digest.hexdigest()
     state.HASH_COUNT += 1
-    state._HASHED_THIS_BUILD.add(path)
-    state._HASH_CACHE[path] = {"mtime": st.st_mtime_ns, "size": st.st_size,
+    state.hashed_this_build().add(path)
+    state.hash_cache()[path] = {"mtime": st.st_mtime_ns, "size": st.st_size,
                                "ctime": st.st_ctime_ns, "sha": sha}
     return sha
 
@@ -467,13 +469,13 @@ def _cached(path: str, kind: str, compute):
         return compute()
     key = f"{kind}\x1e{path}"
     if state.PARSE_CACHE_READS:
-        entry = state._PARSE_CACHE.get(key)
+        entry = state.parse_cache().get(key)
         if entry is not None and entry.get("sha") == sha:
             return entry["value"]
     value = compute()
     state.PARSE_COUNT += 1
     state.PARSED_FILES.add(path)
-    state._PARSE_CACHE[key] = {"sha": sha, "value": value}
+    state.parse_cache()[key] = {"sha": sha, "value": value}
     return value
 
 
@@ -999,17 +1001,17 @@ def _tree(root: str):
     tracked_files, tracked_dirs = _tracked(root)
     for base, dirs, files in os.walk(root):
         dirs[:] = [d for d in dirs if not skipped(base, d)]
+        tracked_here = files
         if tracked_files:
             at = os.path.relpath(base, root)
-            rel = (lambda n: n) if at == "." else (lambda n: at + "/" + n)
-            dirs[:] = [d for d in dirs if rel(d) in tracked_dirs]
-            files = [f for f in files if rel(f) in tracked_files]
-        kept = [f for f in files if not _unreadable(os.path.join(base, f), real_root)]
-        if len(kept) != len(files) and _ESCAPED_NOTE not in TRUNCATED:
+            prefix = "" if at == "." else at + "/"
+            dirs[:] = [d for d in dirs if prefix + d in tracked_dirs]
+            tracked_here = [f for f in files if prefix + f in tracked_files]
+        kept = [f for f in tracked_here if not _unreadable(os.path.join(base, f), real_root)]
+        if len(kept) != len(tracked_here) and _ESCAPED_NOTE not in TRUNCATED:
             TRUNCATED.append(_ESCAPED_NOTE)
-        files = kept
-        seen += len(dirs) + len(files)
-        yield base, dirs, files
+        seen += len(dirs) + len(kept)
+        yield base, dirs, kept
         if seen >= MAX_FILES:
             note = (f"a tree walk stopped after {MAX_FILES} entries under "
                     f"{root}: raise WAWE_MAX_FILES or add to .wawe-ignore; "

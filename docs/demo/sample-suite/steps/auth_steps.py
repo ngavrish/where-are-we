@@ -14,4 +14,5 @@ def open_billing(context):
 
 @then("the account balance is shown")
 def balance_shown(context):
-    assert context.page == "billing"
+    if context.page != "billing":
+        raise AssertionError('assert context.page == "billing"')

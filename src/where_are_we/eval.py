@@ -221,8 +221,8 @@ def question_pool(out_dir: str) -> dict:
             seen.add(word)
             pool[kind].add(word)
 
-    for name in (m.get("definitions") or {}):
-        name = str(name).strip()
+    for raw_name in (m.get("definitions") or {}):
+        name = str(raw_name).strip()
         if len(name) > 1:
             add("name", name)
 
@@ -874,21 +874,6 @@ def agent_questions(out_dir: str, repo: str, n: int, seed: int) -> list:
     return interleaved[:n]
 
 
-def _each(value) -> list:
-    """`mcp._each`: one argument or several."""
-    return _mcp._each(value)
-
-
-def _share(budget: int, n: int, floor: int) -> int:
-    """`mcp._share`: a batch splits the budget one question would have had."""
-    return _mcp._share(budget, n, floor)
-
-
-def _joined(pairs) -> str:
-    """`mcp._joined`: answers labelled by their question, one left bare."""
-    return _mcp._joined(pairs)
-
-
 def _map_tools() -> list:
     """The map tools exactly as the MCP server declares them, renamed to the
     Messages API's `input_schema`. Read from `mcp.TOOLS` rather than copied,
@@ -908,11 +893,11 @@ def _run_map_tool(name: str, args: dict, out_dir: str) -> str:
     if name == "ask":
         # The server answers a list of words as several questions sharing one
         # budget, and labels them. Same split here, through the server's own
-        # `_each`, `_share` and `_joined`, so the arm is measured on the
+        # `each_of`, `batch_share` and `batch_joined`, so the arm is measured on the
         # answers a real session gets rather than on a second arrangement of
         # the same map.
-        asked = _each(args.get("words")) or [""]
-        room = _share(_ANSWER_BUDGET, len(asked), 1500)
+        asked = _mcp.each_of(args.get("words")) or [""]
+        room = _mcp.batch_share(_ANSWER_BUDGET, len(asked), 1500)
         spec = os.path.join(out_dir, "spec_map.md")
         each = room // 2 if os.path.exists(spec) else room
         pairs = []
@@ -921,7 +906,7 @@ def _run_map_tool(name: str, args: dict, out_dir: str) -> str:
             if os.path.exists(spec):
                 body += "\n\n" + _ask.ask(spec, words, each)
             pairs.append((words, body))
-        return _joined(pairs)
+        return _mcp.batch_joined(pairs)
     if name == "defines":
         wanted = args.get("name")
         wanted = wanted if isinstance(wanted, list) else [str(wanted or "")]
@@ -945,27 +930,27 @@ def _run_map_tool(name: str, args: dict, out_dir: str) -> str:
         wanted = wanted if isinstance(wanted, list) else [str(wanted or "")]
         asked_depth = args.get("depth")
         depth = int(asked_depth) if isinstance(asked_depth, int) else 3
-        return _joined([(str(w), _ask.impact(json_path, str(w), depth))
+        return _mcp.batch_joined([(str(w), _ask.impact(json_path, str(w), depth))
                         for w in wanted])
     if name == "find":
         # `limit` is in the tool's schema, so an agent that sets it gets what
         # it asked for; the batch splits it the way the server does.
-        phrases = _each(args.get("phrase")) or [""]
+        phrases = _mcp.each_of(args.get("phrase")) or [""]
         asked_limit = args.get("limit")
         limit = int(asked_limit) if isinstance(asked_limit, int) else _HIT_BUDGET
-        room = _share(limit, len(phrases), 5)
-        return _joined([(p, _mapper.find_text(out_dir, p, room)) for p in phrases])
+        room = _mcp.batch_share(limit, len(phrases), 5)
+        return _mcp.batch_joined([(p, _mapper.find_text(out_dir, p, room)) for p in phrases])
     if name == "at" and hasattr(_ask, "at"):
-        places = _each(args.get("place")) or [""]
-        room = _share(_ANSWER_BUDGET, len(places), 1500)
-        return _joined([(p, _ask.at(map_path, p, room)) for p in places])
+        places = _mcp.each_of(args.get("place")) or [""]
+        room = _mcp.batch_share(_ANSWER_BUDGET, len(places), 1500)
+        return _mcp.batch_joined([(p, _ask.at(map_path, p, room)) for p in places])
     if name == "context" and hasattr(_ask, "context"):
-        wanted = _each(args.get("name")) or [""]
+        wanted = _mcp.each_of(args.get("name")) or [""]
         asked_limit = args.get("limit")
         limit = (int(asked_limit) if isinstance(asked_limit, int)
                  else _ANSWER_BUDGET)
-        room = _share(limit, len(wanted), 1500)
-        return _joined([(w, _ask.context(map_path, w, room)) for w in wanted])
+        room = _mcp.batch_share(limit, len(wanted), 1500)
+        return _mcp.batch_joined([(w, _ask.context(map_path, w, room)) for w in wanted])
     if name == "sections":
         return "\n".join(_ask.map_heads(map_path))
     if name == "more" and hasattr(_ask, "more"):

@@ -51,8 +51,8 @@ def resolve(doc: dict, path: str) -> str:
     root = str(doc.get("repo") or "")
     if not root:
         return path
-    for base in (doc.get("content_root"), doc.get("repo")):
-        base = str(base or "")
+    for raw_base in (doc.get("content_root"), doc.get("repo")):
+        base = str(raw_base or "")
         if base and path.startswith(base):
             moved = os.path.join(root, os.path.relpath(path, base))
             if os.path.isfile(moved):

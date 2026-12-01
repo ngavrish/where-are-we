@@ -145,7 +145,7 @@ def _cap_sections(text: str, max_lines: int) -> str:
     if max_lines <= 0 or text.count("\n") <= max_lines:
         return text
     lines = text.split("\n")
-    heads = [i for i, l in enumerate(lines) if l.startswith("## ")]
+    heads = [i for i, text_line in enumerate(lines) if text_line.startswith("## ")]
     if not heads:
         return "\n".join(lines[:max_lines])
     # The preamble is the brief's own few lines; a long one is cut too, or it
@@ -159,7 +159,7 @@ def _cap_sections(text: str, max_lines: int) -> str:
     out = list(preamble)
     for n, start in enumerate(heads):
         end = heads[n + 1] if n + 1 < len(heads) else len(lines)
-        body = [l for l in lines[start + 1:end] if l.strip()]
+        body = [text_line for text_line in lines[start + 1:end] if text_line.strip()]
         out.append(lines[start])
         kept, dropped = fit_lines(body, share, cost=lambda _l: 1, sep=0)
         out += kept
@@ -535,7 +535,7 @@ def brief(m: dict) -> str:
     if bc:
         lines += ["", "## behave configuration", ""]
         for name, body in bc.items():
-            first = " · ".join(l.strip() for l in body.splitlines() if l.strip())[:300]
+            first = " · ".join(text_line.strip() for text_line in body.splitlines() if text_line.strip())[:300]
             lines.append(f"- `{name}`: {first}")
     cd = _as_dict(m.get("coverage_docs"))
     if cd:
@@ -567,8 +567,8 @@ def brief(m: dict) -> str:
     if cv:
         lines += ["", "## Repository conventions", ""]
         for name, body in cv.items():
-            head = " · ".join(l.strip("# ").strip() for l in body.splitlines()
-                              if l.startswith("#"))[:240]
+            head = " · ".join(text_line.strip("# ").strip() for text_line in body.splitlines()
+                              if text_line.startswith("#"))[:240]
             lines.append(f"- `{name}`: {head}")
     hs = _as_dict(m.get("scenario_history"))
     if hs:

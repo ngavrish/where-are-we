@@ -15,7 +15,8 @@ def submit_cart(context):
 
 @then("the order is accepted")
 def order_accepted(context):
-    assert context.submitted
+    if not context.submitted:
+        raise AssertionError('assert context.submitted')
 
 
 # near-duplicate of refund_steps."the payment has been captured" — one author

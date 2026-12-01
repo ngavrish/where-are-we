@@ -143,8 +143,8 @@ def clones(ctx) -> dict:
     for rel in code_files:
         if not rel.endswith((".py", ".ts", ".js", ".go", ".java")):
             continue
-        lines_ = [l.strip() for l in _slurp(os.path.join(repo, rel)).splitlines()
-                  if l.strip() and not l.strip().startswith(("#", "//", "*"))]
+        lines_ = [text_line.strip() for text_line in _slurp(os.path.join(repo, rel)).splitlines()
+                  if text_line.strip() and not text_line.strip().startswith(("#", "//", "*"))]
         for i in range(0, max(0, len(lines_) - 8), 4):
             block = "\n".join(lines_[i:i + 8])
             if len(block) < MIN_BLOCK_LENGTH:

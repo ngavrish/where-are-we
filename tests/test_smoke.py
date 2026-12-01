@@ -13,6 +13,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "src"))
 
 from where_are_we import mapper  # noqa: E402
+from where_are_we._mapper import state  # noqa: E402
 
 EXPECTED_SCENARIO_LINE = 3
 
@@ -32,9 +33,12 @@ def test_behave_suite_is_recognised(tmp_path):
     _write(repo, "tests/ui.feature",
            "Feature: x\n  Scenario: opens\n    Given the portal is open\n")
     m = mapper.build(repo)
-    assert m["counts"]["steps"] == 1
-    assert m["counts"]["scenarios"] == 1
-    assert any(sc["name"] == "opens" for f in m["features"].values() for sc in f["scenarios"])
+    if m["counts"]["steps"] != 1:
+        raise AssertionError('assert m["counts"]["steps"] == 1')
+    if m["counts"]["scenarios"] != 1:
+        raise AssertionError('assert m["counts"]["scenarios"] == 1')
+    if not any(sc["name"] == "opens" for f in m["features"].values() for sc in f["scenarios"]):
+        raise AssertionError('assert any(sc["name"] == "opens" for f in m["features"].values() for sc in f["scenarios"])')
 
 
 def test_scenarios_carry_line_numbers(tmp_path):
@@ -42,7 +46,8 @@ def test_scenarios_carry_line_numbers(tmp_path):
     _write(repo, "a.feature", "Feature: f\n\n  Scenario: second line three\n    Given x\n")
     m = mapper.build(repo)
     (feat,) = m["features"].values()
-    assert feat["scenarios"][0]["line"] == EXPECTED_SCENARIO_LINE
+    if feat["scenarios"][0]["line"] != EXPECTED_SCENARIO_LINE:
+        raise AssertionError('assert feat["scenarios"][0]["line"] == EXPECTED_SCENARIO_LINE')
 
 
 def test_polyglot_runners(tmp_path):
@@ -52,7 +57,8 @@ def test_polyglot_runners(tmp_path):
     _write(repo, "steps.ts", 'Given("a logged in user", async function () {});\n')
     _write(repo, "T.cs", '[Fact]\npublic void ChecksTotals() {}\n')
     m = mapper.build(repo)
-    assert set(m["other_suites"]) >= {"go", "rspec", "cucumber-js", "dotnet"}
+    if not (set(m["other_suites"]) >= {"go", "rspec", "cucumber-js", "dotnet"}):
+        raise AssertionError('assert set(m["other_suites"]) >= {"go", "rspec", "cucumber-js", "dotnet"}')
 
 
 def test_contracts_are_parsed_not_just_listed(tmp_path):
@@ -61,8 +67,10 @@ def test_contracts_are_parsed_not_just_listed(tmp_path):
            "openapi: 3.0.0\npaths:\n  /users/{id}:\n    get:\n      summary: x\n")
     _write(repo, "migrations/V1__init.sql", "CREATE TABLE users (id int, email text);\n")
     m = mapper.build(repo)
-    assert "GET /users/{id}" in m["contract_details"]["endpoints"]
-    assert any(t.startswith("users(") for t in m["contract_details"]["migration_tables"])
+    if "GET /users/{id}" not in m["contract_details"]["endpoints"]:
+        raise AssertionError('assert "GET /users/{id}" in m["contract_details"]["endpoints"]')
+    if not any(t.startswith("users(") for t in m["contract_details"]["migration_tables"]):
+        raise AssertionError('assert any(t.startswith("users(") for t in m["contract_details"]["migration_tables"])')
 
 
 def test_manifest_overrides_detection(tmp_path):
@@ -72,8 +80,10 @@ def test_manifest_overrides_detection(tmp_path):
            json.dumps({"name": "stated-name", "layers": {"steps": "our own words"}}))
     os.environ["AGENT_REPO"] = repo
     m = mapper.build(repo)
-    assert m["stated"]["name"] == "stated-name"
-    assert m["layers"]["steps"] == "our own words"
+    if m["stated"]["name"] != "stated-name":
+        raise AssertionError('assert m["stated"]["name"] == "stated-name"')
+    if m["layers"]["steps"] != "our own words":
+        raise AssertionError('assert m["layers"]["steps"] == "our own words"')
 
 
 def test_ignore_file_is_honoured(tmp_path):
@@ -82,11 +92,12 @@ def test_ignore_file_is_honoured(tmp_path):
     _write(repo, "vendor/b.py", "def hidden():\n    pass\n")
     _write(repo, ".wawe-ignore", "vendor\n")
     os.environ["AGENT_REPO"] = repo
-    mapper._IGNORE_CACHE.clear()
-    mapper._WALK_CACHE.clear()
+    state.reset(keep_indexes=True)
     m = mapper.build(repo)
-    assert any("keep/a.py" in k for k in m["exports"])
-    assert not any("vendor" in k for k in m["exports"])
+    if not any("keep/a.py" in k for k in m["exports"]):
+        raise AssertionError('assert any("keep/a.py" in k for k in m["exports"])')
+    if any("vendor" in k for k in m["exports"]):
+        raise AssertionError('assert not any("vendor" in k for k in m["exports"])')
 
 
 def test_cli_skips_an_unchanged_map(tmp_path):
@@ -97,8 +108,10 @@ def test_cli_skips_an_unchanged_map(tmp_path):
            "--repo", repo, "--out", out]
     first = subprocess.run(cmd, capture_output=True, text=True, check=False)
     second = subprocess.run(cmd, capture_output=True, text=True, check=False)
-    assert "framework map:" in first.stdout
-    assert "unchanged since it was built" in second.stdout
+    if "framework map:" not in first.stdout:
+        raise AssertionError('assert "framework map:" in first.stdout')
+    if "unchanged since it was built" not in second.stdout:
+        raise AssertionError('assert "unchanged since it was built" in second.stdout')
 
 
 def test_brief_survives_a_section_of_the_wrong_shape():
@@ -108,4 +121,5 @@ def test_brief_survives_a_section_of_the_wrong_shape():
     m = mapper.build(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     m["schemas"] = ["not", "a", "dict"]
     m["languages"] = None
-    assert "# Framework map" in mapper.brief(m)
+    if "# Framework map" not in mapper.brief(m):
+        raise AssertionError('assert "# Framework map" in mapper.brief(m)')

@@ -258,6 +258,34 @@ CUT_FILES: list[str] = []
 TRUNCATED: list[str] = []
 
 
+def parse_cache() -> dict[str, dict[str, object]]:
+    """The parse cache: `kind, path` keys to `{"sha", "value"}` entries."""
+    return _PARSE_CACHE
+
+
+def hash_cache() -> dict[str, dict[str, object]]:
+    """The content-hash cache: path to its stat block and sha256."""
+    return _HASH_CACHE
+
+
+def hashed_this_build() -> set[str]:
+    """The paths this process has hashed since the last reset."""
+    return _HASHED_THIS_BUILD
+
+
+def replace_parse_cache(entries: dict[str, dict[str, object]]) -> None:
+    """Make the parse cache hold exactly `entries`."""
+    _PARSE_CACHE.clear()
+    _PARSE_CACHE.update(entries)
+
+
+def keep_hashes_over(loaded: dict[str, dict[str, object]]) -> None:
+    """Add hashes read off disk beneath the ones this process already took."""
+    merged = {**loaded, **_HASH_CACHE}
+    _HASH_CACHE.clear()
+    _HASH_CACHE.update(merged)
+
+
 def reset(keep_indexes: bool = False) -> None:
     """Clear what one build accumulated, so the next one starts from nothing.
 

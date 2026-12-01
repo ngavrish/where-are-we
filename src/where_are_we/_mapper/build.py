@@ -1279,8 +1279,8 @@ def build(repo: str, out_dir: str | None = None,
 
     # Columns, not just table names: what a data test is allowed to assert on.
     schemas = {}
-    for rel in list(steps) + list(_walk(repo, ".sql")):
-        rel = os.path.relpath(rel, repo) if os.path.isabs(rel) else rel
+    for sql_path in list(steps) + list(_walk(repo, ".sql")):
+        rel = os.path.relpath(sql_path, repo) if os.path.isabs(sql_path) else sql_path
         try:
             src = _slurp(os.path.join(repo, rel))
         except OSError:
@@ -2019,7 +2019,7 @@ def build(repo: str, out_dir: str | None = None,
         frontend["hooks"] += re.findall(r"export\s+(?:default\s+)?(?:function|const)\s+(use[A-Z]\w+)", body)[:10]
 
         if ("/adr" in "/" + low or re.match(r"^\d{3,4}-", base_name)) and rel.endswith(".md"):
-            title = next((l.strip("# ").strip() for l in body.splitlines() if l.startswith("#")), base_name)
+            title = next((text_line.strip("# ").strip() for text_line in body.splitlines() if text_line.startswith("#")), base_name)
             adrs.append(f"{rel} — {title[:90]}")
 
         if base_name in ("coverage.xml", "lcov.info", "coverage-summary.json"):
@@ -2364,10 +2364,10 @@ def build(repo: str, out_dir: str | None = None,
                 # site is the one a reader finds by reading downwards.
                 first = {}
 
-                def _seen(name: str, lineno: int, first=first) -> None:
-                    was = first.get(name)
+                def _seen(callee: str, lineno: int, first=first) -> None:
+                    was = first.get(callee)
                     if was is None or lineno < was:
-                        first[name] = lineno
+                        first[callee] = lineno
 
                 for c in ast.walk(node):
                     for bound, shape in _bound_shapes(c):
@@ -2684,7 +2684,7 @@ def build(repo: str, out_dir: str | None = None,
                 # agrees and the function never calls the name plainly.
                 on = set(on_what.get(name) or ()) if name not in bare else set()
 
-                def _built(token, rel=rel, built=built):
+                def _built(token, rel=rel, built=built, aliases_here=aliases_here):
                     """Whether one receiver token is a builtin here.
 
                     A token beginning `=` carries its own shape, from a
@@ -3203,7 +3203,7 @@ def build(repo: str, out_dir: str | None = None,
             lines_ = body.splitlines()
             loc[lang] = loc.get(lang, 0) + len(lines_)
             comments[lang] = comments.get(lang, 0) + sum(
-                1 for l in lines_ if l.strip().startswith(("#", "//", "/*", "*", "--")))
+                1 for text_line in lines_ if text_line.strip().startswith(("#", "//", "/*", "*", "--")))
     loc = dict(sorted(loc.items(), key=lambda kv: -kv[1])[:15])
 
     # Files nothing imports: candidates for deletion, and a warning against
@@ -3258,7 +3258,7 @@ def build(repo: str, out_dir: str | None = None,
                               "refs/tags", "--count=25"],
                              capture_output=True, text=True, encoding="utf-8",
                              errors="replace", timeout=30, check=False).stdout
-        releases = [l.strip() for l in out.splitlines() if l.strip()][:25]
+        releases = [text_line.strip() for text_line in out.splitlines() if text_line.strip()][:25]
     except Exception:  # noqa: BLE001 - the last broad handler in this file, and
         # deliberately so: a git subprocess and one strip-and-slice over its
         # output, on a walker that must not stop because a repository's tags

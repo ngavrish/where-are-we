@@ -114,8 +114,8 @@ def matches(path: str, root: str, wanted) -> bool:
     if not wanted:
         return False
     rel = relative(path, root)
-    for want in wanted:
-        want = want.replace(os.sep, "/").lstrip("./")
+    for wanted_path in wanted:
+        want = wanted_path.replace(os.sep, "/").lstrip("./")
         if not want:
             continue
         if rel == want or rel.startswith(want if want.endswith("/")

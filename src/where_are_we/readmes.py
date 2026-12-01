@@ -83,8 +83,8 @@ def describe(d: str) -> str | None:
                     head = handle.read(1200)
             except OSError:
                 continue
-            u = [l.lstrip("# ").rstrip() for l in head.splitlines()[:16]
-                 if l.startswith("#") and ("usage" in l.lower() or ".sh " in l)]
+            u = [text_line.lstrip("# ").rstrip() for text_line in head.splitlines()[:16]
+                 if text_line.startswith("#") and ("usage" in text_line.lower() or ".sh " in text_line)]
             if u:
                 usages.append((f, u[0][:140]))
 
