@@ -171,9 +171,8 @@ def _dispatch(mapper, map_path: str, json_path: str, repo: str,
         return None
     if method == "initialized":
         return None  # a notification: nothing to answer
-    if method in ("textDocument/definition", "workspace/symbol"):
-        if not isinstance(params, dict):
-            raise _BadParams("params must be an object")
+    if method in ("textDocument/definition", "workspace/symbol") and not isinstance(params, dict):
+        raise _BadParams("params must be an object")
     if method == "textDocument/definition":
         result = _definition(mapper, map_path, repo, params)
         _write_message({"jsonrpc": "2.0", "id": ident, "result": result})

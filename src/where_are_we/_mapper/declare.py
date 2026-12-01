@@ -223,7 +223,7 @@ def find_text(out_dir: str, phrase: str, limit: int = 40,
     # into it we are when the limit stops us, and a `more:find:` handle
     # carries that number so the next call starts on the next hit.
     per_file, capped = {}, []
-    for score, path, number, text in hits:
+    for _score, path, number, text in hits:
         if per_file.get(path, 0) >= _PER_FILE_CAP:
             continue
         per_file[path] = per_file.get(path, 0) + 1

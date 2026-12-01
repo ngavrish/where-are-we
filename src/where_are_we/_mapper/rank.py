@@ -337,12 +337,11 @@ def rows(map_obj: dict, files=(), words=(), limit: int = TOP) -> list:
     # Every declaration site, including the ones nothing points at: a
     # definition with no incoming edge scores zero rather than going missing,
     # so "this file is called by nothing" is an answer this list can give.
-    out = []
-    for name in sorted(homes):
-        for path in homes[name]:
-            out.append({"name": name, "file": path,
-                        "line": line_at.get((path, name), 0),
-                        "score": round(scores.get((path, name), 0.0), DIGITS)})
+    out = [{"name": name, "file": path,
+            "line": line_at.get((path, name), 0),
+            "score": round(scores.get((path, name), 0.0), DIGITS)}
+           for name in sorted(homes)
+           for path in homes[name]]
     out.sort(key=lambda row: (-row["score"], row["file"], row["name"]))
     # A limit is a ceiling or it is absent. Anything at or below zero is
     # absent: `out[:limit]` on a negative number is a slice from the end, so

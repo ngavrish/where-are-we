@@ -881,10 +881,11 @@ def _ignores(root: str) -> list:
         if not os.path.exists(fp):
             continue
         try:
-            for line in open(fp, encoding="utf-8", errors="replace", newline=None):
-                line = line.strip()
-                if line and not line.startswith("#"):
-                    pats.append(line.rstrip("/"))
+            with open(fp, encoding="utf-8", errors="replace", newline=None) as handle:
+                for raw_line in handle:
+                    line = raw_line.strip()
+                    if line and not line.startswith("#"):
+                        pats.append(line.rstrip("/"))
         except OSError:
             continue
         if name == ".wawe-ignore":
@@ -1191,15 +1192,13 @@ def fingerprint(repo: str) -> str:
     exist never got a chance to apply.
     """
     head = ""
-    try:
+    # No git on the machine, no repository here, or a call that outlived
+    # its timeout. A tree still gets a map; it is stamped with its newest
+    # file alone.
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
         head = subprocess.run(["git", "-C", repo, "rev-parse", "HEAD"],
                               capture_output=True, text=True, encoding="utf-8",
                               errors="replace", timeout=15, check=False).stdout.strip()
-    except (OSError, subprocess.SubprocessError):
-        # No git on the machine, no repository here, or a call that outlived
-        # its timeout. A tree still gets a map; it is stamped with its newest
-        # file alone.
-        pass
     newest = 0
     for full in _indexable(repo):
         try:

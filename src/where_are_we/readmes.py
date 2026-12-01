@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import ast
 import os
+import pathlib
 import re
 import sys
 
@@ -29,7 +30,7 @@ MAX_PHRASES = 12
 
 def _steps(path: str) -> list[str]:
     try:
-        tree = ast.parse(open(path, encoding="utf-8", errors="replace").read())
+        tree = ast.parse(pathlib.Path(path).read_text(encoding="utf-8", errors="replace"))
     except (OSError, SyntaxError):
         return []
     out = []
@@ -63,7 +64,7 @@ def describe(d: str) -> str | None:
         if f.endswith(".py"):
             phrases += [(f, t) for t in _steps(p)]
             try:
-                tree = ast.parse(open(p, encoding="utf-8", errors="replace").read())
+                tree = ast.parse(pathlib.Path(p).read_text(encoding="utf-8", errors="replace"))
                 doc = ast.get_docstring(tree)
                 if doc:
                     docs.append((f, doc.strip().splitlines()[0][:160]))
@@ -72,13 +73,14 @@ def describe(d: str) -> str | None:
                 pass
         elif f.endswith(".feature"):
             try:
-                body = open(p, encoding="utf-8", errors="replace").read()
+                body = pathlib.Path(p).read_text(encoding="utf-8", errors="replace")
             except OSError:
                 continue
             scenarios.append((f, len(re.findall(r"^\s*Scenario(?: Outline)?:", body, re.MULTILINE))))
         elif f.endswith(".sh"):
             try:
-                head = open(p, encoding="utf-8", errors="replace").read(1200)
+                with open(p, encoding="utf-8", errors="replace") as handle:
+                    head = handle.read(1200)
             except OSError:
                 continue
             u = [l.lstrip("# ").rstrip() for l in head.splitlines()[:16]

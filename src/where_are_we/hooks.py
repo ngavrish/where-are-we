@@ -15,6 +15,7 @@ the map is both read on the first turn and askable as a tool after that.
 """
 import json
 import os
+import pathlib
 import re
 
 # Top level, both ways round: `mapper` is the layer below this one and does
@@ -267,7 +268,7 @@ def _install_git(repo: str, line: str) -> str:
         body = ""
         if os.path.exists(path):
             try:
-                body = open(path, encoding="utf-8", errors="replace").read()
+                body = pathlib.Path(path).read_text(encoding="utf-8", errors="replace")
             except OSError:
                 body = ""
             if "where-are-we" in body:

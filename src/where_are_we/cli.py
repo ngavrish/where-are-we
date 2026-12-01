@@ -475,12 +475,10 @@ def _reconfigure_streams() -> None:
     trade for a stream nobody chose.
     """
     for stream in (sys.stdout, sys.stderr):
-        try:
+        # Not a TextIOWrapper (a test capturing into StringIO, a closed
+        # stream): nothing to reconfigure and nothing to report.
+        with contextlib.suppress(AttributeError, ValueError, OSError):
             stream.reconfigure(errors="replace")
-        except (AttributeError, ValueError, OSError):
-            # Not a TextIOWrapper (a test capturing into StringIO, a closed
-            # stream): nothing to reconfigure and nothing to report.
-            pass
 
 
 def build_parser() -> argparse.ArgumentParser:

@@ -2244,12 +2244,11 @@ def at(map_path: str, target: str, limit: int = AT_BUDGET,
     if not files:
         return (f"no file in this map is called {wanted!r}; "
                 f"{len(indexed)} files were indexed")
-    here = []
-    for name, rows in spans.items():
-        for site in rows:
-            if site.get("file") in files:
-                here.append((site["file"], site["start"], site.get("end"),
-                             site.get("kind") or "name", name))
+    here = [(site["file"], site["start"], site.get("end"),
+             site.get("kind") or "name", name)
+            for name, rows in spans.items()
+            for site in rows
+            if site.get("file") in files]
     if not here:
         return (f"no definition encloses {wanted}:{line} "
                 f"(nothing in this map is declared in {', '.join(files)})")

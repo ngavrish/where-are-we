@@ -6,6 +6,7 @@ Nothing here walks a repository. Everything is a function of the map dict, or
 of the files a previous build left behind.
 """
 
+import contextlib
 import json
 import os
 
@@ -1156,10 +1157,8 @@ def ctags(m: dict, out_dir: str = "") -> str:
             # subdirectory, comes out as the `../` path that reaches it from
             # the tags file, which the same editor can also resolve.
             if base:
-                try:
+                with contextlib.suppress(ValueError):
                     path = os.path.relpath(path, base)
-                except ValueError:  # a different drive on Windows
-                    pass
             if not _ctags_ok(path) or not _ctags_ok(kind):
                 continue
             end = site.get("end")
@@ -1344,9 +1343,9 @@ def cost(map_path: str, threshold: int = 0, as_json: bool = False) -> str:
         (f"{'bytes':>{widths[0]}}  {'tokens':>{widths[1]}}  "
         f"{'rows':>{widths[2]}}  section"),
     ]
-    for r in shown:
-        lines.append(f"{r['bytes']:>{widths[0]}}  {r['tokens']:>{widths[1]}}  "
-                     f"{r['rows']:>{widths[2]}}  {r['section']}")
+    lines.extend(f"{r['bytes']:>{widths[0]}}  {r['tokens']:>{widths[1]}}  "
+                 f"{r['rows']:>{widths[2]}}  {r['section']}"
+                 for r in shown)
     lines += ["", (f"total: {total['sections']} sections, {total['bytes']} bytes, "
                   f"{total['tokens']} tokens ({label}), {total['rows']} rows")]
     if hidden:

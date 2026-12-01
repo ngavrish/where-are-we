@@ -151,7 +151,7 @@ def clones(ctx) -> dict:
                 continue
             key = str(hash(block))
             seen_blocks.setdefault(key, []).append(f"{rel}:{i}")
-    for key, places in seen_blocks.items():
+    for places in seen_blocks.values():
         if len(places) > 1:
             clones[places[0]] = places[1:6]
     clones = dict(list(clones.items())[:20])

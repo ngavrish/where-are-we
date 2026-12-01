@@ -170,29 +170,11 @@ def _cli():
 # must not import the layer above it, and a star import that pulled in the MCP
 # server and the language server would do exactly that.
 __all__ = [
-    "CACHE_SCHEMA",
     "DECLARATIONS",
-    "DEFINITIONS",
-    "HASHES_ADDED",
-    "HASHES_GONE",
-    "HASHES_MOVED",
-    "HASH_COUNT",
-    "INDEXED",
-    "LINES",
     "MAX_FILES",
-    "PARSED_FILES",
-    "PARSE_COUNT",
-    "POINTER_MAX",
     "SKIP_DIRS",
-    "SPANS",
     "STEP_DECORATORS",
-    "TRUNCATED",
     "TS_LANG_BY_EXT",
-    "_FILE_CACHE",
-    "_HASH_CACHE",
-    "_IGNORE_CACHE",
-    "_PARSE_CACHE",
-    "_WALK_CACHE",
     "ask",
     "at",
     "brief",
@@ -225,6 +207,7 @@ __all__ = [
     "spans_for",
     "spans_index",
 ]
+__all__ += sorted(_STATE_NAMES)
 
 
 class _Facade(types.ModuleType):

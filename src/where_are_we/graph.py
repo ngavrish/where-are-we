@@ -727,7 +727,7 @@ def _behave_lines(result: dict) -> list:
     by_file = _behave_names(result)
     combined = _combined(result)
     out = []
-    for rel, names in by_file.items():
+    for names in by_file.values():
         if combined:
             out.append("--name " + shlex.quote(_name_pattern(*names)))
             continue
@@ -1390,7 +1390,7 @@ def _excluded_files(m: dict, root: str) -> tuple:
     scripts = {str(k) for k in (m.get("entry_points") or {})}
     by_base: dict = {}
     out = set()
-    for name, sites in (m.get("spans") or {}).items():
+    for sites in (m.get("spans") or {}).values():
         for site in sites or ():
             file = site.get("file")
             if not file:

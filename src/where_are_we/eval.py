@@ -462,10 +462,8 @@ _COLUMNS = ("budget", "questions", "first_answer_recall", "pooled_recall",
 
 
 def print_table(report: dict) -> None:
-    rows_out = []
-    for row in report["budgets"]:
-        rows_out.append({c: ("-" if row.get(c) is None else row.get(c))
-                         for c in _COLUMNS})
+    rows_out = [{c: ("-" if row.get(c) is None else row.get(c)) for c in _COLUMNS}
+                for row in report["budgets"]]
     widths = {c: len(c) for c in _COLUMNS}
     for row in rows_out:
         for c in _COLUMNS:
@@ -895,13 +893,11 @@ def _map_tools() -> list:
     """The map tools exactly as the MCP server declares them, renamed to the
     Messages API's `input_schema`. Read from `mcp.TOOLS` rather than copied,
     so a tool added there is evaluated here without an edit."""
-    out = []
-    for tool in _mcp.TOOLS:
-        out.append({"name": tool["name"],
-                    "description": tool["description"],
-                    "input_schema": tool.get("inputSchema") or {"type": "object",
-                                                                "properties": {}}})
-    return out
+    return [{"name": tool["name"],
+             "description": tool["description"],
+             "input_schema": tool.get("inputSchema") or {"type": "object",
+                                                         "properties": {}}}
+            for tool in _mcp.TOOLS]
 
 
 def _run_map_tool(name: str, args: dict, out_dir: str) -> str:

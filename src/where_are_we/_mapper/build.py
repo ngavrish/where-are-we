@@ -261,9 +261,7 @@ def _bound_shapes(node) -> list:
             out.append((arg.arg, _value_shape(default) if default is not None
                         else "?"))
         # `*args` is a tuple and `**kwargs` is a dict, always.
-        for extra in (args.vararg, args.kwarg):
-            if extra is not None:
-                out.append((extra.arg, ""))
+        out.extend((extra.arg, "") for extra in (args.vararg, args.kwarg) if extra is not None)
     return out
 
 
@@ -469,12 +467,11 @@ def build(repo: str, out_dir: str | None = None,
             consts, funcs = [], []
             for node in tree.body:
                 if isinstance(node, ast.Assign):
-                    for t in node.targets:
-                        if isinstance(t, ast.Name) and t.id.isupper():
-                            consts.append(t.id)
-                elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    if not node.name.startswith("__"):
-                        funcs.append(node.name)
+                    consts.extend(t.id for t in node.targets
+                                  if isinstance(t, ast.Name) and t.id.isupper())
+                elif (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                      and not node.name.startswith("__")):
+                    funcs.append(node.name)
             return {"constants": sorted(consts), "functions": sorted(funcs)}
 
         found_symbols = _cached(full, "symbols", _symbols_of)
@@ -529,8 +526,8 @@ def build(repo: str, out_dir: str | None = None,
     entry_points = {}
     for rel in scripts:
         try:
-            head = open(os.path.join(repo, rel), encoding="utf-8",
-                        errors="replace").read(2000)
+            with open(os.path.join(repo, rel), encoding="utf-8", errors="replace") as handle:
+                head = handle.read(2000)
         except OSError:
             continue
         usage = [ln.lstrip("# ").rstrip() for ln in head.splitlines()[:24]
@@ -852,8 +849,8 @@ def build(repo: str, out_dir: str | None = None,
                 if not fn.endswith(".xml"):
                     continue
                 try:
-                    body = open(os.path.join(base, fn), encoding="utf-8",
-                                errors="replace").read(400000)
+                    with open(os.path.join(base, fn), encoding="utf-8", errors="replace") as handle:
+                        body = handle.read(400000)
                 except OSError:
                     continue
                 for name, secs in re.findall(
@@ -873,7 +870,7 @@ def build(repo: str, out_dir: str | None = None,
     # A README in a directory is that directory explaining itself, which beats
     # anything inferred from the files in it. Every one of them is carried.
     dir_readmes = {}
-    for base, dirs, files in _tree(repo):
+    for base, _dirs, files in _tree(repo):
         for fn in files:
             if fn.lower() not in ("readme.md", "readme.rst", "readme.txt"):
                 continue
@@ -929,7 +926,7 @@ def build(repo: str, out_dir: str | None = None,
             buckets.setdefault(w, []).append((rel, t, toks))
     near: list[dict] = []
     seen_pairs = set()
-    for _, group in buckets.items():
+    for group in buckets.values():
         if len(group) > MAX_GROUP_SIZE:
             continue
         for i in range(len(group)):
@@ -1090,7 +1087,7 @@ def build(repo: str, out_dir: str | None = None,
                 r"^\s*[\"\']?([A-Za-z][\w.-]+)[\"\']?\s*[=><~^]{1,2}\s*[\"\']?([\d][\w.+-]*)",
                 body, re.MULTILINE)))[:40]
     ci = {}
-    for base, dirs, files in _tree(repo):
+    for base, _dirs, files in _tree(repo):
         rel = os.path.relpath(base, repo)
         if not any(k in rel for k in (".github", ".gitlab", "ci", "pipelines")):
             continue
@@ -1159,7 +1156,8 @@ def build(repo: str, out_dir: str | None = None,
     safe_data = {}
     for rel in data_files[:40]:
         try:
-            body = open(os.path.join(repo, rel), encoding="utf-8", errors="replace").read(20000)
+            with open(os.path.join(repo, rel), encoding="utf-8", errors="replace") as handle:
+                body = handle.read(20000)
         except OSError:
             continue
         ids = re.findall(r"[\"\'](?:id|productId|lineItemId|o1_?product)[\"\']\s*:\s*[\"\']?(\w{3,})",
@@ -1192,7 +1190,7 @@ def build(repo: str, out_dir: str | None = None,
 
     # What the tags mean, where anyone wrote it down.
     tag_meaning = {}
-    for rel, meta in (docs or {}).items():
+    for rel in (docs or {}):
         try:
             body = _slurp(os.path.join(repo, rel))
         except OSError:
@@ -1254,7 +1252,7 @@ def build(repo: str, out_dir: str | None = None,
     # The infrastructure the suite talks to: compose files, service names, the
     # ports and health endpoints that decide whether anything can run at all.
     infra = {}
-    for base, dirs, files in _tree(repo):
+    for base, _dirs, files in _tree(repo):
         for fn in files:
             if not re.match(r"(docker-)?compose.*\.ya?ml$|Dockerfile.*", fn):
                 continue
@@ -1300,11 +1298,12 @@ def build(repo: str, out_dir: str | None = None,
         fp = os.path.join(repo, name)
         if os.path.exists(fp):
             try:
-                for line in open(fp, encoding="utf-8", errors="replace"):
-                    line = line.strip()
-                    if line and not line.startswith("#"):
-                        parts = line.split()
-                        owners[parts[0]] = parts[1:][:4]
+                with open(fp, encoding="utf-8", errors="replace") as handle:
+                    for raw_line in handle:
+                        line = raw_line.strip()
+                        if line and not line.startswith("#"):
+                            parts = line.split()
+                            owners[parts[0]] = parts[1:][:4]
             except OSError:
                 pass
 
@@ -1344,11 +1343,11 @@ def build(repo: str, out_dir: str | None = None,
             rows = []
         if not isinstance(rows, list):
             rows = []
-        for row in rows:
-            if isinstance(row, dict) and row.get("verdict"):
-                past_bugs.append({"run": row.get("id"), "ticket": row.get("ticket"),
-                                  "verdict": row.get("verdict"),
-                                  "summary": (row.get("summary") or "")[:160]})
+        past_bugs.extend({"run": row.get("id"), "ticket": row.get("ticket"),
+                          "verdict": row.get("verdict"),
+                          "summary": (row.get("summary") or "")[:160]}
+                         for row in rows
+                         if isinstance(row, dict) and row.get("verdict"))
     past_bugs = past_bugs[:20]
 
     # Visual baselines a comparison could use.
@@ -1633,7 +1632,7 @@ def build(repo: str, out_dir: str | None = None,
     # Contracts, schemas and the machinery around them.
     contracts = {"openapi": [], "graphql": [], "migrations": [], "mocks": [],
                  "feature_flags": [], "i18n": [], "images": [], "secret_paths": []}
-    for base, dirs, files in _tree(repo):
+    for base, _dirs, files in _tree(repo):
         for fn in files:
             rel = os.path.relpath(os.path.join(base, fn), repo)
             low = rel.lower()
@@ -1710,13 +1709,15 @@ def build(repo: str, out_dir: str | None = None,
             contract_details["migration_tables"].append(f"{tbl.strip()}({', '.join(names)})")
     for rel in contracts.get("i18n", [])[:10]:
         try:
-            body = open(os.path.join(repo, rel), encoding="utf-8", errors="replace").read(60000)
+            with open(os.path.join(repo, rel), encoding="utf-8", errors="replace") as handle:
+                body = handle.read(60000)
         except OSError:
             continue
         contract_details["i18n_keys"] += re.findall(r'[\"\'](\w[\w.-]{2,40})[\"\']\s*:', body)[:40]
     for rel in contracts.get("feature_flags", [])[:10]:
         try:
-            body = open(os.path.join(repo, rel), encoding="utf-8", errors="replace").read(40000)
+            with open(os.path.join(repo, rel), encoding="utf-8", errors="replace") as handle:
+                body = handle.read(40000)
         except OSError:
             continue
         contract_details["flags"] += re.findall(r'[\"\'](\w[\w._-]{2,50})[\"\']\s*[:=]', body)[:40]
@@ -1724,7 +1725,7 @@ def build(repo: str, out_dir: str | None = None,
 
     # Which tags each CI job actually runs.
     ci_tags = {}
-    for path, meta in (ci or {}).items():
+    for path in (ci or {}):
         try:
             body = _slurp(os.path.join(repo, path))
         except OSError:
@@ -1744,7 +1745,7 @@ def build(repo: str, out_dir: str | None = None,
             ".c": "C", ".h": "C", ".cpp": "C++", ".hpp": "C++", ".sh": "Shell",
             ".sql": "SQL", ".proto": "Protobuf", ".md": "Markdown"}
     languages: dict[str, int] = {}
-    for base, dirs, files in _tree(repo):
+    for _base, _dirs, files in _tree(repo):
         for fn in files:
             lang = LANG.get(os.path.splitext(fn)[1])
             if lang:
@@ -1838,19 +1839,27 @@ def build(repo: str, out_dir: str | None = None,
         if any(k in "/" + rel for k in ("node_modules", "/dist/")):
             continue
         body = _slurp(p2)
-        for m2 in re.findall(r"@(?:app|router|blueprint|bp)\.(get|post|put|patch|delete)\(\s*[\"\']([^\"\']+)",
-                             body, re.IGNORECASE):
-            routes_served.append(f"{m2[0].upper()} {m2[1]}  ({os.path.basename(rel)})")
-        for m2 in re.findall(r"(?:app|router)\.(get|post|put|patch|delete)\(\s*[\"\'`]([^\"\'`]+)",
-                             body):
-            routes_served.append(f"{m2[0].upper()} {m2[1]}  ({os.path.basename(rel)})")
-        for m2 in re.findall(r"(?:HandleFunc|Handle)\(\s*[\"\']([^\"\']+)", body):
-            routes_served.append(f"{m2}  ({os.path.basename(rel)})")
-        for m2 in re.findall(r"@(?:Get|Post|Put|Patch|Delete|RequestMapping)\w*\(\s*[\"\']([^\"\']+)",
-                             body):
-            routes_served.append(f"{m2}  ({os.path.basename(rel)})")
-        for m2 in re.findall(r"^\s*(get|post|put|patch|delete)\s+[\"\']([^\"\']+)", body, re.MULTILINE):
-            routes_served.append(f"{m2[0].upper()} {m2[1]}  ({os.path.basename(rel)})")
+        served_in = os.path.basename(rel)
+        routes_served.extend(
+            f"{verb.upper()} {route}  ({served_in})"
+            for verb, route in re.findall(
+                r"@(?:app|router|blueprint|bp)\.(get|post|put|patch|delete)\(\s*[\"\']([^\"\']+)",
+                body, re.IGNORECASE))
+        routes_served.extend(
+            f"{verb.upper()} {route}  ({served_in})"
+            for verb, route in re.findall(
+                r"(?:app|router)\.(get|post|put|patch|delete)\(\s*[\"\'`]([^\"\'`]+)", body))
+        routes_served.extend(
+            f"{route}  ({served_in})"
+            for route in re.findall(r"(?:HandleFunc|Handle)\(\s*[\"\']([^\"\']+)", body))
+        routes_served.extend(
+            f"{route}  ({served_in})"
+            for route in re.findall(
+                r"@(?:Get|Post|Put|Patch|Delete|RequestMapping)\w*\(\s*[\"\']([^\"\']+)", body))
+        routes_served.extend(
+            f"{verb.upper()} {route}  ({served_in})"
+            for verb, route in re.findall(
+                r"^\s*(get|post|put|patch|delete)\s+[\"\']([^\"\']+)", body, re.MULTILINE))
     routes_served = sorted(set(routes_served))[:80]
 
     # The data model, in whatever ORM.
@@ -1919,20 +1928,21 @@ def build(repo: str, out_dir: str | None = None,
     def _read(rel: str, limit: int = 200000) -> str:
         return _slurp(os.path.join(repo, rel), limit)
 
-    code_files = []
-    for base, dirs, files in _tree(repo):
-        for fn in files:
-            # Extensionless names count: a Jenkinsfile is the CI, a Rakefile is
-            # the build, and neither ends in anything.
-            if fn.endswith((".py", ".ts", ".tsx", ".js", ".jsx", ".go", ".java", ".kt",
-                            ".rb", ".rs", ".cs", ".yaml", ".yml", ".tf", ".proto",
-                            ".xml", ".json", ".md", ".sh", ".sql", ".ex", ".exs",
-                            ".dart", ".sol", ".vue", ".svelte", ".rego", ".jmx",
-                            ".bicep", ".pp", ".avsc", ".thrift", ".wsdl", ".ipynb")) \
-                    or fn in ("Jenkinsfile", "Makefile", "Dockerfile", "Rakefile",
-                              "BUILD", "BUILD.bazel", "WORKSPACE", "CMakeLists.txt",
-                              "pom.xml", "build.sbt", "Gemfile", "Procfile"):
-                code_files.append(os.path.relpath(os.path.join(base, fn), repo))
+    # Extensionless names count: a Jenkinsfile is the CI, a Rakefile is the
+    # build, and neither ends in anything.
+    code_files = [
+        os.path.relpath(os.path.join(base, fn), repo)
+        for base, _dirs, files in _tree(repo)
+        for fn in files
+        if fn.endswith((".py", ".ts", ".tsx", ".js", ".jsx", ".go", ".java", ".kt",
+                        ".rb", ".rs", ".cs", ".yaml", ".yml", ".tf", ".proto",
+                        ".xml", ".json", ".md", ".sh", ".sql", ".ex", ".exs",
+                        ".dart", ".sol", ".vue", ".svelte", ".rego", ".jmx",
+                        ".bicep", ".pp", ".avsc", ".thrift", ".wsdl", ".ipynb"))
+        or fn in ("Jenkinsfile", "Makefile", "Dockerfile", "Rakefile",
+                  "BUILD", "BUILD.bazel", "WORKSPACE", "CMakeLists.txt",
+                  "pom.xml", "build.sbt", "Gemfile", "Procfile")
+    ]
 
     # Everything below that is a function of the file list and nothing
     # else is an extractor; read `extract/__init__.py` for the rule.
@@ -2008,10 +2018,9 @@ def build(repo: str, out_dir: str | None = None,
             frontend["stores"].append(rel)
         frontend["hooks"] += re.findall(r"export\s+(?:default\s+)?(?:function|const)\s+(use[A-Z]\w+)", body)[:10]
 
-        if "/adr" in "/" + low or re.match(r"^\d{3,4}-", base_name):
-            if rel.endswith(".md"):
-                title = next((l.strip("# ").strip() for l in body.splitlines() if l.startswith("#")), base_name)
-                adrs.append(f"{rel} — {title[:90]}")
+        if ("/adr" in "/" + low or re.match(r"^\d{3,4}-", base_name)) and rel.endswith(".md"):
+            title = next((l.strip("# ").strip() for l in body.splitlines() if l.startswith("#")), base_name)
+            adrs.append(f"{rel} — {title[:90]}")
 
         if base_name in ("coverage.xml", "lcov.info", "coverage-summary.json"):
             pct = re.findall(r'line-rate="([\d.]+)"|"pct"\s*:\s*([\d.]+)|LF:(\d+)', body)[:3]
@@ -2749,23 +2758,24 @@ def build(repo: str, out_dir: str | None = None,
                          "new", "delete", "instanceof"}
 
     def _tsjs_def_names(body: str) -> list:
-        found = []
-        for m in re.finditer(r"^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s+(\w+)\s*\(",
-                              body, re.MULTILINE):
-            found.append((m.group(1), body.count("\n", 0, m.start())))
-        for m in re.finditer(r"^\s*(?:export\s+)?const\s+(\w+)\s*=\s*(?:async\s*)?\(", body, re.MULTILINE):
-            found.append((m.group(1), body.count("\n", 0, m.start())))
-        for m in re.finditer(r"^  (\w+)\s*\([^)]*\)\s*\{", body, re.MULTILINE):
-            if m.group(1) not in _js_not_a_method:
-                found.append((m.group(1), body.count("\n", 0, m.start())))
+        found = [(m.group(1), body.count("\n", 0, m.start()))
+                 for m in re.finditer(
+                     r"^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s+(\w+)\s*\(",
+                     body, re.MULTILINE)]
+        found.extend((m.group(1), body.count("\n", 0, m.start()))
+                     for m in re.finditer(
+                         r"^\s*(?:export\s+)?const\s+(\w+)\s*=\s*(?:async\s*)?\(",
+                         body, re.MULTILINE))
+        found.extend((m.group(1), body.count("\n", 0, m.start()))
+                     for m in re.finditer(r"^  (\w+)\s*\([^)]*\)\s*\{", body, re.MULTILINE)
+                     if m.group(1) not in _js_not_a_method)
         return found
 
     def _go_def_names(body: str) -> list:
-        found = []
-        for m in re.finditer(r"^func\s+(\w+)\s*\(", body, re.MULTILINE):
-            found.append((m.group(1), body.count("\n", 0, m.start())))
-        for m in re.finditer(r"^func\s+\([^)]*\)\s+(\w+)\s*\(", body, re.MULTILINE):
-            found.append((m.group(1), body.count("\n", 0, m.start())))
+        found = [(m.group(1), body.count("\n", 0, m.start()))
+                 for m in re.finditer(r"^func\s+(\w+)\s*\(", body, re.MULTILINE)]
+        found.extend((m.group(1), body.count("\n", 0, m.start()))
+                     for m in re.finditer(r"^func\s+\([^)]*\)\s+(\w+)\s*\(", body, re.MULTILINE))
         return found
 
     def _brace_body(lines: list, start: int) -> str:
@@ -2930,9 +2940,10 @@ def build(repo: str, out_dir: str | None = None,
         if not rel.endswith(".md"):
             continue
         body = _read(rel, 100000)
-        for ref in set(re.findall(r"`([\w./-]{4,60}\.(?:py|ts|js|go|sh))`", body)):
-            if not os.path.exists(os.path.join(repo, ref)) and os.path.basename(ref) not in known:
-                doc_drift.append(f"{rel} → {ref}")
+        doc_drift.extend(
+            f"{rel} → {ref}"
+            for ref in set(re.findall(r"`([\w./-]{4,60}\.(?:py|ts|js|go|sh))`", body))
+            if not os.path.exists(os.path.join(repo, ref)) and os.path.basename(ref) not in known)
     doc_drift = sorted(set(doc_drift))[:25]
 
     # ---- everything else a repository might be written in ---------------
@@ -2945,7 +2956,7 @@ def build(repo: str, out_dir: str | None = None,
                  ".jl": "Julia", ".m": "Objective-C", ".fs": "F#",
                  ".vb": "VB.NET", ".sol": "Solidity", ".vue": "Vue",
                  ".svelte": "Svelte", ".ipynb": "Notebook"}
-    for base, dirs, files in _tree(repo):
+    for _base, _dirs, files in _tree(repo):
         for fn in files:
             lang = ext_langs.get(os.path.splitext(fn)[1])
             if lang:
@@ -3085,7 +3096,7 @@ def build(repo: str, out_dir: str | None = None,
     # Environment by service, not one flat list: a compose file says which
     # variables each service is handed.
     env_by_service = {}
-    for rel, meta in (infra or {}).items():
+    for rel in (infra or {}):
         body = _slurp(os.path.join(repo, rel))
         if not body:
             continue
@@ -3147,7 +3158,7 @@ def build(repo: str, out_dir: str | None = None,
 
     # Assets: what ships that is not code.
     assets: dict[str, int] = {}
-    for base, dirs, files in _tree(repo):
+    for _base, _dirs, files in _tree(repo):
         for fn in files:
             ext = os.path.splitext(fn)[1].lower()
             if ext in (".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".ico",
@@ -3183,7 +3194,7 @@ def build(repo: str, out_dir: str | None = None,
     # of TypeScript are not the same repository.
     loc: dict[str, int] = {}
     comments: dict[str, int] = {}
-    for base, dirs, files in _tree(repo):
+    for base, _dirs, files in _tree(repo):
         for fn in files:
             lang = LANG.get(os.path.splitext(fn)[1]) or ext_langs.get(os.path.splitext(fn)[1])
             if not lang:
@@ -3275,7 +3286,7 @@ def build(repo: str, out_dir: str | None = None,
 
     # Environment parity: what CI sets that the example file never mentions.
     ci_env, example_env = set(), set()
-    for path, _meta in (ci or {}).items():
+    for path in (ci or {}):
         body = _slurp(os.path.join(repo, path))
         ci_env.update(re.findall(r"^\s*([A-Z][A-Z0-9_]{2,}):\s", body, re.MULTILINE))
         ci_env.update(re.findall(r"secrets\.([A-Z][A-Z0-9_]{2,})", body))
